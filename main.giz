@@ -3,12 +3,13 @@
 
 // GizBench — single-binary open-source LLM inference benchmark CLI & public leaderboard server.
 // Subcommands:
-//   gizbench serve  [--port 8810] [--listen 127.0.0.1] [--db bench.db] [--import PATH] [--origin URL]
-//   gizbench run    --url http://127.0.0.1:8000 [--model ID] [--engine NAME] [--quant Q] [--kv K]
-//                   [--suite quick|full] [--concs "4,8,16,32"] [--submit] [--endpoint URL] [--token TOKEN]
-//                   [--out report.json] [--md]
+//   gizbench login  [--gh | --github-token TOK] [--endpoint https://bench.gizstack.com]
+//   gizbench whoami
+//   gizbench logout
+//   gizbench run    --url http://127.0.0.1:8000 [--suite quick|full] [--concs "4,8,16,32"] [--submit]
 //   gizbench submit <report.json> [--endpoint https://bench.gizstack.com] [--token TOKEN]
 //   gizbench probe  [--json]
+//   gizbench serve  [--port 8810] [--listen 127.0.0.1] [--db bench.db] [--import PATH] [--origin URL]
 import * as Data from "@giz/model/data";
 import {Listener} from "gizlang/system";
 import * as Http from "gizlang/http";
@@ -17,41 +18,44 @@ import * as Text from "gizlang/text";
 import * as Probe from "./cli/probe.giz";
 import * as Runner from "./cli/runner.giz";
 import * as Report from "./cli/report.giz";
+import * as AuthCli from "./cli/auth_cli.giz";
 import * as Store from "./web/store.giz";
 import * as Auth from "./web/auth.giz";
 import * as WebHttp from "./web/http.giz";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const DEFAULT_ENDPOINT = "https://bench.gizstack.com";
 
 function printHelp(): void {
     console.log(
         `gizbench ${VERSION} — Open-Source Cross-Engine LLM Inference Benchmark Platform\n\n` +
         "Usage:\n" +
-        "  gizbench serve  [--port 8810] [--listen 127.0.0.1] [--db bench.db] [--import PATH] [--origin URL]\n" +
+        "  gizbench login  [--gh | --github-token TOK] [--endpoint https://bench.gizstack.com]\n" +
+        "  gizbench whoami\n" +
+        "  gizbench logout\n" +
         "  gizbench run    --url http://127.0.0.1:8000 [options]\n" +
-        "  gizbench submit <report.json> [--endpoint https://bench.gizstack.com] [--token TOKEN]\n" +
         "  gizbench probe  [--json]\n" +
+        "  gizbench serve  [--port 8810] [--listen 127.0.0.1] [--db bench.db] [--import PATH] [--origin URL]\n" +
+        "  gizbench submit <report.json> [--endpoint https://bench.gizstack.com] [--token TOKEN]\n" +
         "  gizbench help\n\n" +
-        "Run options:\n" +
+        "Run options (all metadata auto-detected from GizInfer, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt…):\n" +
         "  --url URL            Target OpenAI-compatible server base URL (required)\n" +
-        "  --model ID           Model identifier (auto-detected via /v1/models if omitted)\n" +
-        "  --engine NAME        Engine name (GizInfer, llama.cpp, vLLM, SGLang, Basalt, MLX, Ollama…)\n" +
-        "  --engine-version V   Engine version or git commit\n" +
-        "  --quant Q            Quantization label (NVFP4, MX4, FP8, Q4_K_M, MLX-4bit…)\n" +
-        "  --kv K               KV cache format (F16, FP8, Q8, Q4, NV4)\n" +
-        "  --draft D            Speculative / draft method (DFlash 2, MTP, n-gram, none)\n" +
+        "  --model ID           Override auto-detected model identifier\n" +
+        "  --engine NAME        Override auto-detected engine name\n" +
+        "  --engine-version V   Override auto-detected engine version or commit\n" +
+        "  --quant Q            Override auto-detected quantization (NVFP4, MX4, FP8, Q4_K_M, MLX-4bit…)\n" +
+        "  --kv K               Override KV cache format (F16, FP8, Q8, Q4, NV4)\n" +
+        "  --draft D            Override speculative / draft method (DFlash 2, MTP, n-gram, none)\n" +
         "  --suite quick|full   Benchmark suite profile (default: quick)\n" +
         "  --concs \"4,8,16,32\"  Comma-separated concurrency levels\n" +
         "  --api-key KEY        Optional Bearer API key for the target LLM server\n" +
-        "  --submitter HANDLE   Submitter handle or lab name\n" +
         "  --command CMD        Reproducible launch command recorded in report\n" +
         "  --notes TEXT         Methodology notes recorded in report\n" +
-        "  --out FILE           Write canonical schema_version=1 JSON report to FILE\n" +
+        "  --out FILE           Write canonical JSON report to FILE\n" +
         "  --md                 Print Markdown benchmark report table to stdout\n" +
-        "  --submit             POST benchmark runs to --endpoint/api/v1/runs\n" +
+        "  --submit             Run live server challenge attestation and submit to --endpoint (requires `gizbench login`)\n" +
         "  --endpoint URL       GizBench server URL (default: https://bench.gizstack.com)\n" +
-        "  --token TOKEN        Optional Bearer token for --submit\n"
+        "  --token TOKEN        Personal GizBench token (`gb_...`; defaults to ~/.config/gizbench/auth.json)\n"
     );
 }
 
@@ -62,6 +66,59 @@ function parseConcs(raw: string): Vec<i64> {
         if (n > 1 && n <= 256 && !out.includes(n)) { out.push(n); }
     }
     return out;
+}
+
+function resolveAuthToken(flagToken: string): string {
+    if (flagToken.trim() !== "") { return flagToken.trim(); }
+    const envTok = (sys.environment("GIZBENCH_TOKEN") ?? "").trim();
+    if (envTok !== "") { return envTok; }
+    const saved = AuthCli.loadSavedAuth();
+    if (saved !== undefined) { return saved!.token; }
+    return "";
+}
+
+function cmdLogin(args: Vec<string>): void {
+    let endpoint = (sys.environment("GIZBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim();
+    let useGh = false;
+    let ghToken = "";
+    let i: i64 = 0;
+    while (i < args.length) {
+        const a = args[i];
+        if (a === "--endpoint" && i + 1 < args.length) { endpoint = args[i + 1]; i += 2; }
+        else if (a === "--gh") { useGh = true; i += 1; }
+        else if (a === "--github-token" && i + 1 < args.length) { ghToken = args[i + 1]; i += 2; }
+        else if (a === "-h" || a === "--help") { printHelp(); return; }
+        else { sys.fail(`Unknown login flag: ${a}`); return; }
+    }
+    try {
+        const auth = ghToken !== ""
+            ? AuthCli.loginWithGithubToken(endpoint, ghToken)
+            : (useGh ? AuthCli.loginViaGhCli(endpoint) : AuthCli.loginViaBrowser(endpoint));
+        console.log(`Signed in to ${auth.endpoint} as @${auth.login} (${auth.name}).`);
+        console.log(`Credentials saved to ${AuthCli.authFilePath()}`);
+    } catch (e) {
+        sys.fail(`Login failed: ${e}`);
+    }
+}
+
+function cmdWhoami(): void {
+    const saved = AuthCli.loadSavedAuth();
+    if (saved === undefined) {
+        console.log("Not signed in. Run `gizbench login` (browser GitHub sign-in) or `gizbench login --gh`.");
+        return;
+    }
+    const s = saved!;
+    console.log(`GitHub user: @${s.login} (${s.name})`);
+    console.log(`Endpoint:    ${s.endpoint}`);
+    console.log(`Auth file:   ${AuthCli.authFilePath()}`);
+}
+
+function cmdLogout(): void {
+    if (AuthCli.logout()) {
+        console.log("Signed out and revoked saved GizBench token.");
+    } else {
+        console.log("No saved GizBench credentials found.");
+    }
 }
 
 function cmdProbe(args: Vec<string>): void {
@@ -119,8 +176,9 @@ function printReceipts(receipts: Vec<Report.SubmitReceipt>): bool {
     let allOk = true;
     for (const r of receipts) {
         if (r.ok) {
+            const mode = r.updated ? "updated" : "new";
             const flagStr = r.autoFlagged ? " (auto-flagged for review)" : "";
-            console.log(`Submitted ${r.workload}: ${r.id} [${r.status}]${flagStr} -> ${r.url}`);
+            console.log(`Submitted ${r.workload}: ${r.id} [${mode}, ${r.status}]${flagStr} -> ${r.url}`);
         } else {
             allOk = false;
             sys.printError(`Failed submitting ${r.workload}: ${r.error}`);
@@ -147,7 +205,7 @@ function cmdRun(args: Vec<string>): void {
     let showMd = false;
     let doSubmit = false;
     let endpoint = (sys.environment("GIZBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim();
-    let token = (sys.environment("GIZBENCH_TOKEN") ?? "").trim();
+    let flagToken = "";
 
     let i: i64 = 0;
     while (i < args.length) {
@@ -167,7 +225,7 @@ function cmdRun(args: Vec<string>): void {
         else if (a === "--notes" && i + 1 < args.length) { notes = args[i + 1]; i += 2; }
         else if (a === "--out" && i + 1 < args.length) { outPath = args[i + 1]; i += 2; }
         else if (a === "--endpoint" && i + 1 < args.length) { endpoint = args[i + 1]; i += 2; }
-        else if (a === "--token" && i + 1 < args.length) { token = args[i + 1]; i += 2; }
+        else if (a === "--token" && i + 1 < args.length) { flagToken = args[i + 1]; i += 2; }
         else if (a === "--md") { showMd = true; i += 1; }
         else if (a === "--submit") { doSubmit = true; i += 1; }
         else if (a === "-h" || a === "--help") { printHelp(); return; }
@@ -179,11 +237,27 @@ function cmdRun(args: Vec<string>): void {
         return;
     }
 
+    const token = resolveAuthToken(flagToken);
+    let challenge: Option<Runner.ChallengeParams> = undefined;
+    if (doSubmit) {
+        if (token === "") {
+            sys.fail("GitHub sign-in is required to submit benchmarks. Run `gizbench login` (or `gizbench login --gh`) first.");
+            return;
+        }
+        sys.printError(`[gizbench] requesting live anti-tamper challenge from ${endpoint}...`);
+        try {
+            challenge = Report.fetchChallenge(endpoint, token);
+        } catch (e) {
+            sys.fail(`Could not obtain live challenge: ${e}`);
+            return;
+        }
+    }
+
     let report: Runner.BenchReport;
     try {
         report = Runner.runSuite({
             url, model, engine, engineVersion, quant, kvFormat, draftMethod,
-            suite, concs, apiKey, submitter, command, notes, quiet: false
+            suite, concs, apiKey, submitter, command, notes, quiet: false, challenge
         });
     } catch (e) {
         sys.fail(`Benchmark failed: ${e}`);
@@ -222,13 +296,13 @@ function cmdRun(args: Vec<string>): void {
 function cmdSubmit(args: Vec<string>): void {
     let reportPath = "";
     let endpoint = (sys.environment("GIZBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim();
-    let token = (sys.environment("GIZBENCH_TOKEN") ?? "").trim();
+    let flagToken = "";
 
     let i: i64 = 0;
     while (i < args.length) {
         const a = args[i];
         if (a === "--endpoint" && i + 1 < args.length) { endpoint = args[i + 1]; i += 2; }
-        else if (a === "--token" && i + 1 < args.length) { token = args[i + 1]; i += 2; }
+        else if (a === "--token" && i + 1 < args.length) { flagToken = args[i + 1]; i += 2; }
         else if (a === "-h" || a === "--help") { printHelp(); return; }
         else if (!a.startsWith("-") && reportPath === "") { reportPath = a; i += 1; }
         else { sys.fail(`Unknown submit argument: ${a}`); return; }
@@ -236,6 +310,11 @@ function cmdSubmit(args: Vec<string>): void {
 
     if (reportPath === "") {
         sys.fail("Usage: gizbench submit <report.json> [--endpoint https://bench.gizstack.com] [--token TOKEN]");
+        return;
+    }
+    const token = resolveAuthToken(flagToken);
+    if (token === "") {
+        sys.fail("GitHub sign-in is required. Run `gizbench login` (or `gizbench login --gh`) first.");
         return;
     }
     if (!sys.exists(reportPath)) {
@@ -246,6 +325,10 @@ function cmdSubmit(args: Vec<string>): void {
     try { raw = string(sys.readFile(reportPath)); } catch (e) { sys.fail(`Could not read ${reportPath}: ${e.message()}`); return; }
     let report: Runner.BenchReport;
     try { report = Report.parseReport(raw); } catch (e) { sys.fail(e); return; }
+    if (report.challengeToken === "") {
+        sys.fail("This report has no live server challenge attestation. Run `gizbench run --url <server> --submit` so results are attested live.");
+        return;
+    }
     try {
         const receipts = Report.submitReport(report, endpoint, token);
         if (!printReceipts(receipts)) { sys.exit(1); }
@@ -265,6 +348,9 @@ function main(): void {
     if (cmd === "serve") { cmdServe(rest); }
     else if (cmd === "run") { cmdRun(rest); }
     else if (cmd === "submit") { cmdSubmit(rest); }
+    else if (cmd === "login") { cmdLogin(rest); }
+    else if (cmd === "whoami") { cmdWhoami(); }
+    else if (cmd === "logout") { cmdLogout(); }
     else if (cmd === "probe") { cmdProbe(rest); }
     else if (cmd === "help" || cmd === "-h" || cmd === "--help") { printHelp(); }
     else if (cmd === "--version" || cmd === "-V") { console.log(`gizbench ${VERSION}`); }

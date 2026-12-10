@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Cross-engine OpenAI-compatible HTTP/HTTPS streaming SSE benchmark runner.
-// Measures TTFT, solo decode tok/s, concurrent aggregate tok/s via Task.spawn,
-// cold & warm prefix-cache prefill tok/s, GPU watts & tok/s/W, and suite-v1 correctness gates.
+// Auto-discovers GizInfer, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt, Strata, ExLlamaV2, and TensorRT-LLM,
+// measures TTFT, solo & concurrent decode tok/s, cold & warm prefill tok/s, GPU watts & tok/s/W,
+// and executes live challenge-attested correctness gates.
 import * as Http from "gizlang/http";
 import {Header, Request, Incoming} from "gizlang/http";
 import * as Tls from "gizlang/tls";
@@ -14,7 +15,17 @@ import * as Suite from "../workloads/suite_v1.giz";
 import {GateCheckResult, WorkloadSpec} from "../workloads/suite_v1.giz";
 import * as Probe from "./probe.giz";
 import {HardwareProfile} from "./probe.giz";
+import * as Engines from "./engines.giz";
 import {isoDay} from "../web/store.giz";
+
+export type ChallengeParams = {
+    token: string;
+    arithA: i64;
+    arithB: i64;
+    arithC: i64;
+    jsonNonce: i64;
+    niahNeedle: string;
+};
 
 export type RunOptions = {
     url: string;
@@ -31,6 +42,7 @@ export type RunOptions = {
     command: string;
     notes: string;
     quiet: bool;
+    challenge: Option<ChallengeParams>;
 };
 
 export type WorkloadResult = {
@@ -44,9 +56,11 @@ export type WorkloadResult = {
     decodeAggTps: f64;
     prefillTps: f64;
     ttftMs: i64;
+    decodeMs: i64;
     warmTtftMs: i64;
     cacheSpeedup: f64;
     wallMs: i64;
+    chunkCount: i64;
     watts: i64;
     tokPerW: f64;
     vramUsedMib: i64;
@@ -64,9 +78,11 @@ export type BenchReport = {
     quant: string;
     kvFormat: string;
     draftMethod: string;
+    contextLen: i64;
     command: string;
     submitter: string;
     notes: string;
+    challengeToken: string;
     hardware: HardwareProfile;
     gates: Vec<GateCheckResult>;
     exactPass: i64;
@@ -75,11 +91,13 @@ export type BenchReport = {
 
 type StreamSample = {
     ok: bool;
+    status: i64;
     error: string;
     text: string;
     promptTokens: i64;
     cachedTokens: i64;
     completionTokens: i64;
+    chunkCount: i64;
     ttftMs: i64;
     decodeMs: i64;
     totalMs: i64;
@@ -106,55 +124,20 @@ function buildUrl(base: string, path: string): Http.Url throws string {
 function authHeaders(apiKey: string, accept: string, contentType: string = ""): Vec<Header> {
     let hs: Vec<Header> = [
         Header("accept", accept),
-        Header("user-agent", "gizbench/0.1.0")
+        Header("user-agent", "gizbench/0.2.0")
     ];
     if (contentType !== "") { hs.push(Header("content-type", contentType)); }
     if (apiKey !== "") { hs.push(Header("authorization", `Bearer ${apiKey}`)); }
     return hs;
 }
 
-function inferEngineFromHeaders(serverHdr: string, ownedBy: string): string {
-    const hay = `${serverHdr} ${ownedBy}`.toLowerCase();
-    if (hay.includes("gizinfer") || hay.includes("gizlang")) { return "GizInfer"; }
-    if (hay.includes("llama.cpp") || hay.includes("llamacpp")) { return "llama.cpp"; }
-    if (hay.includes("vllm")) { return "vLLM"; }
-    if (hay.includes("sglang")) { return "SGLang"; }
-    if (hay.includes("basalt")) { return "Basalt"; }
-    if (hay.includes("ollama")) { return "Ollama"; }
-    if (hay.includes("mlx")) { return "MLX"; }
-    if (hay.includes("tensorrt")) { return "TensorRT-LLM"; }
-    return "";
-}
-
-/** Queries GET /v1/models on an OpenAI-compatible server to discover model ID and engine hint. */
+/** Backwards-compatible wrapper exposing multi-engine target discovery. */
 export function detectTarget(baseUrl: string, apiKey: string): { model: string; engineHint: string; } throws string {
-    const u = buildUrl(baseUrl, "/v1/models");
-    let incoming: Incoming;
-    try {
-        incoming = Tls.openUrl(u, Request("GET", u.target, authHeaders(apiKey, "application/json"), b""));
-    } catch (e) {
-        throw `Could not connect to ${u.text()}: ${e.message}`;
+    const d = Engines.discoverTarget(baseUrl, apiKey);
+    if (d.model === "" && d.engine === "") {
+        throw `Could not reach ${trimTrailingSlash(baseUrl)}/v1/models`;
     }
-    const status = incoming.status;
-    const serverHdr = Http.header(incoming.headers, "server") ?? "";
-    let body = b"";
-    try { body = incoming.restUpTo(2097152); } catch {}
-    incoming.dispose();
-    if (status < 200 || status >= 300) {
-        throw `GET ${u.text()} returned HTTP ${status}`;
-    }
-    const parsed = JsonMod.parse(string(body)).maybe();
-    if (parsed === undefined) {
-        throw `GET ${u.text()} returned invalid JSON`;
-    }
-    const data = parsed!.field("data").list();
-    if (data.length === 0) {
-        return { model: "", engineHint: inferEngineFromHeaders(serverHdr, "") };
-    }
-    const first = data[0];
-    const id = first.field("id").text().trim();
-    const owned = first.field("owned_by").text().trim();
-    return { model: id, engineHint: inferEngineFromHeaders(serverHdr, owned) };
+    return { model: d.model, engineHint: d.engine };
 }
 
 function approxTokens(text: string): i64 {
@@ -163,27 +146,28 @@ function approxTokens(text: string): i64 {
     return Math.maxI64(1, (bytesLen + 3) / 4);
 }
 
-/** Streams one POST /v1/chat/completions call (`stream: true`, `temperature: 0`) over HTTP or HTTPS. */
-export function streamChat(
-    baseUrl: string, apiKey: string, model: string, prompt: string, maxTokens: i64
+function streamChatOnce(
+    baseUrl: string, apiKey: string, model: string, prompt: string, maxTokens: i64, includeUsage: bool
 ): StreamSample {
     let u: Http.Url;
     try {
         u = buildUrl(baseUrl, "/v1/chat/completions");
     } catch (e) {
-        return { ok: false, error: e, text: "", promptTokens: 0, cachedTokens: 0, completionTokens: 0, ttftMs: 0, decodeMs: 0, totalMs: 0 };
+        return { ok: false, status: 0, error: e, text: "", promptTokens: 0, cachedTokens: 0, completionTokens: 0, chunkCount: 0, ttftMs: 0, decodeMs: 0, totalMs: 0 };
     }
-    const payload = JsonMod.encode(Json.object(
-        ["model", "messages", "max_tokens", "temperature", "stream", "stream_options"],
-        [
-            Json.string(model),
-            Json.array([Json.object(["role", "content"], [Json.string("user"), Json.string(prompt)])]),
-            Json.number(f64(maxTokens)),
-            Json.number(0.0),
-            Json.boolean(true),
-            Json.object(["include_usage"], [Json.boolean(true)])
-        ]
-    ));
+    let keys = ["model", "messages", "max_tokens", "temperature", "stream"];
+    let vals = [
+        Json.string(model),
+        Json.array([Json.object(["role", "content"], [Json.string("user"), Json.string(prompt)])]),
+        Json.number(f64(maxTokens)),
+        Json.number(0.0),
+        Json.boolean(true)
+    ];
+    if (includeUsage) {
+        keys.push("stream_options");
+        vals.push(Json.object(["include_usage"], [Json.boolean(true)]));
+    }
+    const payload = JsonMod.encode(Json.object(keys, vals));
 
     const tStart = Task.now();
     let incoming: Incoming;
@@ -193,14 +177,14 @@ export function streamChat(
             Request("POST", u.target, authHeaders(apiKey, "text/event-stream, application/json", "application/json"), utf8(payload))
         );
     } catch (e) {
-        return { ok: false, error: `connect failed: ${e.message}`, text: "", promptTokens: 0, cachedTokens: 0, completionTokens: 0, ttftMs: 0, decodeMs: 0, totalMs: 0 };
+        return { ok: false, status: 0, error: `connect failed: ${e.message}`, text: "", promptTokens: 0, cachedTokens: 0, completionTokens: 0, chunkCount: 0, ttftMs: 0, decodeMs: 0, totalMs: 0 };
     }
     const status = incoming.status;
     if (status < 200 || status >= 300) {
         let errBody = "";
         try { errBody = string(incoming.restUpTo(4096)); } catch {}
         incoming.dispose();
-        return { ok: false, error: `HTTP ${status}: ${errBody}`, text: "", promptTokens: 0, cachedTokens: 0, completionTokens: 0, ttftMs: 0, decodeMs: 0, totalMs: 0 };
+        return { ok: false, status, error: `HTTP ${status}: ${errBody}`, text: "", promptTokens: 0, cachedTokens: 0, completionTokens: 0, chunkCount: 0, ttftMs: 0, decodeMs: 0, totalMs: 0 };
     }
 
     const ct = (Http.header(incoming.headers, "content-type") ?? "").toLowerCase();
@@ -212,7 +196,6 @@ export function streamChat(
     let compTok: i64 = 0;
 
     if (ct.includes("application/json") && !ct.includes("text/event-stream")) {
-        // Non-streaming JSON response fallback.
         let raw = b"";
         try { raw = incoming.restUpTo(4194304); } catch {}
         incoming.dispose();
@@ -233,7 +216,11 @@ export function streamChat(
         if (compTok <= 0) { compTok = approxTokens(outText); }
         if (promptTok <= 0) { promptTok = approxTokens(prompt); }
         const totalMs = Math.maxI64(1, tEnd - tStart);
-        return { ok: true, error: "", text: outText, promptTokens: promptTok, cachedTokens: cachedTok, completionTokens: compTok, ttftMs: totalMs, decodeMs: totalMs, totalMs };
+        return {
+            ok: true, status, error: "", text: outText,
+            promptTokens: promptTok, cachedTokens: cachedTok, completionTokens: compTok,
+            chunkCount: 1, ttftMs: totalMs, decodeMs: totalMs, totalMs
+        };
     }
 
     try {
@@ -273,7 +260,7 @@ export function streamChat(
         }
     } catch (e) {
         incoming.dispose();
-        return { ok: false, error: `stream error: ${e.message}`, text: outText, promptTokens: promptTok, cachedTokens: cachedTok, completionTokens: compTok, ttftMs: 0, decodeMs: 0, totalMs: 0 };
+        return { ok: false, status, error: `stream error: ${e.message}`, text: outText, promptTokens: promptTok, cachedTokens: cachedTok, completionTokens: compTok, chunkCount, ttftMs: 0, decodeMs: 0, totalMs: 0 };
     }
     incoming.dispose();
     const tEnd = Task.now();
@@ -284,13 +271,24 @@ export function streamChat(
     const ttftMs = Math.maxI64(1, tFirst - tStart);
     const decodeMs = Math.maxI64(1, tEnd - tFirst);
     return {
-        ok: true, error: "", text: outText,
+        ok: true, status, error: "", text: outText,
         promptTokens: promptTok, cachedTokens: cachedTok, completionTokens: compTok,
-        ttftMs, decodeMs, totalMs
+        chunkCount: Math.maxI64(1, chunkCount), ttftMs, decodeMs, totalMs
     };
 }
 
-function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec): WorkloadResult throws string {
+/** Streams one POST /v1/chat/completions call (`stream: true`, `temperature: 0`), automatically falling back if the server rejects `stream_options`. */
+export function streamChat(
+    baseUrl: string, apiKey: string, model: string, prompt: string, maxTokens: i64
+): StreamSample {
+    const first = streamChatOnce(baseUrl, apiKey, model, prompt, maxTokens, true);
+    if (!first.ok && (first.status === 400 || first.status === 422)) {
+        return streamChatOnce(baseUrl, apiKey, model, prompt, maxTokens, false);
+    }
+    return first;
+}
+
+function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallbackVramMib: i64): WorkloadResult throws string {
     if (spec.slots <= 1) {
         const prompt = spec.prompts[0];
         const cold = streamChat(opts.url, opts.apiKey, model, prompt, spec.maxTokens);
@@ -316,12 +314,13 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec): Workl
             }
         }
         const tokPerW = watts > 0 && soloTps > 0.0 ? soloTps / f64(watts) : 0.0;
+        const vramUsed = pwr.vramUsedMib > 0 ? pwr.vramUsedMib : fallbackVramMib;
         return {
             id: spec.id, label: spec.label, slots: 1,
             promptTokens: cold.promptTokens, cachedTokens: cachedTok, outputTokens: cold.completionTokens,
             decodeSoloTps: soloTps, decodeAggTps: soloTps, prefillTps,
-            ttftMs: cold.ttftMs, warmTtftMs: warmTtft, cacheSpeedup: speedup,
-            wallMs: cold.totalMs, watts, tokPerW, vramUsedMib: pwr.vramUsedMib
+            ttftMs: cold.ttftMs, decodeMs: cold.decodeMs, warmTtftMs: warmTtft, cacheSpeedup: speedup,
+            wallMs: cold.totalMs, chunkCount: cold.chunkCount, watts, tokPerW, vramUsedMib: vramUsed
         };
     }
 
@@ -336,7 +335,6 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec): Workl
         const maxT = spec.maxTokens;
         tasks.push(Task.spawn(() => streamChat(url, key, mdl, prompt, maxT)));
     }
-    // Sample power mid-run while concurrent streams are active.
     const pwrTask = Task.spawn(() => {
         Task.sleep(150);
         return Probe.samplePower();
@@ -345,14 +343,14 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec): Workl
     let totalOut: i64 = 0;
     let totalPrompt: i64 = 0;
     let totalCached: i64 = 0;
+    let totalChunks: i64 = 0;
     let ttftSum: i64 = 0;
+    let decodeSum: i64 = 0;
     let okCount: i64 = 0;
     let firstErr = "";
     for (const t of tasks) {
         let s: StreamSample;
-        try {
-            s = Task.join(t);
-        } catch (f) {
+        try { s = Task.join(t); } catch (f) {
             if (firstErr === "") { firstErr = f.described(); }
             continue;
         }
@@ -364,7 +362,9 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec): Workl
         totalOut += s.completionTokens;
         totalPrompt += s.promptTokens;
         totalCached += s.cachedTokens;
+        totalChunks += s.chunkCount;
         ttftSum += s.ttftMs;
+        decodeSum += s.decodeMs;
     }
     const tWallEnd = Task.now();
     let pwr: Probe.PowerSample = { watts: 0.0, tempC: 0, vramUsedMib: 0 };
@@ -376,49 +376,62 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec): Workl
     const aggTps = f64(totalOut) / (f64(wallMs) / 1000.0);
     const soloTps = aggTps / f64(okCount);
     const avgTtft = ttftSum / okCount;
+    const avgDecode = decodeSum / okCount;
     const watts = i64(Math.round(pwr.watts));
     const tokPerW = watts > 0 && aggTps > 0.0 ? aggTps / f64(watts) : 0.0;
+    const vramUsed = pwr.vramUsedMib > 0 ? pwr.vramUsedMib : fallbackVramMib;
     return {
         id: spec.id, label: spec.label, slots: okCount,
         promptTokens: totalPrompt / okCount, cachedTokens: totalCached / okCount, outputTokens: totalOut / okCount,
         decodeSoloTps: soloTps, decodeAggTps: aggTps, prefillTps: 0.0,
-        ttftMs: avgTtft, warmTtftMs: 0, cacheSpeedup: 0.0,
-        wallMs, watts, tokPerW, vramUsedMib: pwr.vramUsedMib
+        ttftMs: avgTtft, decodeMs: avgDecode, warmTtftMs: 0, cacheSpeedup: 0.0,
+        wallMs, chunkCount: Math.maxI64(1, totalChunks), watts, tokPerW, vramUsedMib: vramUsed
     };
 }
 
-/** Runs the full GizBench suite-v1 benchmark + correctness gates against an OpenAI-compatible server. */
+/** Runs the full GizBench suite-v1 benchmark + dynamic correctness gates against any OpenAI-compatible server. */
 export function runSuite(opts: RunOptions): BenchReport throws string {
     const hw = Probe.probeHardware();
-    let model = opts.model.trim();
-    let engine = opts.engine.trim();
+    const discovered = Engines.discoverTarget(opts.url, opts.apiKey);
 
-    if (model === "" || engine === "") {
-        try {
-            const detected = detectTarget(opts.url, opts.apiKey);
-            if (model === "" && detected.model !== "") { model = detected.model; }
-            if (engine === "" && detected.engineHint !== "") { engine = detected.engineHint; }
-        } catch (e) {
-            if (model === "") { throw `Could not auto-detect model from ${opts.url}/v1/models (pass --model): ${e}`; }
-        }
+    const model = opts.model.trim() !== "" ? opts.model.trim() : discovered.model;
+    const engine = opts.engine.trim() !== "" ? opts.engine.trim() : (discovered.engine !== "" ? discovered.engine : "OpenAI-Compatible");
+    const engineVersion = opts.engineVersion.trim() !== "" ? opts.engineVersion.trim() : discovered.engineVersion;
+    const quant = opts.quant.trim() !== "" ? opts.quant.trim() : (discovered.quant !== "" ? discovered.quant : "Unknown");
+    const kvFormat = opts.kvFormat.trim() !== "" && opts.kvFormat.trim() !== "auto"
+        ? opts.kvFormat.trim()
+        : (discovered.kvFormat !== "" ? discovered.kvFormat : "auto");
+    const draftMethod = opts.draftMethod.trim() !== "" && opts.draftMethod.trim() !== "none"
+        ? opts.draftMethod.trim()
+        : (discovered.draftMethod !== "" ? discovered.draftMethod : "none");
+    const contextLen = discovered.contextLen;
+
+    if (model === "") {
+        throw `Could not auto-detect model from ${opts.url}/v1/models; pass --model ID.`;
     }
-    if (model === "") { throw "No model returned by /v1/models; specify --model ID."; }
-    if (engine === "") { engine = "OpenAI-Compatible"; }
 
     const isQuick = opts.suite.trim().toLowerCase() !== "full";
     if (!opts.quiet) {
-        sys.printError(`[gizbench] target=${opts.url} model=${model} engine=${engine} suite=${isQuick ? "quick" : "full"} (${Suite.SUITE_VERSION})`);
-        sys.printError(`[gizbench] hardware=${hw.gpuCount}x ${hw.gpuModel} (${hw.os} ${hw.backend})`);
+        const verStr = engineVersion !== "" ? ` (${engineVersion})` : "";
+        sys.printError(`[gizbench] target=${opts.url} model=${model} engine=${engine}${verStr} quant=${quant} kv=${kvFormat} draft=${draftMethod}`);
+        sys.printError(`[gizbench] hardware=${hw.gpuCount}x ${hw.gpuModel} (${hw.os} ${hw.backend}) suite=${isQuick ? "quick" : "full"} (${Suite.SUITE_VERSION})`);
     }
 
-    // 1. Run mandatory suite-v1 correctness gates.
+    // 1. Run mandatory correctness gates (dynamic challenge parameters if submitting live, else static suite-v1).
+    const gateTasks = opts.challenge !== undefined
+        ? Suite.dynamicCorrectnessGates(
+            isQuick, opts.challenge!.arithA, opts.challenge!.arithB, opts.challenge!.arithC,
+            opts.challenge!.jsonNonce, opts.challenge!.niahNeedle
+        )
+        : Suite.correctnessGates(isQuick);
+
     let gateResults: Vec<GateCheckResult> = [];
     let allPassed = true;
-    for (const g of Suite.correctnessGates(isQuick)) {
+    for (const g of gateTasks) {
         const res = streamChat(opts.url, opts.apiKey, model, g.prompt, g.maxTokens);
         let checked: GateCheckResult;
         if (!res.ok) {
-            checked = { id: g.id, name: g.name, passed: false, detail: `Request error: ${res.error}`, responsePreview: "" };
+            checked = { id: g.id, name: g.name, passed: false, detail: `Request error: ${res.error}`, responsePreview: "", rawOutput: "" };
         } else {
             checked = Suite.verifyGate(g, res.text);
         }
@@ -435,7 +448,7 @@ export function runSuite(opts: RunOptions): BenchReport throws string {
     let runs: Vec<WorkloadResult> = [];
     for (const spec of specs) {
         if (!opts.quiet) { sys.printError(`[run]  ${spec.id} (C=${spec.slots})...`); }
-        const wr = runWorkload(opts, model, spec);
+        const wr = runWorkload(opts, model, spec, discovered.vramUsedMib);
         runs.push(wr);
         if (!opts.quiet) {
             const pStr = wr.prefillTps > 0.0 ? ` prefill=${i64(Math.round(wr.prefillTps))} tok/s` : "";
@@ -446,20 +459,22 @@ export function runSuite(opts: RunOptions): BenchReport throws string {
 
     const now = sys.time();
     return {
-        schemaVersion: 1,
+        schemaVersion: 2,
         suiteVersion: Suite.SUITE_VERSION,
         measuredAtMs: now,
         measuredDay: isoDay(now),
-        targetUrl: opts.url,
+        targetUrl: trimTrailingSlash(opts.url),
         model,
         engine,
-        engineVersion: opts.engineVersion.trim(),
-        quant: opts.quant.trim() !== "" ? opts.quant.trim() : "Unknown",
-        kvFormat: opts.kvFormat.trim() !== "" ? opts.kvFormat.trim() : "auto",
-        draftMethod: opts.draftMethod.trim() !== "" ? opts.draftMethod.trim() : "none",
+        engineVersion,
+        quant,
+        kvFormat,
+        draftMethod,
+        contextLen,
         command: opts.command.trim(),
         submitter: opts.submitter.trim(),
         notes: opts.notes.trim(),
+        challengeToken: opts.challenge !== undefined ? opts.challenge!.token : "",
         hardware: hw,
         gates: gateResults,
         exactPass,

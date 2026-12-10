@@ -1,19 +1,26 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Standard OAuth 2.0 / OIDC (PKCE S256) authentication and signed session cookies for GizBench.
-// Uses @giz/app/auth/oauth and gizlang/security with zero private dependencies.
+// GitHub-only OAuth 2.0 authentication, signed session cookies, and revocable personal CLI tokens (`gb_*`) for GizBench.
+// Uses minimal scope `read:user` (no private repo or email access required).
 import * as Http from "gizlang/http";
 import {Request, Response, Header} from "gizlang/http";
+import * as Tls from "gizlang/tls";
 import * as Crypto from "gizlang/crypto";
 import * as Security from "gizlang/security";
+import * as Text from "gizlang/text";
+import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
-import * as OAuth from "@giz/app/auth/oauth";
+import * as Data from "@giz/model/data";
+import {BenchApiToken, BenchCliAuth} from "./schema.giz";
 
-const SESSION_PURPOSE = "gizbench session";
+const SESSION_PURPOSE = "gizbench gh session v1";
+const FLOW_PURPOSE = "gizbench gh oauth flow v1";
 const SESSION_LIFE_SECONDS: i64 = 604800; // 7 days
 const OAUTH_FLOW_LIFE_SECONDS: i64 = 600; // 10 minutes
+const CLI_AUTH_TTL_MS: i64 = 600000; // 10 minutes
 const LOCAL_FLOW_COOKIE = "gizbench_oauth";
+const HOST_FLOW_COOKIE = "__Host-ghoauth";
 const LOCAL_SESSION_COOKIE = "gizbench_s";
 const HOST_SESSION_COOKIE = "__Host-bench";
 
@@ -21,23 +28,26 @@ export type AuthConfig = {
     origin: string;
     secure: bool;
     secret: bytes;
-    oidcIssuer: string;
-    oidcAuthorize: string;
-    oidcToken: string;
-    oidcClientId: string;
-    oidcClientSecret: string;
+    githubClientId: string;
+    githubClientSecret: string;
+    githubAuthorizeUrl: string;
+    githubTokenUrl: string;
+    githubApiUrl: string;
     admins: Vec<string>;
     ingestToken: string;
+    allowFastAttest: bool;
 };
 
 export type User = {
-    sub: string;
-    email: string;
-    name: string;
+    sub: string;       // e.g. "github:324214"
+    githubId: string;  // e.g. "324214"
+    login: string;     // e.g. "octocat"
+    name: string;      // display name or login
+    avatarUrl: string;
     admin: bool;
 };
 
-/** Loads OIDC, session secret, admin allowlist, and ingest token configuration from environment variables. */
+/** Loads GitHub OAuth, session secret, admin login allowlist, and CI ingest token from environment. */
 export function loadConfig(defaultOrigin: string): AuthConfig {
     const rawOrigin = (sys.environment("GIZBENCH_ORIGIN") ?? defaultOrigin).trim();
     const origin = rawOrigin.endsWith("/") && rawOrigin.byteLength > 1
@@ -48,33 +58,32 @@ export function loadConfig(defaultOrigin: string): AuthConfig {
     const secret = envSecret !== ""
         ? Crypto.sha256(utf8(envSecret))
         : (sys.randomBytes(32).valueOr(Crypto.sha256(utf8(`gizbench-ephemeral-${sys.time()}`))));
-    const issuerRaw = (sys.environment("GIZBENCH_OIDC_ISSUER") ?? "").trim();
-    const issuer = issuerRaw.endsWith("/") && issuerRaw.byteLength > 1
-        ? issuerRaw.byteSlice(0, issuerRaw.byteLength - 1)
-        : issuerRaw;
-    const authorize = (sys.environment("GIZBENCH_OIDC_AUTHORIZE") ?? (issuer !== "" ? `${issuer}/oauth/authorize` : "")).trim();
-    const token = (sys.environment("GIZBENCH_OIDC_TOKEN") ?? (issuer !== "" ? `${issuer}/oauth/token` : "")).trim();
-    const clientId = (sys.environment("GIZBENCH_OIDC_CLIENT_ID") ?? "").trim();
-    const clientSecret = (sys.environment("GIZBENCH_OIDC_CLIENT_SECRET") ?? "").trim();
+    const githubClientId = (sys.environment("GIZBENCH_GITHUB_CLIENT_ID") ?? "").trim();
+    const githubClientSecret = (sys.environment("GIZBENCH_GITHUB_CLIENT_SECRET") ?? "").trim();
+    const githubAuthorizeUrl = (sys.environment("GIZBENCH_GITHUB_AUTHORIZE_URL") ?? "https://github.com/login/oauth/authorize").trim();
+    const githubTokenUrl = (sys.environment("GIZBENCH_GITHUB_TOKEN_URL") ?? "https://github.com/login/oauth/access_token").trim();
+    const githubApiUrl = (sys.environment("GIZBENCH_GITHUB_API_URL") ?? "https://api.github.com").trim();
     const adminsRaw = (sys.environment("GIZBENCH_ADMINS") ?? "").trim();
     let admins: Vec<string> = [];
     if (adminsRaw !== "") {
         for (const item of adminsRaw.split(",")) {
-            const e = item.trim().toLowerCase();
+            let e = item.trim().toLowerCase();
+            if (e.startsWith("@")) { e = e.byteSlice(1, e.byteLength); }
             if (e !== "" && !admins.includes(e)) { admins.push(e); }
         }
     }
     const ingestToken = (sys.environment("GIZBENCH_INGEST_TOKEN") ?? "").trim();
+    const allowFastAttest = (sys.environment("GIZBENCH_TEST_FAST_ATTEST") ?? "").trim() === "1";
     return {
         origin, secure, secret,
-        oidcIssuer: issuer, oidcAuthorize: authorize, oidcToken: token,
-        oidcClientId: clientId, oidcClientSecret: clientSecret,
-        admins, ingestToken
+        githubClientId, githubClientSecret,
+        githubAuthorizeUrl, githubTokenUrl, githubApiUrl,
+        admins, ingestToken, allowFastAttest
     };
 }
 
-export function oidcEnabled(cfg: AuthConfig): bool {
-    return cfg.oidcIssuer !== "" && cfg.oidcAuthorize !== "" && cfg.oidcToken !== "" && cfg.oidcClientId !== "";
+export function githubEnabled(cfg: AuthConfig): bool {
+    return cfg.githubClientId !== "" && cfg.githubClientSecret !== "";
 }
 
 export function sessionCookieName(cfg: AuthConfig): string {
@@ -82,28 +91,33 @@ export function sessionCookieName(cfg: AuthConfig): string {
 }
 
 export function flowCookieName(cfg: AuthConfig): string {
-    return cfg.secure ? OAuth.COOKIE : LOCAL_FLOW_COOKIE;
+    return cfg.secure ? HOST_FLOW_COOKIE : LOCAL_FLOW_COOKIE;
 }
 
-export function isAdminEmail(cfg: AuthConfig, email: string): bool {
-    const clean = email.trim().toLowerCase();
+export function isAdminLogin(cfg: AuthConfig, login: string): bool {
+    let clean = login.trim().toLowerCase();
+    if (clean.startsWith("@")) { clean = clean.byteSlice(1, clean.byteLength); }
     if (clean === "") { return false; }
     return cfg.admins.includes(clean);
 }
 
-/** Signs a user session cookie payload with HMAC-SHA256 via gizlang/security. */
-export function signSession(cfg: AuthConfig, sub: string, email: string, name: string, now: i64): string {
+/** Signs a GitHub user session cookie payload with HMAC-SHA256 via gizlang/security. */
+export function signSession(
+    cfg: AuthConfig, githubId: string, login: string, name: string, avatarUrl: string, now: i64
+): string {
     const exp = now + SESSION_LIFE_SECONDS * 1000;
-    const claims: Json = {
-        kind: "object",
-        keys: ["sub", "email", "name", "exp"],
-        values: [
-            Json.string(sub),
-            Json.string(email.trim().toLowerCase()),
-            Json.string(name.trim()),
+    const cleanLogin = login.trim();
+    const claims = Json.object(
+        ["sub", "gid", "login", "name", "avatar", "exp"],
+        [
+            Json.string(`github:${githubId.trim()}`),
+            Json.string(githubId.trim()),
+            Json.string(cleanLogin),
+            Json.string(name.trim() !== "" ? name.trim() : cleanLogin),
+            Json.string(avatarUrl.trim()),
             Json.number(f64(exp))
         ]
-    };
+    );
     return Security.signedClaims(Security.purposeKey(cfg.secret, SESSION_PURPOSE), claims);
 }
 
@@ -124,11 +138,10 @@ export function clearSessionCookieHeader(cfg: AuthConfig): string {
 }
 
 function setFlowCookieHeader(cfg: AuthConfig, cookieVal: string): string {
-    if (cfg.secure) { return OAuth.setCookie(cookieVal); }
     try {
-        return Http.setCookie(LOCAL_FLOW_COOKIE, cookieVal, OAUTH_FLOW_LIFE_SECONDS, false);
+        return Http.setCookie(flowCookieName(cfg), cookieVal, OAUTH_FLOW_LIFE_SECONDS, cfg.secure);
     } catch {
-        return `${LOCAL_FLOW_COOKIE}=${cookieVal}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600`;
+        return `${flowCookieName(cfg)}=${cookieVal}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600`;
     }
 }
 
@@ -140,7 +153,7 @@ function clearFlowCookieHeader(cfg: AuthConfig): string {
     }
 }
 
-/** Verifies the signed session cookie on `request`, returning the authenticated User or undefined. */
+/** Verifies the signed GitHub session cookie on `request`. */
 export function currentUser(cfg: AuthConfig, request: Request): Option<User> {
     const raw = Http.cookie(request, sessionCookieName(cfg));
     if (raw === undefined || raw! === "") { return undefined; }
@@ -149,15 +162,19 @@ export function currentUser(cfg: AuthConfig, request: Request): Option<User> {
     const c = verified!;
     const exp = c.field("exp").integerOr(0);
     if (exp <= 0 || exp <= sys.time()) { return undefined; }
+    const login = c.field("login").text().trim();
+    const gid = c.field("gid").text().trim();
     const sub = c.field("sub").text().trim();
-    const email = c.field("email").text().trim().toLowerCase();
     const name = c.field("name").text().trim();
-    if (sub === "" && email === "") { return undefined; }
+    const avatarUrl = c.field("avatar").text().trim();
+    if (login === "" || sub === "") { return undefined; }
     return {
         sub,
-        email,
-        name: name !== "" ? name : email,
-        admin: isAdminEmail(cfg, email)
+        githubId: gid,
+        login,
+        name: name !== "" ? name : login,
+        avatarUrl,
+        admin: isAdminLogin(cfg, login)
     };
 }
 
@@ -169,12 +186,94 @@ export function isAdminBearer(cfg: AuthConfig, request: Request): bool {
     return Crypto.equal(utf8(tok), utf8(cfg.ingestToken));
 }
 
+/** Authenticates a personal CLI Bearer token (`gb_...`) from `bench_api_tokens`. */
+export function userFromBearer(db: Data.Db, cfg: AuthConfig, request: Request): Option<User> {
+    const tok = Http.bearer(request);
+    if (!tok.startsWith("gb_") || tok.byteLength < 24) { return undefined; }
+    const hash = Text.hexEncode(Crypto.sha256(utf8(tok)));
+    let rec: Option<BenchApiToken> = undefined;
+    try {
+        rec = db.from<BenchApiToken>().filter((it) => it.tokenHash === hash && it.revoked === false).first();
+    } catch { return undefined; }
+    if (rec === undefined) { return undefined; }
+    const t = rec!;
+    const now = sys.time();
+    try {
+        db.from<BenchApiToken>().filter((it) => it.id === t.id).update(() => ({ lastUsed: now }));
+    } catch {}
+    return {
+        sub: `github:${t.githubId}`,
+        githubId: t.githubId,
+        login: t.githubLogin,
+        name: t.githubName !== "" ? t.githubName : t.githubLogin,
+        avatarUrl: t.avatarUrl,
+        admin: isAdminLogin(cfg, t.githubLogin)
+    };
+}
+
+/** Resolves the authenticated GitHub user from either session cookie or `Authorization: Bearer gb_...`. */
+export function authenticateRequest(db: Data.Db, cfg: AuthConfig, request: Request): Option<User> {
+    const bearerUser = userFromBearer(db, cfg, request);
+    if (bearerUser !== undefined) { return bearerUser; }
+    return currentUser(cfg, request);
+}
+
 export function isAdmin(cfg: AuthConfig, request: Request, user: Option<User>): bool {
     return (user !== undefined && user!.admin) || isAdminBearer(cfg, request);
 }
 
-function provider(cfg: AuthConfig): OAuth.Provider {
-    return OAuth.oidc("oidc", cfg.oidcIssuer, cfg.oidcAuthorize, cfg.oidcToken, cfg.oidcClientId, cfg.oidcClientSecret);
+/** Creates and stores a new revocable personal `gb_...` API token for a verified GitHub user. */
+export function issueApiToken(db: Data.Db, user: User, label: string, now: i64): { id: string; token: string; } throws string {
+    const rand = sys.randomBytes(28).valueOr(Crypto.sha256(utf8(`tok-${user.githubId}-${now}`)).slice(0, 28));
+    const token = `gb_${Text.hexEncode(rand)}`;
+    const tokenHash = Text.hexEncode(Crypto.sha256(utf8(token)));
+    const id = `tok-${Data.newKey()}`;
+    const cleanLabel = label.trim() !== "" ? label.trim().slice(0, 64) : "gizbench CLI";
+    try {
+        db.insert<BenchApiToken>({
+            id, tokenHash,
+            githubId: user.githubId,
+            githubLogin: user.login,
+            githubName: user.name,
+            avatarUrl: user.avatarUrl,
+            label: cleanLabel,
+            revoked: false,
+            lastUsed: 0,
+            created: now
+        });
+    } catch (e) {
+        throw `Could not save API token: ${e.message}`;
+    }
+    return { id, token };
+}
+
+export function listUserTokens(db: Data.Db, githubId: string): Vec<BenchApiToken> {
+    try {
+        return db.from<BenchApiToken>()
+            .filter((it) => it.githubId === githubId && it.revoked === false)
+            .sorted((it) => it.created, true)
+            .rows();
+    } catch { return []; }
+}
+
+export function revokeTokenById(db: Data.Db, githubId: string, tokenId: string): bool {
+    try {
+        const hit = db.from<BenchApiToken>().filter((it) => it.id === tokenId && it.githubId === githubId).first();
+        if (hit === undefined) { return false; }
+        db.from<BenchApiToken>().filter((it) => it.id === tokenId).update(() => ({ revoked: true }));
+        return true;
+    } catch { return false; }
+}
+
+export function revokeRawToken(db: Data.Db, rawToken: string): bool {
+    if (!rawToken.startsWith("gb_")) { return false; }
+    const hash = Text.hexEncode(Crypto.sha256(utf8(rawToken)));
+    try {
+        const hit = db.from<BenchApiToken>().filter((it) => it.tokenHash === hash).first();
+        if (hit === undefined) { return false; }
+        db.from<BenchApiToken>().filter((it) => it.id === hit!.id).update(() => ({ revoked: true }));
+        return true;
+    } catch { return false; }
 }
 
 function safeNext(raw: string): string {
@@ -182,67 +281,163 @@ function safeNext(raw: string): string {
     return t !== "" && Http.localPath(t) ? t : "/";
 }
 
-/** Initiates OIDC Authorization Code + PKCE S256 sign-in (`GET /auth/login`). */
+function fetchGithubJson(
+    address: string, method: string, headers: Vec<Header>, body: bytes, allowLocal: bool
+): Json throws string {
+    const u = Http.url(address);
+    if (u === undefined) { throw "Invalid GitHub endpoint URL."; }
+    const h = u.host.toLowerCase();
+    const isLoopback = h === "127.0.0.1" || h === "localhost" || h === "::1";
+    const inside = allowLocal && isLoopback;
+    let opened: Tls.Opened;
+    try {
+        opened = Tls.openPublic(u, { method, path: u.target, headers, body }, 0, inside);
+    } catch (e) {
+        throw `Could not reach GitHub API: ${e}`;
+    }
+    const status = opened.incoming.status;
+    let data = b"";
+    let errMsg = "";
+    try { data = opened.incoming.restUpTo(Http.MOST_BODY); } catch (e) { errMsg = e.message; }
+    opened.incoming.dispose();
+    if (errMsg !== "") { throw `GitHub API read error: ${errMsg}`; }
+    if (status < 200 || status >= 300) {
+        throw `GitHub API returned HTTP ${status}.`;
+    }
+    const parsed = JsonMod.parse(string(data)).maybe();
+    if (parsed === undefined || !parsed!.isObject()) {
+        throw "GitHub API returned malformed JSON.";
+    }
+    return parsed!;
+}
+
+/** Verifies a GitHub OAuth / PAT access token directly against `GET ${githubApiUrl}/user` and returns the verified GitHub user.
+ * The GitHub token is NEVER persisted. */
+export function verifyGithubAccessToken(cfg: AuthConfig, accessToken: string): User throws string {
+    const tok = accessToken.trim();
+    if (tok === "") { throw "Missing GitHub access token."; }
+    const base = cfg.githubApiUrl.endsWith("/")
+        ? cfg.githubApiUrl.byteSlice(0, cfg.githubApiUrl.byteLength - 1)
+        : cfg.githubApiUrl;
+    const profile = fetchGithubJson(
+        `${base}/user`,
+        "GET",
+        [
+            Header("authorization", `Bearer ${tok}`),
+            Header("accept", "application/vnd.github+json"),
+            Header("user-agent", "gizbench/0.2.0")
+        ],
+        b"",
+        !cfg.secure
+    );
+    const gidNum = profile.field("id").integerOr(0);
+    const login = profile.field("login").text().trim();
+    if (gidNum <= 0 || login === "") {
+        throw "GitHub token did not return a valid GitHub account.";
+    }
+    const name = profile.field("name").text().trim();
+    const avatarUrl = profile.field("avatar_url").text().trim();
+    const gid = `${gidNum}`;
+    return {
+        sub: `github:${gid}`,
+        githubId: gid,
+        login,
+        name: name !== "" ? name : login,
+        avatarUrl,
+        admin: isAdminLogin(cfg, login)
+    };
+}
+
+/** Initiates GitHub OAuth 2.0 sign-in (`GET /auth/login`). */
 export function handleLogin(cfg: AuthConfig, request: Request): Response {
     const q = Http.query(request).valueOr(Http.Params([], []));
     const next = safeNext(q.get("next"));
-    if (!oidcEnabled(cfg)) {
-        return Http.redirect(Http.STATUS_SEE_OTHER, `/?auth_notice=${Http.encode("OIDC SSO is not configured on this instance. Set GIZBENCH_OIDC_ISSUER and GIZBENCH_OIDC_CLIENT_ID to enable sign-in.")}`);
+    if (!githubEnabled(cfg)) {
+        return Http.redirect(
+            Http.STATUS_SEE_OTHER,
+            `/submit?auth_notice=${Http.encode("GitHub OAuth app credentials are being configured. You can sign in from the CLI right now with `gizbench login --gh`.")}`
+        );
     }
+    const state = Text.hexEncode(sys.randomBytes(24).valueOr(Crypto.sha256(utf8(`st-${sys.time()}`)).slice(0, 24)));
+    const flowCookie = Security.signedClaims(Security.purposeKey(cfg.secret, FLOW_PURPOSE), Json.object(
+        ["s", "to", "e"],
+        [Json.string(state), Json.string(next), Json.number(f64(sys.time() + OAUTH_FLOW_LIFE_SECONDS * 1000))]
+    ));
     const callback = `${cfg.origin}/auth/callback`;
-    try {
-        const started = OAuth.start(cfg.secret, provider(cfg), callback, next);
-        return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", started.url),
-            Header("set-cookie", setFlowCookieHeader(cfg, started.cookie)),
-            Header("cache-control", "no-store")
-        ], b"");
-    } catch (e) {
-        return Http.redirect(Http.STATUS_SEE_OTHER, `/?auth_notice=${Http.encode(`Could not start sign-in: ${e.message}`)}`);
-    }
+    const authUrl = `${cfg.githubAuthorizeUrl}?client_id=${Http.encode(cfg.githubClientId)}` +
+        `&redirect_uri=${Http.encode(callback)}&scope=${Http.encode("read:user")}&state=${Http.encode(state)}`;
+    return Response(Http.STATUS_SEE_OTHER, [
+        Header("location", authUrl),
+        Header("set-cookie", setFlowCookieHeader(cfg, flowCookie)),
+        Header("cache-control", "no-store")
+    ], b"");
 }
 
-/** Completes OIDC callback (`GET /auth/callback`), exchanges PKCE code, sets signed session cookie. */
+/** Completes GitHub OAuth 2.0 callback (`GET /auth/callback`), exchanges code for user profile, sets signed cookie. */
 export function handleCallback(cfg: AuthConfig, request: Request): Response {
     const clearFlow = Header("set-cookie", clearFlowCookieHeader(cfg));
-    if (!oidcEnabled(cfg)) {
-        return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", "/"), clearFlow, Header("cache-control", "no-store")
-        ], b"");
+    if (!githubEnabled(cfg)) {
+        return Response(Http.STATUS_SEE_OTHER, [Header("location", "/"), clearFlow, Header("cache-control", "no-store")], b"");
     }
     const q = Http.query(request).valueOr(Http.Params([], []));
     const errParam = q.get("error").trim();
     if (errParam !== "") {
         return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", `/?auth_notice=${Http.encode(`Sign-in declined: ${errParam}`)}`),
+            Header("location", `/?auth_notice=${Http.encode(`GitHub sign-in declined: ${errParam}`)}`),
             clearFlow, Header("cache-control", "no-store")
         ], b"");
     }
     const code = q.get("code").trim();
     const state = q.get("state").trim();
-    const flowCookie = Http.cookie(request, flowCookieName(cfg)) ?? "";
-    if (code === "" || state === "" || flowCookie === "") {
+    const flowRaw = Http.cookie(request, flowCookieName(cfg)) ?? "";
+    const flowClaims = flowRaw !== "" ? Security.verifiedClaims(Security.purposeKey(cfg.secret, FLOW_PURPOSE), flowRaw) : undefined;
+    if (code === "" || state === "" || flowClaims === undefined) {
         return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", `/?auth_notice=${Http.encode("Sign-in session expired or missing. Please try again.")}`),
+            Header("location", `/?auth_notice=${Http.encode("GitHub sign-in session expired. Please try again.")}`),
+            clearFlow, Header("cache-control", "no-store")
+        ], b"");
+    }
+    const fc = flowClaims!;
+    if (fc.field("e").integerOr(0) <= sys.time() || !Crypto.equal(utf8(fc.field("s").text()), utf8(state))) {
+        return Response(Http.STATUS_SEE_OTHER, [
+            Header("location", `/?auth_notice=${Http.encode("GitHub sign-in state mismatch. Please try again.")}`),
             clearFlow, Header("cache-control", "no-store")
         ], b"");
     }
     const callback = `${cfg.origin}/auth/callback`;
-    const allowLocal = !cfg.secure;
     try {
-        const flow = OAuth.flowOf(cfg.secret, flowCookie, "oidc", state);
-        const identity = OAuth.exchange(provider(cfg), callback, code, flow, allowLocal);
-        const token = signSession(cfg, identity.subject, identity.email, identity.name, sys.time());
-        const target = safeNext(flow.next);
+        const body = Http.encodeForm(
+            ["client_id", "client_secret", "code", "redirect_uri"],
+            [cfg.githubClientId, cfg.githubClientSecret, code, callback]
+        );
+        const tokenDoc = fetchGithubJson(
+            cfg.githubTokenUrl,
+            "POST",
+            [
+                Header("content-type", "application/x-www-form-urlencoded"),
+                Header("accept", "application/json"),
+                Header("user-agent", "gizbench/0.2.0")
+            ],
+            body,
+            !cfg.secure
+        );
+        const access = tokenDoc.field("access_token").text().trim();
+        if (access === "") {
+            const ghErr = tokenDoc.field("error_description").text().trim();
+            throw ghErr !== "" ? ghErr : "GitHub did not return an access_token.";
+        }
+        const user = verifyGithubAccessToken(cfg, access);
+        const sessionTok = signSession(cfg, user.githubId, user.login, user.name, user.avatarUrl, sys.time());
+        const target = safeNext(fc.field("to").text());
         return Response(Http.STATUS_SEE_OTHER, [
             Header("location", target),
             clearFlow,
-            Header("set-cookie", setSessionCookieHeader(cfg, token)),
+            Header("set-cookie", setSessionCookieHeader(cfg, sessionTok)),
             Header("cache-control", "no-store")
         ], b"");
     } catch (e) {
         return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", `/?auth_notice=${Http.encode(`Sign-in verification failed: ${e.message}`)}`),
+            Header("location", `/?auth_notice=${Http.encode(`GitHub sign-in failed: ${e}`)}`),
             clearFlow, Header("cache-control", "no-store")
         ], b"");
     }
@@ -257,4 +452,91 @@ export function handleLogout(cfg: AuthConfig, request: Request): Response {
         Header("set-cookie", clearSessionCookieHeader(cfg)),
         Header("cache-control", "no-store")
     ], b"");
+}
+
+function makeUserCode(): string {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const r = sys.randomBytes(8).valueOr(Crypto.sha256(utf8(`uc-${sys.time()}`)).slice(0, 8));
+    let out = "";
+    for (const i of range(0, 8)) {
+        if (i === 4) { out += "-"; }
+        const idx = i64(r[i]) % alphabet.byteLength;
+        out += alphabet.byteSlice(idx, idx + 1);
+    }
+    return out;
+}
+
+/** Starts a browser-mediated CLI login session (`POST /api/v1/auth/cli/start`). */
+export function startCliAuth(db: Data.Db, cfg: AuthConfig, now: i64): {
+    deviceCode: string; userCode: string; verifyUrl: string; expiresInSec: i64;
+} throws string {
+    const devBytes = sys.randomBytes(20).valueOr(Crypto.sha256(utf8(`dev-${now}`)).slice(0, 20));
+    const deviceCode = Text.hexEncode(devBytes);
+    const userCode = makeUserCode();
+    try {
+        db.insert<BenchCliAuth>({
+            deviceCode, userCode, status: "pending", issuedToken: "",
+            githubLogin: "", githubName: "", avatarUrl: "",
+            expiresAt: now + CLI_AUTH_TTL_MS, created: now
+        });
+    } catch (e) {
+        throw `Could not start CLI login: ${e.message}`;
+    }
+    return {
+        deviceCode,
+        userCode,
+        verifyUrl: `${cfg.origin}/auth/cli?code=${Http.encode(userCode)}`,
+        expiresInSec: CLI_AUTH_TTL_MS / 1000
+    };
+}
+
+/** Approves a pending CLI login request as the signed-in GitHub user, issuing a personal `gb_...` token. */
+export function approveCliAuth(db: Data.Db, userCode: string, user: User, now: i64): bool throws string {
+    const clean = userCode.trim().toUpperCase();
+    if (clean === "") { throw "Missing verification code."; }
+    let row: Option<BenchCliAuth> = undefined;
+    try {
+        row = db.from<BenchCliAuth>().filter((it) => it.userCode === clean && it.status === "pending").first();
+    } catch (e) { throw `Lookup failed: ${e.message}`; }
+    if (row === undefined) { throw "Verification code not found or already used."; }
+    if (row!.expiresAt <= now) { throw "Verification code expired. Run `gizbench login` again."; }
+    const issued = issueApiToken(db, user, `CLI (${clean})`, now);
+    try {
+        db.from<BenchCliAuth>().filter((it) => it.deviceCode === row!.deviceCode).update(() => ({
+            status: "approved",
+            issuedToken: issued.token,
+            githubLogin: user.login,
+            githubName: user.name,
+            avatarUrl: user.avatarUrl
+        }));
+    } catch (e) {
+        throw `Could not approve CLI session: ${e.message}`;
+    }
+    return true;
+}
+
+/** Polls a CLI login request (`GET /api/v1/auth/cli/poll?code=<device_code>`). Clears plaintext token upon delivery. */
+export function pollCliAuth(db: Data.Db, deviceCode: string, now: i64): {
+    status: string; token: string; login: string; name: string; avatarUrl: string;
+} {
+    const clean = deviceCode.trim();
+    if (clean === "") { return { status: "invalid", token: "", login: "", name: "", avatarUrl: "" }; }
+    let row: Option<BenchCliAuth> = undefined;
+    try {
+        row = db.from<BenchCliAuth>().filter((it) => it.deviceCode === clean).first();
+    } catch { return { status: "invalid", token: "", login: "", name: "", avatarUrl: "" }; }
+    if (row === undefined) { return { status: "invalid", token: "", login: "", name: "", avatarUrl: "" }; }
+    const r = row!;
+    if (r.expiresAt <= now) { return { status: "expired", token: "", login: "", name: "", avatarUrl: "" }; }
+    if (r.status === "pending") { return { status: "pending", token: "", login: "", name: "", avatarUrl: "" }; }
+    if (r.status === "approved" && r.issuedToken !== "") {
+        const tok = r.issuedToken;
+        try {
+            db.from<BenchCliAuth>().filter((it) => it.deviceCode === clean).update(() => ({
+                status: "delivered", issuedToken: ""
+            }));
+        } catch {}
+        return { status: "approved", token: tok, login: r.githubLogin, name: r.githubName, avatarUrl: r.avatarUrl };
+    }
+    return { status: "consumed", token: "", login: "", name: "", avatarUrl: "" };
 }

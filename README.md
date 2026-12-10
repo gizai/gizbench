@@ -6,21 +6,27 @@ Written end-to-end in [Gizlang](https://github.com/gizai/gizlang) (Apache-2.0) a
 
 ## Features
 
-- **Cross-Engine CLI Runner (`gizbench run`)**: Benchmarks any OpenAI-compatible server (`/v1/chat/completions` streaming SSE) — including **GizInfer**, **llama.cpp**, **Basalt**, **vLLM**, **SGLang**, **MLX**, **Ollama**, **TensorRT-LLM**, **ExLlamaV2**, and **Strata** — using the exact same versioned prompts and timing equations (`suite-v1`).
-- **Built-In Correctness Gates**: Every CLI run verifies output sanity before claiming speed (exact arithmetic `17 * 23 + 91 = 482`, strict JSON schema validation, and Needle-in-a-Haystack `ALPHA-QUARTZ-88` retrieval).
+- **Cross-Engine CLI Runner (`gizbench run`)**: Auto-discovers engine, version, model, quantization, KV cache, drafter, slots, context, and VRAM across **GizInfer**, **llama.cpp**, **Ollama**, **vLLM**, **SGLang**, **MLX**, **Basalt**, **Strata**, **ExLlamaV2**, and **TensorRT-LLM**, then runs standardized OpenAI SSE workloads (`suite-v1`) with automatic `stream_options` fallback.
+- **Tamper-Resistant Official-Tool Submissions**: No manual raw-number web form. Every submission to the public leaderboard requires **GitHub authentication** (`read:user`, zero repository access) and a **4-layer live challenge attestation** (`POST /api/v1/challenge` single-use HMAC nonce, real wall-clock elapsed proof, dynamic arithmetic/JSON/NIAH correctness gates, and per-workload SSE telemetry coherence).
+- **Automatic Config Deduplication & Version History**: Re-running the same configuration on the same `engine_version` updates the existing row in place (slot-key upsert). Upgrading to a new `engine_version` creates a distinct row, while the default leaderboard shows the latest version per config with an optional `"Show older versions"` view.
+- **Explicit Provenance**: Official-tool runs display the authenticated GitHub `@username` and avatar; curated internet benchmarks (Reddit, GitHub, vendor reports) require an explicit source label and clickable source URL.
 - **Automatic Hardware & Power Telemetry (`gizbench probe`)**: Detects OS, CPU, RAM, GPU vendor/model/architecture/VRAM/multi-GPU count, and live GPU wattage (`tok/s/W`) and temperature across Linux, macOS, and Windows.
 - **Public Leaderboard & Engine Advisor (`gizbench serve`)**:
-  - ClickBench / LlamaPerf-style interactive **Runs Table** and **Hardware × Engine Pivot Matrix**
-  - **Hardware & Model Advisor** comparing engines side-by-side with pros/cons and copyable launch commands
+  - Zero-reload SPA morphing UI powered by `@giz/app` with fixed table geometry (zero scroll jump, zero column jitter)
+  - Interactive **Runs Table**, **Hardware × Engine Pivot Matrix**, and **Engine Advisor**
   - **Open Dataset Export** (`/api/v1/export.jsonl` NDJSON dump of every active public run)
-  - **Anti-Abuse & Moderation**: physical sanity bounds, duplicate hash blocking, rate limiting, `3×` outlier auto-flagging, public accuracy flagging, and admin review/takedown
-  - **Standard OAuth 2.0 / OIDC (PKCE S256) SSO**: works out of the box with `gizstack.com` OIDC or any standard OIDC provider
 
 ## Quick Start
 
-### Build from Source
+### Install / Build from Source
 
 Requires the open-source [Gizlang](https://github.com/gizai/gizlang) toolchain (`curl -fsSL https://gizstack.com/install | sh` or `npm install -g @gizai/cli`):
+
+```sh
+curl -fsSL https://bench.gizstack.com/install.sh | sh
+```
+
+Or build directly from this repository:
 
 ```sh
 git clone https://github.com/gizai/gizbench.git
@@ -35,22 +41,34 @@ giz build --release main.giz -o gizbench
 ./gizbench probe --json
 ```
 
-### 2. Benchmark Any OpenAI-Compatible Local LLM Server
+### 2. Sign In with GitHub (Required for Publishing)
 
 ```sh
-# Quick suite (correctness gates + solo conv/prose/code/struct)
-./gizbench run --url http://127.0.0.1:8000 --suite quick --md
+# Browser GitHub OAuth sign-in (saves revocable gb_* token to ~/.config/gizbench/auth.json)
+./gizbench login
 
-# Full suite (adds concurrent C=4,8,16,32 + long-context cold/warm prefill) and submit to bench.gizstack.com
-./gizbench run --url http://127.0.0.1:8000 \
-  --engine llama.cpp --quant Q4_K_M --kv f16 \
-  --suite full --out report.json --submit
+# Or authenticate instantly using your existing GitHub CLI session (`gh auth token`)
+./gizbench login --gh
 
-# Submit a saved report later
-./gizbench submit report.json --endpoint https://bench.gizstack.com
+# Inspect current login or sign out
+./gizbench whoami
+./gizbench logout
 ```
 
-### 3. Run the Public Leaderboard Server Locally
+### 3. Benchmark Any OpenAI-Compatible Local LLM Server
+
+```sh
+# Local run only (no login required, auto-discovers engine, model, quant, and hardware)
+./gizbench run --url http://127.0.0.1:8000 --suite quick --md
+
+# Full suite + tamper-resistant attested publish to bench.gizstack.com
+./gizbench run --url http://127.0.0.1:8000 --suite full --submit
+
+# Works out of the box with Ollama, llama.cpp, vLLM, SGLang, MLX, GizInfer, etc.
+./gizbench run --url http://127.0.0.1:11434 --suite quick --submit
+```
+
+### 4. Run the Public Leaderboard Server Locally
 
 ```sh
 ./gizbench serve --port 8810 --db bench.db
@@ -64,13 +82,16 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 | Method & Route | Description |
 | --- | --- |
 | `GET /api/v1/export.jsonl` | ClickBench-style NDJSON dump of all active public runs |
-| `GET /api/v1/runs` | Filterable, sortable JSON leaderboard runs (`model`, `engine`, `gpu`, `os`, `backend`, `workload`, `verified`, `exact`, `sort`) |
-| `POST /api/v1/runs` | Submit a community or CLI run JSON payload |
+| `GET /api/v1/runs` | Filterable, sortable JSON leaderboard (`model`, `engine`, `gpu`, `os`, `backend`, `workload`, `verified`, `exact`, `versions`, `sort`) |
+| `POST /api/v1/challenge` | Issue a single-use HMAC live attestation challenge (nonce + dynamic correctness gates) |
+| `POST /api/v1/runs` | Submit an attested CLI run batch (requires `Authorization: Bearer gb_...` + live challenge proof) |
+| `POST /api/v1/ingest/monitor` | Submit an attested run from an inference `/monitor` console (requires GitHub `gb_...` token + live challenge proof) |
+| `POST /api/v1/ingest` | Admin Bearer (`GIZBENCH_INGEST_TOKEN`) verified lab/CI batch ingestion |
 | `GET /api/v1/meta` | Canonical models, engines, workloads, and aggregate counts |
 | `GET /api/v1/advisor?model=qwen4-35b-a3b` | Ranked engine recommendations with relative throughput and launch commands |
 | `GET /api/v1/summary` | Compact hardware summary grouped by GPU/engine/model |
-| `POST /api/v1/ingest/monitor` | Opt-in 1-click ingestion endpoint for local `/monitor` consoles |
-| `POST /api/v1/ingest` | Admin Bearer (`GIZBENCH_INGEST_TOKEN`) verified batch ingestion |
+| `POST /api/v1/auth/github-token` | Exchange a GitHub OAuth / `gh` access token for a revocable GizBench `gb_*` API token |
+| `POST /api/v1/auth/cli/start` | Start browser-mediated CLI GitHub login (`gizbench login`) |
 | `POST /api/v1/runs/{id}/flag` | Submit an accuracy or abuse report |
 | `POST /api/v1/runs/{id}/moderate` | Admin moderation (`verify`, `unverify`, `flag`, `remove`, `restore`) |
 
@@ -78,22 +99,26 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 
 ```text
 gizbench/
-├── main.giz               # Unified CLI & server entrypoint (serve, run, submit, probe)
-├── workloads/suite_v1.giz # Versioned suite-v1 prompts, distinct pools, and correctness verifiers
+├── main.giz               # Unified CLI & server entrypoint (serve, run, probe, login, whoami, logout)
+├── workloads/suite_v1.giz # Versioned suite-v1 prompts, distinct pools, and dynamic correctness verifiers
 ├── cli/
 │   ├── probe.giz          # Cross-platform OS/CPU/RAM/GPU/power/temperature detector
-│   ├── runner.giz         # OpenAI SSE streaming benchmark runner (solo, concurrent, prefill)
-│   └── report.giz         # Canonical JSON report encoder/parser, Markdown renderer, HTTP submitter
+│   ├── engines.giz        # Auto-discovery adapters (GizInfer, llama.cpp, Ollama, vLLM, SGLang, MLX, etc.)
+│   ├── auth_cli.giz       # Local ~/.config/gizbench/auth.json & GitHub browser/gh CLI login flow
+│   ├── runner.giz         # OpenAI SSE streaming runner with stream_options fallback & live attestation
+│   └── report.giz         # Canonical JSON report encoder, Markdown renderer, attested batch submitter
 ├── web/
-│   ├── schema.giz         # Normalized GizModel @Table definitions (5 tables)
-│   ├── seed.giz           # Verified cross-engine seed runs and engine catalog
-│   ├── store.giz          # Bootstrap, JSON/NDJSON import, sanity checks, anti-abuse, moderation
-│   ├── advisor.giz        # Leaderboard filter/sort, Hardware×Engine matrix, Advisor ranking, JSONL export
-│   ├── auth.giz           # Standard OAuth 2.0 / OIDC (PKCE S256) client & signed sessions
-│   ├── http.giz           # Web UI routes, REST API, CORS, rate limiting, compressed assets
-│   ├── layout.ghtml       # Standalone GizApp page shell (light/dark toggle, OIDC badge)
-│   ├── view.ghtml         # SSR views (Leaderboard, Matrix, Advisor, CLI/Data, Submit, Detail, Moderate)
-│   └── style.css          # Responsive design system (desktop + mobile, light + dark)
+│   ├── schema.giz         # Normalized GizModel @Table definitions (8 tables)
+│   ├── attest.giz         # 4-layer HMAC challenge, elapsed wall-time, dynamic gate & telemetry verifier
+│   ├── auth.giz           # GitHub-only OAuth 2.0 (read:user), signed sessions, revocable gb_* API tokens
+│   ├── seed.giz           # Verified & curated cross-engine seed runs with explicit source provenance
+│   ├── store.giz          # Bootstrap, slot-key upsert, sanity checks, outlier flagging, moderation
+│   ├── advisor.giz        # Leaderboard filter/sort, version collapsing, matrix, advisor, JSONL export
+│   ├── http.giz           # GizApp Server.shell/page SPA routes, REST API, CORS, rate limiting, /install.sh
+│   ├── layout.ghtml       # GizBench chrome inside GizApp SPA shell + light/dark SVG logos
+│   ├── view.ghtml         # SSR views (Leaderboard, Matrix, Advisor, Submit Hub, CLI/Data, Detail, Moderate)
+│   ├── style.css          # Responsive design system with fixed table column geometry (zero jitter)
+│   └── logo-{light,dark}.svg, mark.svg # Official GizBench vector brand assets
 ├── tests/                 # Unit, CLI mock-server, and real Chrome CDP browser E2E tests
 └── docs/                  # Suite methodology and self-hosting guide
 ```
@@ -101,7 +126,7 @@ gizbench/
 ## Testing
 
 ```sh
-giz check main.giz
+giz check main.giz tests/server.test.giz tests/cli.test.giz tests/browser_e2e.giz
 giz test tests/server.test.giz tests/cli.test.giz
 GIZLANG_BROWSER=/usr/bin/google-chrome giz run tests/browser_e2e.giz
 ```

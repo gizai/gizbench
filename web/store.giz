@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// GizBench persistence store: schema install, verified seeding, lossless JSON/JSONL import,
-// NDJSON open-data export, canonical normalization, physical sanity checks, deduplication,
-// outlier auto-flagging, community flagging, and admin moderation.
+// GizBench persistence store: schema install, verified seeding & idempotent seed refresh,
+// lossless JSON/JSONL import, slot-key upsert (same submitter + config + engine_version updates in place;
+// different engine_version adds a new version row), physical sanity checks, outlier auto-flagging,
+// community flagging, and admin moderation.
 import * as Model from "@giz/model/model";
 import * as Data from "@giz/model/data";
 import * as Query from "@giz/model/query";
@@ -12,6 +13,7 @@ import {Json} from "gizlang/json";
 import * as Security from "gizlang/security";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
+    BenchChallenge, BenchApiToken, BenchCliAuth,
     validFlagReason, validSourceKind, validStatus
 } from "./schema.giz";
 import {seedModels, seedEngines, seedHardware, seedRuns} from "./seed.giz";
@@ -55,20 +57,24 @@ export type SubmitInput = {
     notes: string;
     submitter: string;
     submitterId: string;
+    submitterAvatar: string;
     sourceKind: string;
+    sourceLabel: string;
     sourceUrl: string;
+    attested: bool;
     measuredDay: string;
     verified: bool;
 };
 
 export type SubmitResult = {
     run: BenchRun;
+    updated: bool;
     duplicate: bool;
     autoFlagged: bool;
     totalRuns: i64;
 };
 
-/** Opens (or creates) a SQLite database at `dbPath` and installs all GizBench tables. */
+/** Opens (or creates) a SQLite database at `dbPath` and installs/migrates all GizBench tables. */
 export function openDatabase(dbPath: string): Data.Db throws string {
     try {
         const db = Data.open(dbPath);
@@ -77,7 +83,10 @@ export function openDatabase(dbPath: string): Data.Db throws string {
             Model.shape<BenchEngine>(),
             Model.shape<BenchHardware>(),
             Model.shape<BenchRun>(),
-            Model.shape<BenchFlag>()
+            Model.shape<BenchFlag>(),
+            Model.shape<BenchChallenge>(),
+            Model.shape<BenchApiToken>(),
+            Model.shape<BenchCliAuth>()
         ]);
         return db;
     } catch (e) {
@@ -265,22 +274,42 @@ function validFloat(v: f64, maxVal: f64): bool {
     return v >= 0.0 && v <= maxVal;
 }
 
-function dedupFingerprint(
-    sourceKind: string, engineSlug: string, engineVersion: string, modelSlug: string,
-    hardwareSlug: string, quant: string, kvFormat: string, draftMethod: string, workload: string,
-    slots: i64, soloX10: i64, aggX10: i64, prefillX10: i64, ttftMs: i64
+/** Natural slot key for same-submitter, same-config, same-engine-version upsert.
+ * Re-running the same configuration on the same engine version updates in place; a different engine version creates a separate row. */
+export function configSlotHash(
+    submitterKey: string, engineSlug: string, engineVersion: string, modelSlug: string,
+    hardwareSlug: string, quant: string, kvFormat: string, draftMethod: string, workload: string, slots: i64
 ): string {
-    const raw = `${sourceKind}|${engineSlug}|${engineVersion.toLowerCase()}|${modelSlug}|${hardwareSlug}|${quant.toLowerCase()}|${kvFormat.toLowerCase()}|${draftMethod.toLowerCase()}|${workload}|${slots}|${soloX10}|${aggX10}|${prefillX10}|${ttftMs}`;
+    const raw = `slot:v2|${submitterKey.toLowerCase()}|${engineSlug}|${engineVersion.trim().toLowerCase()}|${modelSlug}|${hardwareSlug}|${quant.trim().toLowerCase()}|${kvFormat.trim().toLowerCase()}|${draftMethod.trim().toLowerCase()}|${workload.trim().toLowerCase()}|${slots}`;
     return Security.digest(utf8(raw)).byteSlice(0, 32);
 }
 
-/** Seeds verified datasets and optionally imports a JSON/JSONL runs dump file idempotently. */
+/** Seeds verified datasets, refreshes seed workload/provenance metadata on existing DBs, and optionally imports JSON/JSONL runs idempotently. */
 export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws string {
     try {
         db.insertAll<BenchModel>(seedModels(), Query.Existing.keep());
         db.insertAll<BenchEngine>(seedEngines(), Query.Existing.keep());
         db.insertAll<BenchHardware>(seedHardware(), Query.Existing.keep());
-        db.insertAll<BenchRun>(seedRuns(), Query.Existing.keep());
+        const seeds = seedRuns();
+        db.insertAll<BenchRun>(seeds, Query.Existing.keep());
+        // Refresh seed metadata (separated workloads + provenance labels) on pre-existing seed rows without touching user runs.
+        for (const s of seeds) {
+            const cur = db.from<BenchRun>().filter((it) => it.id === s.id).first();
+            if (cur !== undefined) {
+                const c = cur!;
+                if (c.workload !== s.workload || c.sourceKind !== s.sourceKind || c.sourceLabel !== s.sourceLabel
+                    || c.sourceUrl !== s.sourceUrl || c.engineVersion !== s.engineVersion || c.attested !== s.attested) {
+                    db.from<BenchRun>().filter((it) => it.id === s.id).update(() => ({
+                        workload: s.workload,
+                        sourceKind: s.sourceKind,
+                        sourceLabel: s.sourceLabel,
+                        sourceUrl: s.sourceUrl,
+                        engineVersion: s.engineVersion,
+                        attested: s.attested
+                    }));
+                }
+            }
+        }
     } catch (e) {
         throw `benchmark seed failed: ${e.message}`;
     }
@@ -291,8 +320,6 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
 }
 
 function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
-    // Handles BOTH rich exported format ({id, model_slug, model, gpu_model, ...})
-    // AND legacy flat /monitor format ({ts, day, gpu, model, c1_tps, peak_tps, ...}).
     const existingIdRaw = cleanText(r.field("id").text(), 96);
     const gpu = cleanText(r.field("gpu_model").text() !== "" ? r.field("gpu_model").text() : r.field("gpu").text(), 96);
     const modelRaw = cleanText(r.field("model").text(), 120);
@@ -392,7 +419,11 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
             command, notes: notes === "" ? "Imported benchmark run." : notes,
             submitter: cleanText(r.field("submitter").text(), 60),
             submitterId: cleanText(r.field("submitter_id").text(), 120),
-            sourceKind, sourceUrl: cleanText(r.field("source_url").text(), 240),
+            submitterAvatar: cleanText(r.field("submitter_avatar").text(), 240),
+            sourceKind,
+            sourceLabel: cleanText(r.field("source_label").text(), 60),
+            sourceUrl: cleanText(r.field("source_url").text(), 240),
+            attested: r.field("attested").booleanOr(false),
             status, flagCount: r.field("flag_count").integerOr(0),
             moderationNote: modNote, moderatedBy: status === "verified" ? "import" : "",
             moderatedAt: status === "verified" ? ts : 0,
@@ -404,7 +435,7 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
     }
 }
 
-/** Idempotently imports runs from a JSON dump (`{runs:[...]}`, `[...]`) or JSONL/NDJSON file, preserving original IDs, status, notes, hardware, and timestamps. */
+/** Idempotently imports runs from a JSON dump (`{runs:[...]}`, `[...]`) or JSONL/NDJSON file. */
 export function importRunsFile(db: Data.Db, path: string): i64 throws string {
     if (path === "" || !sys.exists(path)) { return 0; }
     let rawText = "";
@@ -413,7 +444,6 @@ export function importRunsFile(db: Data.Db, path: string): i64 throws string {
     if (trimmed === "") { return 0; }
     let imported: i64 = 0;
 
-    // Try full JSON parse first ({runs: [...]} or [...]).
     const whole: Option<Json> = JsonMod.parse(trimmed).maybe();
     if (whole !== undefined) {
         const doc = whole!;
@@ -430,7 +460,6 @@ export function importRunsFile(db: Data.Db, path: string): i64 throws string {
         return imported;
     }
 
-    // Fallback: JSONL / NDJSON (one JSON object per line).
     const lines = trimmed.split("\n");
     for (const i of range(0, lines.length)) {
         const line = lines[i].trim();
@@ -477,7 +506,7 @@ function validateMetrics(raw: SubmitInput): { solo: f64; agg: f64; sourceUrl: st
     }
     const sourceUrl = cleanText(raw.sourceUrl, 240);
     if (sourceUrl !== "" && !sourceUrl.startsWith("https://") && !sourceUrl.startsWith("http://")) {
-        throw "Evidence URL must start with https:// or http://.";
+        throw "Source URL must start with https:// or http://.";
     }
     return { solo, agg, sourceUrl };
 }
@@ -509,7 +538,9 @@ function isStatisticalOutlier(
     return soloOutlier || aggOutlier || preOutlier || extremeSolo;
 }
 
-/** Validates, deduplicates, checks physical outliers, and persists a benchmark submission. */
+/** Validates, checks physical outliers, and upserts a benchmark run.
+ * Slot-key rule: same submitter + same model/engine/version/hardware/quant/kv/draft/workload/slots updates in place;
+ * a different `engine_version` is stored as a separate version row. */
 export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bool): SubmitResult throws string {
     const modelName = cleanText(raw.modelName, 120);
     const engineName = cleanText(raw.engineName === "" ? "GizInfer" : raw.engineName, 60);
@@ -527,12 +558,15 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
     const quant = cleanText(raw.quant === "" ? "Unknown" : raw.quant, 32);
     const kvFormat = cleanText(raw.kvFormat === "" ? "auto" : raw.kvFormat, 32);
     const draftMethod = cleanText(raw.draftMethod === "" ? "none" : raw.draftMethod, 48);
-    const engineVersion = cleanText(raw.engineVersion, 64);
+    const engineVersion = cleanText(raw.engineVersion === "" ? "unknown" : raw.engineVersion, 64);
     const workload = cleanText(raw.workload === "" ? (raw.slots > 1 ? `parallel-${raw.slots}x` : "solo-prose") : raw.workload, 32);
     const suiteVersion = cleanText(raw.suiteVersion, 32);
     const srcKind = trustedAdmin && validSourceKind(raw.sourceKind)
         ? raw.sourceKind
-        : (raw.sourceKind === "monitor" || raw.sourceKind === "cli" ? raw.sourceKind : "community");
+        : (raw.sourceKind === "monitor" || raw.sourceKind === "cli" ? raw.sourceKind : "cli");
+    if (srcKind === "curated" && checked.sourceUrl === "") {
+        throw "Curated internet benchmarks must include a valid source URL.";
+    }
     const soloX10 = toX10(checked.solo);
     const aggX10 = toX10(checked.agg);
     const prefillX10 = toX10(raw.prefillTps);
@@ -541,24 +575,15 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         tokPerWX10 = i64(Math.round(f64(aggX10) / f64(raw.watts)));
     }
     const exactPass: i64 = raw.exactPass > 0 ? 1 : (raw.exactPass < 0 ? -1 : 0);
-
-    const dedup = dedupFingerprint(
-        srcKind, engineSlug, engineVersion, modelSlug, hwSlug, quant, kvFormat, draftMethod, workload,
-        raw.slots, soloX10, aggX10, prefillX10, raw.ttftMs
-    );
-
-    let existing: Option<BenchRun> = undefined;
-    try {
-        existing = db.from<BenchRun>().filter((it) => it.dedupHash === dedup && it.status !== "removed").first();
-    } catch (e) { throw `Could not check duplicate benchmark: ${e.message}`; }
-    if (existing !== undefined) {
-        if (srcKind === "monitor") {
-            let total: i64 = 1;
-            try { total = db.from<BenchRun>().filter((it) => it.status !== "removed").count(); } catch {}
-            return { run: existing!, duplicate: true, autoFlagged: existing!.status === "flagged", totalRuns: total };
-        }
-        throw "An identical benchmark submission already exists.";
-    }
+    const submitter = cleanText(raw.submitter, 60);
+    const submitterId = cleanText(raw.submitterId, 120);
+    const submitterAvatar = cleanText(raw.submitterAvatar, 240);
+    const submitterKey = submitterId !== "" ? submitterId : (submitter !== "" ? submitter : srcKind);
+    const sourceLabelStr = cleanText(raw.sourceLabel, 60);
+    const day = cleanText(raw.measuredDay, 16) !== "" ? cleanText(raw.measuredDay, 16) : isoDay(now);
+    const hfRepo = cleanText(raw.modelHfRepo !== "" ? raw.modelHfRepo : (modelName.includes("/") ? modelName : ""), 140);
+    const command = cleanCommand(raw.command, 400);
+    const notes = cleanText(raw.notes, 600);
 
     let status = trustedAdmin && raw.verified ? "verified" : "unverified";
     let modNote = "";
@@ -569,25 +594,12 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         autoFlagged = true;
     }
 
-    const hfRepo = cleanText(raw.modelHfRepo !== "" ? raw.modelHfRepo : (modelName.includes("/") ? modelName : ""), 140);
-    const id = `run-${Data.newKey()}`;
-    const day = cleanText(raw.measuredDay, 16) !== "" ? cleanText(raw.measuredDay, 16) : isoDay(now);
-    const rec: BenchRun = {
-        id, modelSlug, engineSlug, hardwareSlug: hwSlug, engineVersion, quant, kvFormat, draftMethod,
-        workload, suiteVersion, promptTokens: raw.promptTokens, cachedTokens: raw.cachedTokens,
-        outputTokens: raw.outputTokens, contextLen: raw.contextLen, slots: raw.slots,
-        decodeSoloX10: soloX10, decodeAggX10: aggX10, prefillX10, ttftMs: raw.ttftMs,
-        watts: raw.watts, tokPerWX10, exactPass,
-        vramUsedMib: raw.vramUsedMib, ramUsedMib: raw.ramUsedMib,
-        command: cleanCommand(raw.command, 400),
-        notes: cleanText(raw.notes, 600),
-        submitter: cleanText(raw.submitter, 60),
-        submitterId: cleanText(raw.submitterId, 120),
-        sourceKind: srcKind, sourceUrl: checked.sourceUrl, status, flagCount: 0,
-        moderationNote: modNote, moderatedBy: trustedAdmin && raw.verified ? "admin" : "",
-        moderatedAt: trustedAdmin && raw.verified ? now : 0,
-        dedupHash: dedup, measuredDay: day, created: now, updated: now
-    };
+    const slotHash = configSlotHash(
+        submitterKey, engineSlug, engineVersion, modelSlug, hwSlug,
+        quant, kvFormat, draftMethod, workload, raw.slots
+    );
+
+    // Ensure dimension records exist first.
     try {
         db.insertAll<BenchModel>([{
             slug: modelSlug, name: modelName, family: inferFamily(modelName), architecture: "Community",
@@ -596,7 +608,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         }], Query.Existing.keep());
         db.insertAll<BenchEngine>([{
             slug: engineSlug, name: engineName, license: "Unknown", website: "",
-            runtimeStack: "Community submitted engine", backends: backend, osList: os,
+            runtimeStack: "Submitted engine", backends: backend, osList: os,
             pros: "", cons: "", installCmd: "", created: now, updated: now
         }], Query.Existing.keep());
         db.insertAll<BenchHardware>([{
@@ -606,9 +618,76 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
             cpuModel: cleanText(raw.cpuModel, 80), hostRamMib: raw.hostRamMib,
             topology: cleanText(raw.topology, 120), created: now, updated: now
         }], Query.Existing.keep());
+    } catch (e) {
+        throw `Could not save catalog dimensions: ${e.message}`;
+    }
+
+    // Slot-key upsert: if this submitter already submitted this exact config + engine_version + workload, update in place!
+    let existing: Option<BenchRun> = undefined;
+    try {
+        existing = db.from<BenchRun>().filter((it) => it.dedupHash === slotHash && it.status !== "removed").first();
+    } catch (e) { throw `Could not check existing benchmark slot: ${e.message}`; }
+
+    if (existing !== undefined) {
+        const prev = existing!;
+        const keepVerified = prev.status === "verified" && !autoFlagged;
+        const nextStatus = keepVerified ? "verified" : status;
+        try {
+            db.from<BenchRun>().filter((it) => it.id === prev.id).update(() => ({
+                suiteVersion,
+                promptTokens: raw.promptTokens,
+                cachedTokens: raw.cachedTokens,
+                outputTokens: raw.outputTokens,
+                contextLen: raw.contextLen,
+                decodeSoloX10: soloX10,
+                decodeAggX10: aggX10,
+                prefillX10,
+                ttftMs: raw.ttftMs,
+                watts: raw.watts,
+                tokPerWX10,
+                exactPass,
+                vramUsedMib: raw.vramUsedMib,
+                ramUsedMib: raw.ramUsedMib,
+                command: command !== "" ? command : prev.command,
+                notes: notes !== "" ? notes : prev.notes,
+                submitter: submitter !== "" ? submitter : prev.submitter,
+                submitterAvatar: submitterAvatar !== "" ? submitterAvatar : prev.submitterAvatar,
+                sourceKind: srcKind,
+                sourceLabel: sourceLabelStr !== "" ? sourceLabelStr : prev.sourceLabel,
+                sourceUrl: checked.sourceUrl !== "" ? checked.sourceUrl : prev.sourceUrl,
+                attested: raw.attested || prev.attested,
+                status: nextStatus,
+                moderationNote: autoFlagged ? modNote : prev.moderationNote,
+                measuredDay: day,
+                updated: now
+            }));
+            const refreshed = db.from<BenchRun>().filter((it) => it.id === prev.id).first()!;
+            const total = db.from<BenchRun>().filter((it) => it.status !== "removed").count();
+            return { run: refreshed, updated: true, duplicate: true, autoFlagged, totalRuns: total };
+        } catch (e) {
+            throw `Could not update existing benchmark run: ${e.message}`;
+        }
+    }
+
+    const id = `run-${Data.newKey()}`;
+    const rec: BenchRun = {
+        id, modelSlug, engineSlug, hardwareSlug: hwSlug, engineVersion, quant, kvFormat, draftMethod,
+        workload, suiteVersion, promptTokens: raw.promptTokens, cachedTokens: raw.cachedTokens,
+        outputTokens: raw.outputTokens, contextLen: raw.contextLen, slots: raw.slots,
+        decodeSoloX10: soloX10, decodeAggX10: aggX10, prefillX10, ttftMs: raw.ttftMs,
+        watts: raw.watts, tokPerWX10, exactPass,
+        vramUsedMib: raw.vramUsedMib, ramUsedMib: raw.ramUsedMib,
+        command, notes, submitter, submitterId, submitterAvatar,
+        sourceKind: srcKind, sourceLabel: sourceLabelStr, sourceUrl: checked.sourceUrl,
+        attested: raw.attested, status, flagCount: 0,
+        moderationNote: modNote, moderatedBy: trustedAdmin && raw.verified ? "admin" : "",
+        moderatedAt: trustedAdmin && raw.verified ? now : 0,
+        dedupHash: slotHash, measuredDay: day, created: now, updated: now
+    };
+    try {
         db.insert<BenchRun>(rec);
         const total = db.from<BenchRun>().filter((it) => it.status !== "removed").count();
-        return { run: rec, duplicate: false, autoFlagged, totalRuns: total };
+        return { run: rec, updated: false, duplicate: false, autoFlagged, totalRuns: total };
     } catch (e) {
         throw `Could not save benchmark: ${e.message}`;
     }

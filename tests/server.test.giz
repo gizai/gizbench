@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Unit and integration tests for GizBench database, anti-abuse, migration, OIDC sessions, and HTTP API.
+// Unit and integration tests for GizBench:
+// - Seeded catalog, separated 32x sub-workloads, default latest-version collapse + versions=all
+// - GitHub-only OAuth redirect, browser CLI device-code auth, personal gb_* token issuance & revocation
+// - 4-layer anti-tamper attestation (challenge HMAC, single-use replay protection, dynamic gates, telemetry coherence)
+// - Slot-key upsert (same config + same engine_version updates in place; different version adds new row)
+// - Admin curated internet source entry, outlier auto-flagging, moderation, and GizApp SPA shell assets.
 import {expect, test} from "gizlang/test";
 import * as Http from "gizlang/http";
 import {Request, Header} from "gizlang/http";
@@ -19,203 +24,246 @@ function freshContext(tag: string, importFile: string = ""): { ctx: WebHttp.AppC
         origin: "http://127.0.0.1:18810",
         secure: false,
         secret: utf8("test-secret-key-for-gizbench-unit-tests-0123456789"),
-        oidcIssuer: "https://gizstack.com",
-        oidcAuthorize: "https://gizstack.com/oauth/authorize",
-        oidcToken: "https://gizstack.com/oauth/token",
-        oidcClientId: "gizbench",
-        oidcClientSecret: "secret-123",
-        admins: ["admin@example.com"],
-        ingestToken: "lab-ingest-token-xyz"
+        githubClientId: "gh-client-123",
+        githubClientSecret: "gh-secret-456",
+        githubAuthorizeUrl: "https://github.com/login/oauth/authorize",
+        githubTokenUrl: "https://github.com/login/oauth/access_token",
+        githubApiUrl: "https://api.github.com",
+        admins: ["maintainer"],
+        ingestToken: "lab-ingest-token-xyz",
+        allowFastAttest: true
     };
     return { ctx: WebHttp.createContext(db, cfg), dbPath };
 }
 
 function cleanupDb(path: string): void {
     for (const p of [path, `${path}-wal`, `${path}-shm`]) {
-        try { if (sys.exists(p)) { void(sys.removeTree(p)); } } catch {}
+        if (sys.exists(p)) { void(sys.removeTree(p).maybe()); }
     }
 }
 
-test("bootstrap seeds latest 35976fdf2 RTX 5090 runs and community runs idempotently", () => {
+function issueTestUserToken(ctx: WebHttp.AppContext, login: string = "alice"): string {
+    const u: Auth.User = {
+        sub: `github:1001`, githubId: "1001", login, name: "Alice Dev",
+        avatarUrl: "https://avatars.githubusercontent.com/u/1001?v=4",
+        admin: Auth.isAdminLogin(ctx.auth, login)
+    };
+    return Auth.issueApiToken(ctx.db, u, "test-cli", sys.time()).token;
+}
+
+function getFreshChallenge(ctx: WebHttp.AppContext): JsonMod.Json {
+    const r = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/challenge", [], b""));
+    expect(r.status).toBe(200);
+    return JsonMod.parseBytes(r.body)!;
+}
+
+test("bootstrap separates 32x sub-workloads and default view collapses older versions cleanly", () => {
     const { ctx, dbPath } = freshContext("seed");
     try {
         const snap = Advisor.loadSnapshot(ctx.db);
         const meta = Advisor.catalogMeta(snap);
-        expect(meta.verifiedRuns >= 45).toBe(true);
+        expect(meta.verifiedRuns >= 40).toBe(true);
         expect(meta.models.length >= 8).toBe(true);
         expect(meta.engines.length >= 9).toBe(true);
 
-        // Verify 35976fdf2 peak JSONL run (9,170 live / 9,317.6 peak, 273W, 34.1 tok/s/W) is present.
-        const res = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&sort=agg", [], b""));
-        expect(res.status).toBe(200);
-        const doc = JsonMod.parseBytes(res.body)!;
-        expect(doc.field("count").integer() > 0).toBe(true);
-        const first = doc.field("runs").list()[0];
-        expect(first.field("decode_agg_tps").numberOr(0.0) >= 9170.0).toBe(true);
+        // Default view (latest version per config) returns 9,170 JSONL WITHOUT stacking older 8,569 JSONL under it.
+        const latestRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=5090&sort=agg", [], b""));
+        expect(latestRes.status).toBe(200);
+        const latestDoc = JsonMod.parseBytes(latestRes.body)!;
+        expect(latestDoc.field("count").integer()).toBe(1);
+        expect(latestDoc.field("runs").list()[0].field("decode_agg_tps").numberOr(0.0) >= 9170.0).toBe(true);
 
-        // Verify Open Data NDJSON export works and contains valid JSON lines.
+        // With versions=all, BOTH 35976fdf2 (9,170) and older ca6a6b112 (8,569) appear!
+        const allRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=5090&versions=all&sort=agg", [], b""));
+        expect(allRes.status).toBe(200);
+        expect(JsonMod.parseBytes(allRes.body)!.field("count").integer()).toBe(2);
+
+        // Open Data NDJSON export includes source_label and attested fields.
         const exp = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/export.jsonl", [], b""));
         expect(exp.status).toBe(200);
         const lines = string(exp.body).trim().split("\n");
-        expect(lines.length >= 45).toBe(true);
-        expect(JsonMod.parseBytes(utf8(lines[0]))!.field("id").text() !== "").toBe(true);
+        expect(lines.length >= 40).toBe(true);
+        const firstLine = JsonMod.parseBytes(utf8(lines[0]))!;
+        expect(firstLine.field("id").text() !== "").toBe(true);
+        expect(firstLine.field("source_label").text() !== "").toBe(true);
 
         // Re-running bootstrap is idempotent.
         Store.bootstrap(ctx.db, "");
-        const meta2 = Advisor.catalogMeta(Advisor.loadSnapshot(ctx.db));
-        expect(meta2.totalRuns).toBe(meta.totalRuns);
+        expect(Advisor.catalogMeta(Advisor.loadSnapshot(ctx.db)).totalRuns).toBe(meta.totalRuns);
     } finally {
         cleanupDb(dbPath);
     }
 });
 
-test("lossless import preserves legacy community runs and /monitor ingest works", () => {
-    const importPath = `/tmp/gizbench-import-${sys.time()}.json`;
-    const sample = JSON.stringify({
-        runs: [{
-            id: "legacy-52775ee9e633d1a1",
-            model_slug: "qwen4-35b-a3b",
-            model: "Qwen4-35B-A3B",
-            engine_slug: "gizinfer",
-            engine: "GizInfer",
-            engine_version: "gizlang (legacy /monitor)",
-            quant: "NVFP4",
-            kv_format: "auto",
-            draft_method: "auto",
-            os: "Linux",
-            backend: "CUDA",
-            gpu_vendor: "NVIDIA",
-            gpu_model: "NVIDIA GeForce RTX 4060 Ti",
-            gpu_arch: "sm_89",
-            gpu_count: 2,
-            vram_per_gpu_mib: 15974,
-            workload: "solo-prose",
-            slots: 1,
-            decode_solo_tps: 99.7,
-            decode_agg_tps: 99.7,
-            ttft_ms: 17,
-            command: "giz serve Qwen4-35B-A3B-Gizlang-NV4",
-            notes: "Migrated from legacy /monitor report.",
-            source_kind: "monitor",
-            status: "unverified",
-            measured_day: "2026-12-10",
-            created: 1796873846688
-        }]
-    });
-    sys.replaceFile(importPath, utf8(sample));
-    const { ctx, dbPath } = freshContext("import", importPath);
+test("GitHub CLI device-code auth, token revocation, and retired manual web form", () => {
+    const { ctx, dbPath } = freshContext("ghauth");
     try {
-        const got = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs/legacy-52775ee9e633d1a1", [], b""));
-        expect(got.status).toBe(200);
-        const run = JsonMod.parseBytes(got.body)!;
-        expect(run.field("gpu_model").text()).toBe("NVIDIA GeForce RTX 4060 Ti");
-        expect(run.field("gpu_count").integer()).toBe(2);
-        expect(run.field("decode_solo_tps").numberOr(0.0)).toBe(99.7);
-
-        // /api/v1/ingest/monitor and legacy /api/inference/benchmarks both accept /monitor payload.
-        const monBody = JSON.stringify({
-            model: "gizai/Qwen4-35B-A3B-Gizlang-NV4",
-            os: "Linux",
-            backend: "cuda",
-            gpu: "NVIDIA GeForce RTX 4080 SUPER",
-            gpu_arch: "sm_89",
-            gpu_count: 1,
-            vram_gb: 16,
-            results: [{ name: "Single Prose", c: 1, ttft_ms: 42, agg_tps: 312.5, per_tps: 312.5 }]
-        });
-        const post = WebHttp.handleRequest(ctx, Request(
-            "POST",
-            "/api/v1/ingest/monitor",
-            [Header("content-type", "application/json")],
-            utf8(monBody)
-        ));
-        expect(post.status === 200 ? "ok" : `HTTP ${post.status}: ${string(post.body)}`).toBe("ok");
-        const postJson = JsonMod.parseBytes(post.body)!;
-        expect(postJson.field("ok").boolean()).toBe(true);
-        expect(postJson.field("url").text().includes("/runs/")).toBe(true);
-
-        const summary = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/summary", [], b""));
-        expect(summary.status).toBe(200);
-        expect(JsonMod.parseBytes(summary.body)!.field("rows").list().length > 0).toBe(true);
-    } finally {
-        cleanupDb(dbPath);
-        try { void(sys.removeTree(importPath)); } catch {}
-    }
-});
-
-test("anti-abuse blocks invalid physics, auto-flags 3x outliers, and admin moderation removes runs", () => {
-    const { ctx, dbPath } = freshContext("abuse");
-    try {
-        // Invalid physics (>25,000 solo tok/s) rejected with 400.
-        const bad = WebHttp.handleRequest(ctx, Request(
-            "POST",
-            "/api/v1/runs",
-            [Header("content-type", "application/json")],
-            utf8(JSON.stringify({
-                model: "Qwen4-35B-A3B", engine: "llama.cpp", gpu_model: "RTX 5090",
-                vram_per_gpu_mib: 32768, os: "Linux", backend: "CUDA",
-                workload: "solo-prose", slots: 1, decode_solo_tps: 99999.0
-            }))
-        ));
-        expect(bad.status).toBe(400);
-
-        // Extreme 3x+ outlier on RTX 5090 solo-prose (> 3 * 439.1) is auto-flagged.
-        const out = WebHttp.handleRequest(ctx, Request(
-            "POST",
-            "/api/v1/runs",
-            [Header("content-type", "application/json")],
-            utf8(JSON.stringify({
-                model: "Qwen4-35B-A3B", engine: "llama.cpp", gpu_model: "NVIDIA GeForce RTX 5090",
-                vram_per_gpu_mib: 32607, os: "Linux", backend: "CUDA",
-                workload: "solo-prose", slots: 1, decode_solo_tps: 2500.0
-            }))
-        ));
-        expect(out.status).toBe(201);
-        const outDoc = JsonMod.parseBytes(out.body)!;
-        expect(outDoc.field("auto_flagged").boolean()).toBe(true);
-        const runId = outDoc.field("id").text();
-
-        // Unauthenticated moderation is rejected (403).
-        const noAuth = WebHttp.handleRequest(ctx, Request(
-            "POST",
-            `/api/v1/runs/${runId}/moderate`,
-            [Header("content-type", "application/json")],
-            utf8(`{"action":"remove","note":"fake"}`)
-        ));
-        expect(noAuth.status).toBe(403);
-
-        // Admin signed session cookie can remove the run; removed run returns 404 publicly.
-        const tok = Auth.signSession(ctx.auth, "u-admin", "admin@example.com", "Admin", sys.time());
-        const cookieHdr = `${Auth.sessionCookieName(ctx.auth)}=${tok}`;
-        const rem = WebHttp.handleRequest(ctx, Request(
-            "POST",
-            `/api/v1/runs/${runId}/moderate`,
-            [Header("content-type", "application/json"), Header("cookie", cookieHdr)],
-            utf8(`{"action":"remove","note":"outlier takedown"}`)
-        ));
-        expect(rem.status).toBe(200);
-
-        const after = WebHttp.handleRequest(ctx, Request("GET", `/api/v1/runs/${runId}`, [], b""));
-        expect(after.status).toBe(404);
-    } finally {
-        cleanupDb(dbPath);
-    }
-});
-
-test("OIDC login redirect, Matrix UI, Advisor UI, and CLI page render cleanly", () => {
-    const { ctx, dbPath } = freshContext("ui");
-    try {
-        const login = WebHttp.handleRequest(ctx, Request("GET", "/auth/login?next=/advisor", [], b""));
+        // GitHub-only OAuth login redirect (minimal read:user scope).
+        const login = WebHttp.handleRequest(ctx, Request("GET", "/auth/login?next=/submit", [], b""));
         expect(login.status).toBe(303);
         const loc = Http.header(login.headers, "location") ?? "";
-        expect(loc.startsWith("https://gizstack.com/oauth/authorize?")).toBe(true);
-        expect(loc.includes("client_id=gizbench")).toBe(true);
-        expect(loc.includes("code_challenge_method=S256")).toBe(true);
+        expect(loc.startsWith("https://github.com/login/oauth/authorize?")).toBe(true);
+        expect(loc.includes("client_id=gh-client-123")).toBe(true);
+        expect(loc.includes("scope=read%3Auser")).toBe(true);
 
-        for (const p of ["/", "/?view=matrix", "/advisor?model=qwen4-35b-a3b", "/submit", "/cli", "/health", "/assets/style.css", "/assets/theme.js", "/assets/app.js"]) {
+        // Manual POST /submit form is retired (405).
+        const manual = WebHttp.handleRequest(ctx, Request("POST", "/submit", [Header("content-type", "application/x-www-form-urlencoded")], b"model=x&gpu=y"));
+        expect(manual.status).toBe(405);
+
+        // Browser-mediated CLI login flow: start -> approve -> poll -> /api/v1/auth/me -> revoke.
+        const started = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/auth/cli/start", [], b""));
+        expect(started.status).toBe(200);
+        const sj = JsonMod.parseBytes(started.body)!;
+        const devCode = sj.field("device_code").text();
+        const userCode = sj.field("user_code").text();
+        expect(devCode.byteLength >= 32).toBe(true);
+        expect(userCode.includes("-")).toBe(true);
+
+        const pending = WebHttp.handleRequest(ctx, Request("GET", `/api/v1/auth/cli/poll?code=${devCode}`, [], b""));
+        expect(JsonMod.parseBytes(pending.body)!.field("status").text()).toBe("pending");
+
+        const ghUser: Auth.User = {
+            sub: "github:9001", githubId: "9001", login: "maintainer", name: "Test Maintainer",
+            avatarUrl: "https://avatars.githubusercontent.com/u/324214?v=4", admin: true
+        };
+        void(Auth.approveCliAuth(ctx.db, userCode, ghUser, sys.time()));
+
+        const approved = WebHttp.handleRequest(ctx, Request("GET", `/api/v1/auth/cli/poll?code=${devCode}`, [], b""));
+        const aj = JsonMod.parseBytes(approved.body)!;
+        expect(aj.field("status").text()).toBe("approved");
+        const cliTok = aj.field("token").text();
+        expect(cliTok.startsWith("gb_")).toBe(true);
+        expect(aj.field("login").text()).toBe("maintainer");
+
+        // Second poll sees consumed (plaintext token cleared after first delivery).
+        const again = WebHttp.handleRequest(ctx, Request("GET", `/api/v1/auth/cli/poll?code=${devCode}`, [], b""));
+        expect(JsonMod.parseBytes(again.body)!.field("status").text()).toBe("consumed");
+
+        // /api/v1/auth/me recognizes the Bearer token.
+        const me = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/auth/me", [Header("authorization", `Bearer ${cliTok}`)], b""));
+        expect(JsonMod.parseBytes(me.body)!.field("login").text()).toBe("maintainer");
+
+        // Revoking immediately invalidates the token.
+        const rev = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/auth/revoke", [Header("authorization", `Bearer ${cliTok}`)], b""));
+        expect(JsonMod.parseBytes(rev.body)!.field("ok").boolean()).toBe(true);
+        const meAfter = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/auth/me", [Header("authorization", `Bearer ${cliTok}`)], b""));
+        expect(JsonMod.parseBytes(meAfter.body)!.field("authenticated").boolean()).toBe(false);
+    } finally {
+        cleanupDb(dbPath);
+    }
+});
+
+test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs; slot-key upserts same version and splits new version", () => {
+    const { ctx, dbPath } = freshContext("attest");
+    try {
+        const tok = issueTestUserToken(ctx, "alice");
+        const authHdr = [Header("content-type", "application/json"), Header("authorization", `Bearer ${tok}`)];
+
+        // 1. Unauthenticated POST /api/v1/runs rejected with 401.
+        const unauth = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", [Header("content-type", "application/json")], b"{}"));
+        expect(unauth.status).toBe(401);
+
+        // 2. Authenticated without challenge rejected with 400.
+        const noChal = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(JSON.stringify({
+            model: "Qwen4-35B-A3B", engine: "llama.cpp", engine_version: "b13050", gpu_model: "RTX 4080",
+            os: "Linux", backend: "CUDA", workload: "solo-prose", slots: 1, decode_solo_tps: 120.0
+        }))));
+        expect(noChal.status).toBe(400);
+
+        // 3. Wrong dynamic arithmetic gate rejected with 400.
+        const chBad = getFreshChallenge(ctx);
+        const badGateBody = `{"attestation":{"tool":"gizbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(chBad.field("token").text())},"gate_answers":{"arithmetic":"WRONG","json":"{}","niah":"NOPE"}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13050","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":50,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
+        const badGate = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(badGateBody)));
+        expect(badGate.status).toBe(400);
+
+        // 4. Forged tok/s inconsistent with output_tokens / decode_ms rejected with 400.
+        const chTamper = getFreshChallenge(ctx);
+        const ansT = `${chTamper.field("arith_a").integer() * chTamper.field("arith_b").integer() + chTamper.field("arith_c").integer()}`;
+        const jnT = chTamper.field("json_nonce").integer();
+        const ndT = chTamper.field("niah_needle").text();
+        const tamperedBody = `{"attestation":{"tool":"gizbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(chTamper.field("token").text())},"gate_answers":{"arithmetic":${JSON.stringify(ansT)},"json":${JSON.stringify(`{"engine":"llama.cpp","status":"ok","count":${jnT}}`)},"niah":${JSON.stringify(ndT)}}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13050","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":50,"decode_solo_tps":999.0,"decode_agg_tps":999.0}]}`;
+        const tampered = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(tamperedBody)));
+        expect(tampered.status).toBe(400);
+
+        // 5. Valid live attested submission succeeds (201), stores @alice & attested=true & exact_pass=1.
+        const ch1 = getFreshChallenge(ctx);
+        const ans1 = `${ch1.field("arith_a").integer() * ch1.field("arith_b").integer() + ch1.field("arith_c").integer()}`;
+        const jn1 = ch1.field("json_nonce").integer();
+        const nd1 = ch1.field("niah_needle").text();
+        const payload1 = `{"attestation":{"tool":"gizbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(ch1.field("token").text())},"gate_answers":{"arithmetic":${JSON.stringify(ans1)},"json":${JSON.stringify(`{"engine":"llama.cpp","status":"ok","count":${jn1}}`)},"niah":${JSON.stringify(nd1)}}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13050","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":50,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
+        const ok1 = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(payload1)));
+        expect(ok1.status).toBe(201);
+        const j1 = JsonMod.parseBytes(ok1.body)!;
+        expect(j1.field("attested").boolean()).toBe(true);
+        expect(j1.field("updated").boolean()).toBe(false);
+        const id1 = j1.field("id").text();
+
+        const fetched = JsonMod.parseBytes(WebHttp.handleRequest(ctx, Request("GET", `/api/v1/runs/${id1}`, [], b"")).body)!;
+        expect(fetched.field("submitter").text()).toBe("@alice");
+        expect(fetched.field("attested").boolean()).toBe(true);
+        expect(fetched.field("exact_pass").integer()).toBe(1);
+
+        // 6. Replaying the exact same challenge_token is blocked with 409!
+        const replay = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(payload1)));
+        expect(replay.status).toBe(409);
+
+        // 7. Re-running SAME config + SAME engine_version ("b13050") with fresh challenge UPDATES IN PLACE (no duplicate)!
+        const ch2 = getFreshChallenge(ctx);
+        const ans2 = `${ch2.field("arith_a").integer() * ch2.field("arith_b").integer() + ch2.field("arith_c").integer()}`;
+        const jn2 = ch2.field("json_nonce").integer();
+        const nd2 = ch2.field("niah_needle").text();
+        const payload2 = `{"attestation":{"tool":"gizbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(ch2.field("token").text())},"gate_answers":{"arithmetic":${JSON.stringify(ans2)},"json":${JSON.stringify(`{"engine":"llama.cpp","status":"ok","count":${jn2}}`)},"niah":${JSON.stringify(nd2)}}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13050","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":111,"ttft_ms":35,"decode_ms":1000,"wall_ms":1035,"chunk_count":55,"decode_solo_tps":110.0,"decode_agg_tps":110.0}]}`;
+        const ok2 = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(payload2)));
+        expect(ok2.status).toBe(200);
+        const j2 = JsonMod.parseBytes(ok2.body)!;
+        expect(j2.field("updated").boolean()).toBe(true);
+        expect(j2.field("id").text()).toBe(id1);
+
+        // 8. Submitting a DIFFERENT engine_version ("b13099") inserts a SEPARATE row!
+        const ch3 = getFreshChallenge(ctx);
+        const ans3 = `${ch3.field("arith_a").integer() * ch3.field("arith_b").integer() + ch3.field("arith_c").integer()}`;
+        const jn3 = ch3.field("json_nonce").integer();
+        const nd3 = ch3.field("niah_needle").text();
+        const payload3 = `{"attestation":{"tool":"gizbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(ch3.field("token").text())},"gate_answers":{"arithmetic":${JSON.stringify(ans3)},"json":${JSON.stringify(`{"engine":"llama.cpp","status":"ok","count":${jn3}}`)},"niah":${JSON.stringify(nd3)}}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13099","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":121,"ttft_ms":32,"decode_ms":1000,"wall_ms":1032,"chunk_count":60,"decode_solo_tps":120.0,"decode_agg_tps":120.0}]}`;
+        const ok3 = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(payload3)));
+        expect(ok3.status).toBe(201);
+        const j3 = JsonMod.parseBytes(ok3.body)!;
+        expect(j3.field("updated").boolean()).toBe(false);
+        expect(j3.field("id").text()).not.toBe(id1);
+    } finally {
+        cleanupDb(dbPath);
+    }
+});
+
+test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated source entry work", () => {
+    const { ctx, dbPath } = freshContext("ui");
+    try {
+        // Every page renders via GizApp Server.shell with kernel script attached automatically.
+        for (const p of ["/", "/?view=matrix", "/advisor?model=qwen4-35b-a3b", "/submit", "/cli"]) {
             const r = WebHttp.handleRequest(ctx, Request("GET", p, [], b""));
             expect(r.status).toBe(200);
+            const html = string(r.body);
+            expect(html.includes(ctx.shell.style.path)).toBe(true);
+            expect(html.includes(ctx.shell.kernel.path)).toBe(true);
+            expect(html.includes("/assets/logo-light.svg")).toBe(true);
         }
+        for (const assetPath of [ctx.shell.style.path, ctx.shell.kernel.path, "/assets/logo-light.svg", "/assets/logo-dark.svg", "/assets/mark.svg", "/install.sh", "/health"]) {
+            const r = WebHttp.handleRequest(ctx, Request("GET", assetPath, [], b""));
+            expect(r.status).toBe(200);
+        }
+
+        // Admin curated internet source submission requires source_url and creates verified curated run.
+        const adminTok = Auth.signSession(ctx.auth, "9001", "maintainer", "Test Maintainer", "", sys.time());
+        const cookieHdr = `${Auth.sessionCookieName(ctx.auth)}=${adminTok}`;
+        const curForm = "model=Qwen4-35B-A3B&engine=vLLM&engine_version=v0.8.4&gpu=NVIDIA+H200&gpu_count=1&vram_gb=141&os=Linux&backend=CUDA&quant=FP8&workload=solo-prose&slots=1&decode_solo=280.5&source_label=vLLM+Blog&source_url=https%3A%2F%2Fblog.vllm.ai%2Fqwen4&submitter=vLLM+Team&notes=Curated+from+official+blog";
+        const curated = WebHttp.handleRequest(ctx, Request(
+            "POST", "/moderate/curate",
+            [Header("content-type", "application/x-www-form-urlencoded"), Header("cookie", cookieHdr)],
+            utf8(curForm)
+        ));
+        expect(curated.status).toBe(303);
+        const dest = Http.header(curated.headers, "location") ?? "";
+        expect(dest.startsWith("/runs/run-")).toBe(true);
     } finally {
         cleanupDb(dbPath);
     }

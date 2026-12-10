@@ -1,8 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Real Chrome CDP E2E verification for standalone GizBench web UI (desktop 1440px light/dark + mobile 390px).
-// Usage: GIZLANG_LOCAL=1 GIZLANG_BROWSER=/usr/bin/google-chrome giz run tests/browser_e2e.giz
+// Real Chrome CDP E2E verification for standalone GizBench web UI:
+// - Desktop 1440px + mobile 390px zero horizontal overflow
+// - Official GizBench light/dark SVG brand logo rendering
+// - GizApp SPA DOM-morphing navigation: ZERO full page reload (`window.__spaAlive` survives!),
+//   URL updates cleanly via pushState, ZERO scroll jump on tab/sort/filter clicks, and ZERO table column jitter!
+// - Theme toggle via GizApp g.appearance cookie persists across SPA morphs
+// - Official-tool-only /submit hub (manual web form retired)
 import * as Http from "gizlang/http";
 import * as Task from "gizlang/task";
 import {Json} from "gizlang/json";
@@ -15,36 +20,96 @@ import * as WebHttp from "../web/http.giz";
 const HOST = "gizbench.localhost";
 
 function verifyDesktop(b: mut Browser): void throws string {
+    // 1. Verify every core route loads cleanly with zero horizontal overflow + GizBench brand logo loaded.
     for (const path of ["/", "/?view=matrix", "/advisor?model=qwen4-35b-a3b", "/submit", "/cli"]) {
         b.goto(`http://${HOST}${path}`);
         b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
         b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
+        b.require("document.querySelector('.gb-logo-light') && document.querySelector('.gb-logo-light').complete && document.querySelector('.gb-logo-light').naturalWidth > 0");
         const h1 = b.eval("document.querySelector('h1').textContent.trim()").valueOr(Json.string("")).text();
         console.log(`desktop ok ${path} -> "${h1}"`);
     }
 
-    // Verify interactive dark/light theme toggle
-    b.goto(`http://${HOST}/`);
-    b.until("!!document.querySelector('[data-theme-toggle]')", 20000);
-    b.tap("[data-theme-toggle]");
-    b.require("document.documentElement.getAttribute('data-theme') === 'dark' || document.documentElement.getAttribute('data-theme') === 'light'");
+    // 2. Verify /submit has NO manual raw-number form and shows GitHub sign-in + official CLI instructions.
+    b.goto(`http://${HOST}/submit`);
+    b.until("!!document.querySelector('h1')", 20000);
+    b.require("!document.querySelector('input[name=\"decode_solo\"]')");
+    b.require("document.body.innerText.includes('Sign in with GitHub')");
+    b.require("document.body.innerText.includes('gizbench run')");
 
-    // Verify 35976fdf2 RTX 5090 run and Matrix cells render cleanly
-    b.goto(`http://${HOST}/?model=qwen4-35b-a3b&sort=agg`);
-    b.until("document.querySelectorAll('table tbody tr').length >= 5", 20000);
+    // 3. Verify GizApp SPA navigation: ZERO full page reload, ZERO scroll jump, ZERO table column width jitter!
+    b.goto(`http://${HOST}/`);
+    b.until("document.querySelectorAll('.b-table tbody tr').length >= 10", 20000);
+    // Mark the JS window context and scroll down to the table while keeping sort/tab controls in view.
+    void(b.eval("window.__spaAlive = 42; window.scrollTo(0, 220);"));
+    Task.sleep(150);
+    const scrollStart = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
+    if (scrollStart < 180.0) {
+        throw `page did not scroll down before SPA test: scrollY=${scrollStart}`;
+    }
+    const beforeWidths = b.eval("JSON.stringify(Array.from(document.querySelectorAll('.b-table thead th')).map(th => Math.round(th.getBoundingClientRect().width)))").valueOr(Json.string("")).text();
+
+    // Click Solo tok/s sort pill directly (without scrollIntoView) -> MUST update URL via pushState WITHOUT reloading window and WITHOUT jumping scroll!
+    void(b.eval("document.querySelector(\".b-sort-bar a[href*='sort=solo']\").click()"));
+    b.until("location.search.includes('sort=solo') && document.querySelector('.b-sort-bar a.active').textContent.includes('Solo')", 10000);
+    b.require("window.__spaAlive === 42");
+    const scrollAfterSort = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
+    if (scrollAfterSort < scrollStart - 4.0 || scrollAfterSort > scrollStart + 4.0) {
+        throw `scroll jumped on SPA sort: before=${scrollStart} after=${scrollAfterSort}`;
+    }
+    const afterWidths = b.eval("JSON.stringify(Array.from(document.querySelectorAll('.b-table thead th')).map(th => Math.round(th.getBoundingClientRect().width)))").valueOr(Json.string("")).text();
+    if (beforeWidths !== afterWidths) {
+        throw `table column jitter detected on sort: before=${beforeWidths} after=${afterWidths}`;
+    }
+    console.log(`SPA sort zero-reload + zero-scroll-jump (${scrollStart}->${scrollAfterSort}) + zero-jitter ok: cols=${afterWidths}`);
+
+    // Switch to Hardware x Engine Matrix tab -> MUST morph in place without reload and preserve scroll!
+    void(b.eval("document.querySelector(\".b-seg a[href*='view=matrix']\").click()"));
+    b.until("location.search.includes('view=matrix') && !!document.querySelector('.b-matrix')", 10000);
+    b.require("window.__spaAlive === 42");
+    const scrollAfterMatrix = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
+    if (scrollAfterMatrix < scrollStart - 4.0 || scrollAfterMatrix > scrollStart + 4.0) {
+        throw `scroll jumped on SPA tab switch: before=${scrollStart} after=${scrollAfterMatrix}`;
+    }
+    console.log(`SPA matrix tab switch zero-reload + zero-scroll-jump (${scrollStart}->${scrollAfterMatrix}) ok`);
+
+    // Switch back to Runs Table tab -> still same JS window!
+    void(b.eval("document.querySelector('.b-seg a:not(.active)').click()"));
+    b.until("!location.search.includes('view=matrix') && !!document.querySelector('.b-table')", 10000);
+    b.require("window.__spaAlive === 42");
+
+    // Change Model filter dropdown (<select data-send>) -> SPA GET form submit without reload!
+    void(b.eval("const s = document.querySelector('select[name=\"model\"]'); s.value = 'qwen4-35b-a3b'; s.dispatchEvent(new Event('change', { bubbles: true }));"));
+    b.until("location.search.includes('model=qwen4-35b-a3b')", 10000);
+    b.require("window.__spaAlive === 42");
     b.require("document.body.innerText.includes('9,170')");
 
-    // Verify run detail page
-    const href = b.eval("document.querySelector('a[href^=\"/runs/\"]').getAttribute('href')").valueOr(Json.string("")).text();
-    if (!href.startsWith("/runs/")) { throw `missing /runs/ link: ${href}`; }
-    b.goto(`http://${HOST}${href}`);
-    b.until("!!document.querySelector('h1')", 20000);
+    // Toggle dark/light theme via GizApp native data-theme-toggle -> persists across SPA click!
+    b.tap("[data-theme-toggle]");
+    b.until("document.documentElement.getAttribute('data-theme') === 'dark' || document.documentElement.getAttribute('data-theme') === 'light'", 5000);
+    const chosenTheme = b.eval("document.documentElement.getAttribute('data-theme')").valueOr(Json.string("")).text();
+    b.tap(".b-sort-bar a[href*='sort=prefill']");
+    b.until("location.search.includes('sort=prefill')", 10000);
+    b.require("window.__spaAlive === 42");
+    b.require(`document.documentElement.getAttribute('data-theme') === '${chosenTheme}'`);
+    console.log(`SPA filter + theme (${chosenTheme}) persistence ok`);
+
+    // Verify Reset link restores <select name="model"> back to "" (GizApp morph <select> sync fix!).
+    b.tap("a.btn.sm[href='/']");
+    b.until("location.search === '' && document.querySelector('select[name=\"model\"]').value === ''", 10000);
+    b.require("window.__spaAlive === 42");
+    console.log("SPA Reset <select> sync ok");
+
+    // Verify cross-page SPA click to Run Detail page
+    b.tap("a.b-run-link");
+    b.until("location.pathname.startsWith('/runs/') && !!document.querySelector('.b-detail-kpis')", 10000);
+    b.require("window.__spaAlive === 42");
     b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
-    console.log(`detail ok ${href}`);
+    console.log("SPA detail page navigation ok");
 }
 
 function verifyMobile(b: mut Browser): void throws string {
-    for (const path of ["/", "/advisor?model=qwen4-35b-a3b", "/cli"]) {
+    for (const path of ["/", "/advisor?model=qwen4-35b-a3b", "/submit", "/cli"]) {
         b.goto(`http://${HOST}${path}`);
         b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
         b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
@@ -65,13 +130,14 @@ function main(): i64 {
         origin,
         secure: false,
         secret: utf8("e2e-test-secret-key-0123456789abcdef"),
-        oidcIssuer: "https://gizstack.com",
-        oidcAuthorize: "https://gizstack.com/oauth/authorize",
-        oidcToken: "https://gizstack.com/oauth/token",
-        oidcClientId: "gizbench",
-        oidcClientSecret: "secret",
-        admins: ["admin@example.com"],
-        ingestToken: "token"
+        githubClientId: "gh-client",
+        githubClientSecret: "gh-secret",
+        githubAuthorizeUrl: "https://github.com/login/oauth/authorize",
+        githubTokenUrl: "https://github.com/login/oauth/access_token",
+        githubApiUrl: "https://api.github.com",
+        admins: ["maintainer"],
+        ingestToken: "token",
+        allowFastAttest: true
     };
     const ctx = WebHttp.createContext(db, cfg);
     const serverTask = Task.spawn((): i64 => {

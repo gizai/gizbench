@@ -1,0 +1,309 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Anti-tamper live challenge-attestation engine for official GizBench tools (`gizbench` CLI & GizInfer `/monitor`).
+// Prevents forged/manual API submissions via 4 independent checks:
+//   1. HMAC-SHA256 signed, single-use, time-bounded server challenge (`POST /api/v1/challenge`, replay blocked in SQLite)
+//   2. Real server-observed wall-clock elapsed proof (`now - issued_at_ms >= claimed_wall_ms * 0.70`)
+//   3. Dynamic correctness gate proof (server-randomized arithmetic, JSON nonce, and NIAH needle verified live)
+//   4. Per-workload streaming telemetry coherence (tokens/wall/ttft/decode_ms/chunks match claimed tok/s)
+import * as Crypto from "gizlang/crypto";
+import * as Security from "gizlang/security";
+import * as Text from "gizlang/text";
+import * as JsonMod from "gizlang/json";
+import {Json} from "gizlang/json";
+import * as Data from "@giz/model/data";
+import {BenchChallenge} from "./schema.giz";
+
+const CHALLENGE_PURPOSE = "gizbench live challenge v1";
+const CHALLENGE_TTL_MS: i64 = 900000; // 15 minutes
+
+export type LiveChallenge = {
+    challengeId: string;
+    issuedAtMs: i64;
+    expiresAtMs: i64;
+    arithA: i64;
+    arithB: i64;
+    arithC: i64;
+    jsonNonce: i64;
+    niahNeedle: string;
+    token: string;
+};
+
+export type GateAnswers = {
+    arithOutput: string;
+    jsonOutput: string;
+    niahOutput: string;
+};
+
+export type RunTelemetry = {
+    slots: i64;
+    outputTokens: i64;
+    promptTokens: i64;
+    ttftMs: i64;
+    decodeMs: i64;
+    wallMs: i64;
+    chunkCount: i64;
+    decodeSoloTps: f64;
+    decodeAggTps: f64;
+    prefillTps: f64;
+};
+
+export type VerifiedAttestation = {
+    challengeId: string;
+    exactPass: i64;
+    elapsedServerMs: i64;
+    clientTool: string;
+    clientVersion: string;
+};
+
+function randomU64(fallbackSeed: i64): i64 {
+    const b = sys.randomBytes(8).valueOr(Crypto.sha256(utf8(`gb-${sys.time()}-${fallbackSeed}`)));
+    let v: i64 = 0;
+    for (const i of range(0, 7)) {
+        v = (v << 8) | i64(b[i]);
+    }
+    return v < 0 ? -v : v;
+}
+
+function challengeKey(secret: bytes): bytes {
+    return Security.purposeKey(secret, CHALLENGE_PURPOSE);
+}
+
+/** Issues a fresh, HMAC-signed, single-use benchmark challenge with dynamic correctness parameters. */
+export function issueChallenge(secret: bytes, now: i64): LiveChallenge {
+    const idBytes = sys.randomBytes(16).valueOr(Crypto.sha256(utf8(`cid-${now}`)).slice(0, 16));
+    const challengeId = Text.hexEncode(idBytes);
+    const r1 = randomU64(1);
+    const r2 = randomU64(2);
+    const r3 = randomU64(3);
+    const r4 = randomU64(4);
+    const arithA = 13 + (r1 % 37); // 13..49
+    const arithB = 11 + (r2 % 29); // 11..39
+    const arithC = 19 + (r3 % 79); // 19..97
+    const jsonNonce = 101 + (r4 % 887); // 101..987
+    const words = ["QUARTZ", "COBALT", "PRISM", "AMBER", "VORTEX", "PULSE", "NOVA", "ZENITH", "TITAN", "VECTOR"];
+    const w = words[randomU64(5) % words.length];
+    const num = 1000 + (randomU64(6) % 9000);
+    const niahNeedle = `GIZ-${w}-${num}`;
+    const expiresAtMs = now + CHALLENGE_TTL_MS;
+
+    const claims = Json.object(
+        ["cid", "iat", "exp", "a", "b", "c", "jn", "nd"],
+        [
+            Json.string(challengeId), Json.number(f64(now)), Json.number(f64(expiresAtMs)),
+            Json.number(f64(arithA)), Json.number(f64(arithB)), Json.number(f64(arithC)),
+            Json.number(f64(jsonNonce)), Json.string(niahNeedle)
+        ]
+    );
+    const token = Security.signedClaims(challengeKey(secret), claims);
+    return {
+        challengeId, issuedAtMs: now, expiresAtMs,
+        arithA, arithB, arithC, jsonNonce, niahNeedle, token
+    };
+}
+
+export function challengeToJson(c: LiveChallenge): Json {
+    return Json.object(
+        [
+            "challenge_id", "issued_at_ms", "expires_at_ms",
+            "arith_a", "arith_b", "arith_c", "json_nonce", "niah_needle", "token"
+        ],
+        [
+            Json.string(c.challengeId), Json.number(f64(c.issuedAtMs)), Json.number(f64(c.expiresAtMs)),
+            Json.number(f64(c.arithA)), Json.number(f64(c.arithB)), Json.number(f64(c.arithC)),
+            Json.number(f64(c.jsonNonce)), Json.string(c.niahNeedle), Json.string(c.token)
+        ]
+    );
+}
+
+function extractJsonObject(raw: string): string {
+    const t = raw.trim();
+    const start = t.indexOf("{");
+    const end = t.lastIndexOf("}");
+    if (start >= 0 && end > start) { return t.slice(start, end + 1); }
+    return t;
+}
+
+function verifyDynamicGates(claims: Json, ans: GateAnswers): { arithOk: bool; jsonOk: bool; niahOk: bool; } {
+    const a = claims.field("a").integerOr(0);
+    const b = claims.field("b").integerOr(0);
+    const c = claims.field("c").integerOr(0);
+    const expectedArith = `${a * b + c}`;
+    const arithOk = a > 0 && ans.arithOutput.includes(expectedArith);
+
+    const jn = claims.field("jn").integerOr(0);
+    let jsonOk = false;
+    if (jn > 0 && ans.jsonOutput.trim() !== "") {
+        const parsed = JsonMod.parse(extractJsonObject(ans.jsonOutput)).maybe();
+        if (parsed !== undefined && parsed!.isObject()) {
+            const eng = parsed!.field("engine").text().trim();
+            const st = parsed!.field("status").text().trim().toLowerCase();
+            const cnt = parsed!.field("count").integerOr(-1);
+            jsonOk = eng !== "" && st === "ok" && cnt === jn;
+        }
+    }
+
+    const needle = claims.field("nd").text().trim().toUpperCase();
+    const niahOk = needle !== "" && ans.niahOutput.toUpperCase().includes(needle);
+    return { arithOk, jsonOk, niahOk };
+}
+
+/** Validates per-workload timing/token mathematical consistency so forged tok/s numbers fail immediately. */
+export function verifyRunTelemetry(t: RunTelemetry): void throws string {
+    if (t.wallMs <= 0) {
+        throw "Attestation rejected: missing positive wall_ms telemetry.";
+    }
+    if (t.ttftMs < 0 || t.decodeMs < 0) {
+        throw "Attestation rejected: negative latency telemetry.";
+    }
+    if (t.outputTokens < 0 || t.promptTokens < 0) {
+        throw "Attestation rejected: negative token counts.";
+    }
+    if (t.decodeSoloTps <= 0.0 && t.decodeAggTps <= 0.0 && t.prefillTps <= 0.0) {
+        throw "Attestation rejected: zero throughput across all metrics.";
+    }
+    if (t.slots === 1 && t.decodeSoloTps > 0.0) {
+        if (t.outputTokens <= 0 || t.decodeMs <= 0) {
+            throw "Attestation rejected: solo decode run requires positive output_tokens and decode_ms.";
+        }
+        const effectiveOut = t.outputTokens > 1 ? f64(t.outputTokens - 1) : f64(t.outputTokens);
+        const computed = effectiveOut / (f64(t.decodeMs) / 1000.0);
+        const hi = computed * 1.25 + 2.0;
+        const lo = computed * 0.75 - 2.0;
+        if (t.decodeSoloTps > hi || t.decodeSoloTps < lo) {
+            throw `Attestation rejected: claimed solo tok/s (${t.decodeSoloTps}) conflicts with measured tokens/decode_ms (${computed}).`;
+        }
+        if (t.ttftMs + t.decodeMs > t.wallMs * 2 + 250) {
+            throw "Attestation rejected: ttft_ms + decode_ms exceeds measured wall_ms.";
+        }
+    }
+    if (t.slots > 1 && t.decodeAggTps > 0.0) {
+        if (t.outputTokens <= 0) {
+            throw "Attestation rejected: parallel run requires positive output_tokens.";
+        }
+        // outputTokens is per-stream average; total generated across `slots` streams over `wallMs`
+        const computedAgg = (f64(t.outputTokens) * f64(t.slots)) / (f64(t.wallMs) / 1000.0);
+        const hi = computedAgg * 1.35 + 5.0;
+        const lo = computedAgg * 0.65 - 5.0;
+        if (t.decodeAggTps > hi || t.decodeAggTps < lo) {
+            throw `Attestation rejected: claimed aggregate tok/s (${t.decodeAggTps}) conflicts with measured slots*tokens/wall_ms (${computedAgg}).`;
+        }
+    }
+    if (t.prefillTps > 0.0 && t.promptTokens > 0 && t.ttftMs > 0) {
+        const computedPre = f64(t.promptTokens) / (f64(t.ttftMs) / 1000.0);
+        if (t.prefillTps > computedPre * 1.35 + 50.0) {
+            throw "Attestation rejected: claimed prefill tok/s exceeds prompt_tokens / ttft_ms.";
+        }
+    }
+}
+
+/** Verifies the signed live challenge, consumes its single-use nonce in SQLite, checks wall-clock elapsed proof,
+ * verifies dynamic correctness gate answers, and checks every workload's timing telemetry. */
+export function verifyAndConsume(
+    db: Data.Db,
+    secret: bytes,
+    attestJson: Json,
+    runs: Vec<RunTelemetry>,
+    submitterId: string,
+    now: i64,
+    allowFastTest: bool = false
+): VerifiedAttestation throws string {
+    if (!attestJson.isObject()) {
+        throw "Official tool attestation is required. Run `gizbench run --url <server> --submit` or submit from GizInfer /monitor.";
+    }
+    const token = attestJson.field("challenge_token").text().trim();
+    const clientTool = attestJson.field("tool").text().trim().toLowerCase();
+    const clientVersion = attestJson.field("version").text().trim();
+    if (token === "") {
+        throw "Missing server challenge_token. Obtain a fresh challenge from POST /api/v1/challenge before running the benchmark.";
+    }
+    if (clientTool !== "gizbench-cli" && clientTool !== "gizinfer-monitor") {
+        throw "Unrecognized attestation client tool. Use the official gizbench CLI or GizInfer /monitor.";
+    }
+    const verified = Security.verifiedClaims(challengeKey(secret), token);
+    if (verified === undefined) {
+        throw "Invalid or tampered challenge_token signature.";
+    }
+    const claims = verified!;
+    const cid = claims.field("cid").text().trim();
+    const issuedAt = claims.field("iat").integerOr(0);
+    const expiresAt = claims.field("exp").integerOr(0);
+    if (cid === "" || issuedAt <= 0 || expiresAt <= 0) {
+        throw "Malformed challenge_token claims.";
+    }
+    if (now > expiresAt) {
+        throw "Challenge expired (>15 minutes). Re-run the benchmark with a fresh server challenge.";
+    }
+    if (now < issuedAt - 2000) {
+        throw "Invalid challenge timestamp.";
+    }
+
+    // Single-use replay protection.
+    let existing: Option<BenchChallenge> = undefined;
+    try {
+        existing = db.from<BenchChallenge>().filter((it) => it.id === cid).first();
+    } catch (e) {
+        throw `Could not verify challenge state: ${e.message}`;
+    }
+    if (existing !== undefined) {
+        throw "Challenge replay rejected: this challenge_token was already consumed.";
+    }
+
+    // Per-workload mathematical & streaming coherence verification.
+    if (runs.length === 0) {
+        throw "At least one benchmark workload run is required.";
+    }
+    let totalWallMs: i64 = 0;
+    for (const r of runs) {
+        verifyRunTelemetry(r);
+        totalWallMs += r.wallMs;
+    }
+
+    // Real server-observed wall-clock check: elapsed time since challenge issuance must cover the benchmark run time.
+    const elapsedServerMs = now - issuedAt;
+    const minRequiredMs = allowFastTest ? 0 : Math.maxI64(200, (totalWallMs * 70) / 100);
+    if (elapsedServerMs < minRequiredMs) {
+        throw `Attestation timing rejected: elapsed server time (${elapsedServerMs} ms) is shorter than claimed execution time (${totalWallMs} ms).`;
+    }
+
+    // Dynamic correctness gate verification.
+    const gatesJ = attestJson.field("gate_answers");
+    const ans: GateAnswers = {
+        arithOutput: gatesJ.field("arithmetic").text(),
+        jsonOutput: gatesJ.field("json").text(),
+        niahOutput: gatesJ.field("niah").text()
+    };
+    const gRes = verifyDynamicGates(claims, ans);
+    // Arithmetic gate is mandatory for both CLI and /monitor to prove a live LLM answered this challenge.
+    if (!gRes.arithOk) {
+        throw "Dynamic challenge verification failed: arithmetic proof did not match this challenge.";
+    }
+    // For full CLI runs, require all 3 gates to earn exactPass=1; /monitor runs arithmetic gate (and optional json/niah).
+    let exactPass: i64 = 0;
+    if (clientTool === "gizbench-cli") {
+        exactPass = (gRes.arithOk && gRes.jsonOk && gRes.niahOk) ? 1 : 0;
+    } else {
+        exactPass = gRes.arithOk ? 1 : 0;
+    }
+
+    // Consume the challenge atomically so it can never be replayed.
+    try {
+        db.insert<BenchChallenge>({
+            id: cid,
+            submitterId,
+            issuedAt,
+            consumedAt: now
+        });
+    } catch {
+        throw "Challenge replay rejected: concurrent consumption detected.";
+    }
+
+    return {
+        challengeId: cid,
+        exactPass,
+        elapsedServerMs,
+        clientTool,
+        clientVersion
+    };
+}

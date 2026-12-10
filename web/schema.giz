@@ -12,10 +12,8 @@ export type BenchModel = {
     name: string;
     family: string;
     architecture: string;
-    /** Total parameter count in millions (e.g. 35000 for 35B, 800 for 0.8B). */
     @Column("params_total_m")
     paramsTotalM: i64;
-    /** Active parameter count per token in millions (equals total for dense models). */
     @Column("params_active_m")
     paramsActiveM: i64;
     @Column("hf_repo")
@@ -37,14 +35,10 @@ export type BenchEngine = {
     website: string;
     @Column("runtime_stack")
     runtimeStack: string;
-    /** Comma-separated supported backends (CUDA, ROCm/HIP, Metal, Vulkan, CPU). */
     backends: string;
-    /** Comma-separated supported OS targets (Linux, Windows, macOS). */
     @Column("os_list")
     osList: string;
-    /** Newline-separated strengths shown side-by-side in the Engine Advisor. */
     pros: string;
-    /** Newline-separated trade-offs/limitations shown honestly in the Engine Advisor. */
     cons: string;
     @Column("install_cmd")
     installCmd: string;
@@ -80,14 +74,13 @@ export type BenchHardware = {
     cpuModel: string;
     @Column("host_ram_mib")
     hostRamMib: i64;
-    /** Interconnect / memory layout (PCIe Gen5 x16, NVLink, Unified Memory, Tiered LFU + Pinned RAM). */
     topology: string;
     created: i64;
     updated: i64;
 };
 
-/** One standardized benchmark run linking model, engine, hardware, metrics, power/exactness, provenance, and moderation state.
- * Throughput metrics are stored in fixed-point tenths of tok/s (x10) for exact sorting across SQLite and SQL backends. */
+/** One standardized benchmark run linking model, engine, hardware, metrics, provenance, attestation, and moderation state.
+ * Throughput metrics are stored in fixed-point tenths of tok/s (x10) for exact sorting across SQL backends. */
 @Table("bench_runs")
 export type BenchRun = {
     @Key
@@ -121,23 +114,17 @@ export type BenchRun = {
     @Column("context_len")
     contextLen: i64;
     slots: i64;
-    /** Single-stream or per-user decode tok/s * 10 (0 if not measured in this workload). */
     @Column("decode_solo_x10")
     decodeSoloX10: i64;
-    /** Aggregate decode tok/s * 10 across all active slots (equals solo when slots=1). */
     @Column("decode_agg_x10")
     decodeAggX10: i64;
-    /** Prompt prefill tok/s * 10 (0 if not measured). */
     @Column("prefill_x10")
     prefillX10: i64;
     @Column("ttft_ms")
     ttftMs: i64;
-    /** Measured GPU power draw in watts (0 if unknown). */
     watts: i64;
-    /** Efficiency in tenths of tok/s/W (0 if unknown). */
     @Column("tok_per_w_x10")
     tokPerWX10: i64;
-    /** Correctness gate state: 1 = verified exact/pass, 0 = unverified/unknown, -1 = failed. */
     @Column("exact_pass")
     exactPass: i64;
     @Column("vram_used_mib")
@@ -147,15 +134,23 @@ export type BenchRun = {
     command: string;
     notes: string;
     submitter: string;
-    /** OIDC sub or email of authenticated submitter (empty for anonymous submissions). */
+    /** Canonical GitHub identity (e.g. "github:324214") or lab ID. */
     @Column("submitter_id")
     submitterId: string;
-    /** Provenance: "internal", "monitor", "curated", or "community". */
+    /** GitHub avatar URL for authenticated tool submissions (empty for curated/lab). */
+    @Column("submitter_avatar")
+    submitterAvatar: string;
+    /** Provenance: "internal", "cli", "monitor", "curated", or legacy "community". */
     @Index("source")
     @Column("source_kind")
     sourceKind: string;
+    /** Human-readable citation label for curated/published reports (e.g. "Reddit r/LocalLLaMA", "vLLM Recipes"). */
+    @Column("source_label")
+    sourceLabel: string;
     @Column("source_url")
     sourceUrl: string;
+    /** True when verified via live server challenge + timing + dynamic gate attestation. */
+    attested: bool;
     /** Verification & moderation state: "verified", "unverified", "flagged", or "removed". */
     @Index("status")
     status: string;
@@ -167,6 +162,7 @@ export type BenchRun = {
     moderatedBy: string;
     @Column("moderated_at")
     moderatedAt: i64;
+    /** Natural slot key (submitter + model + engine + version + hardware + quant + kv + draft + workload + slots). */
     @Index("dedup")
     @Column("dedup_hash")
     dedupHash: string;
@@ -192,6 +188,66 @@ export type BenchFlag = {
     created: i64;
 };
 
+/** Consumed single-use anti-tamper challenge IDs (prevents replaying attested benchmark payloads). */
+@Table("bench_challenges")
+export type BenchChallenge = {
+    @Key
+    id: string;
+    @Column("submitter_id")
+    submitterId: string;
+    @Column("issued_at")
+    issuedAt: i64;
+    @Column("consumed_at")
+    consumedAt: i64;
+};
+
+/** Personal revocable CLI API tokens bound to a verified GitHub account (SHA-256 hash stored, never plaintext). */
+@Table("bench_api_tokens")
+export type BenchApiToken = {
+    @Key
+    id: string;
+    @Index("token_hash")
+    @Column("token_hash")
+    tokenHash: string;
+    @Index("github_id")
+    @Column("github_id")
+    githubId: string;
+    @Column("github_login")
+    githubLogin: string;
+    @Column("github_name")
+    githubName: string;
+    @Column("avatar_url")
+    avatarUrl: string;
+    label: string;
+    revoked: bool;
+    @Column("last_used")
+    lastUsed: i64;
+    created: i64;
+};
+
+/** Short-lived browser-mediated CLI login requests (`gizbench login` device-code flow). */
+@Table("bench_cli_auth")
+export type BenchCliAuth = {
+    @Key
+    @Column("device_code")
+    deviceCode: string;
+    @Index("user_code")
+    @Column("user_code")
+    userCode: string;
+    status: string;
+    @Column("issued_token")
+    issuedToken: string;
+    @Column("github_login")
+    githubLogin: string;
+    @Column("github_name")
+    githubName: string;
+    @Column("avatar_url")
+    avatarUrl: string;
+    @Column("expires_at")
+    expiresAt: i64;
+    created: i64;
+};
+
 /** Standard workload identifiers and human-readable labels. */
 export type WorkloadInfo = { id: string; label: string; summary: string; };
 
@@ -206,10 +262,13 @@ export function workloads(): Vec<WorkloadInfo> {
         { id: "prefill-2k", label: "Prefill 2K", summary: "Prompt processing speed on ~2,048-token inputs." },
         { id: "prefill-16k", label: "Prefill 8K–26K", summary: "Medium/long-context prompt processing throughput." },
         { id: "prefill-40k", label: "Prefill 40K+", summary: "Long-context prompt processing (40K–167K tokens)." },
-        { id: "parallel-4x", label: "Parallel 4×", summary: "4 concurrent streams running simultaneously." },
-        { id: "parallel-8x", label: "Parallel 8×", summary: "8 concurrent streams running simultaneously." },
-        { id: "parallel-16x", label: "Parallel 16×", summary: "16 concurrent streams running simultaneously." },
-        { id: "parallel-32x", label: "Parallel 32×", summary: "32 concurrent agent/batch streams running simultaneously." },
+        { id: "parallel-4x", label: "Parallel 4×", summary: "4 concurrent distinct streams running simultaneously." },
+        { id: "parallel-8x", label: "Parallel 8×", summary: "8 concurrent distinct streams running simultaneously." },
+        { id: "parallel-16x", label: "Parallel 16×", summary: "16 concurrent distinct streams running simultaneously." },
+        { id: "parallel-32x", label: "Parallel 32× Distinct", summary: "32 concurrent distinct-prompt streams running simultaneously." },
+        { id: "parallel-32x-jsonl", label: "Parallel 32× JSONL", summary: "32 concurrent structured JSONL agent streams." },
+        { id: "parallel-32x-prose", label: "Parallel 32× Prose", summary: "32 concurrent mixed prose decode streams." },
+        { id: "parallel-32x-h2h", label: "Parallel 32× H2H", summary: "Matched 32× head-to-head race on identical hardware and prompts." },
         { id: "parallel-64x", label: "Parallel 64×", summary: "64 concurrent high-density serving streams." },
         { id: "prefix-cache", label: "Prefix Cache Hit", summary: "Warm KV prefix cache retrieval and TTFT measurement." },
         { id: "custom", label: "Custom Workload", summary: "User-defined prompt/output or mixed benchmark suite." }
@@ -238,7 +297,7 @@ export function validFlagReason(id: string): bool {
 }
 
 export function validSourceKind(s: string): bool {
-    return s === "internal" || s === "monitor" || s === "curated" || s === "community";
+    return s === "internal" || s === "cli" || s === "monitor" || s === "curated" || s === "community";
 }
 
 export function validStatus(s: string): bool {
@@ -247,8 +306,9 @@ export function validStatus(s: string): bool {
 
 export function sourceLabel(kind: string): string {
     if (kind === "internal") { return "Official Lab"; }
+    if (kind === "cli") { return "gizbench CLI"; }
     if (kind === "monitor") { return "GizInfer /monitor"; }
-    if (kind === "curated") { return "Curated Report"; }
+    if (kind === "curated") { return "Curated Source"; }
     return "Community";
 }
 

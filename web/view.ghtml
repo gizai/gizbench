@@ -1,14 +1,16 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
-// GizBench SSR views: Leaderboard (Runs Table + Hardware × Engine Matrix), Engine Advisor,
-// CLI & Open Data guide, Public Submit form, Run Detail + Flagging, and Admin Moderation.
+// GizBench SSR views rendered inside GizApp's SPA morphing shell:
+// Leaderboard (fixed-layout Runs Table + Hardware × Engine Matrix), Engine Advisor,
+// CLI & Open Data guide, Official-Tool Submit Hub (+ GitHub token management),
+// CLI & Monitor GitHub approval pages, Run Detail + Flagging, and Admin Moderation + Curated Ingest.
 import * as Http from "gizlang/http";
 import * as Text from "gizlang/text";
 import * as Layout from "./layout.ghtml";
 import {User} from "./auth.giz";
 import {
-    BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
+    BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag, BenchApiToken,
     workloads, workloadLabel, flagReasons, sourceLabel, statusLabel, exactLabel
 } from "./schema.giz";
 import {
@@ -21,58 +23,6 @@ export type ModItem = {
     flags: Vec<BenchFlag>;
 };
 
-export type SubmitFormState = {
-    modelName: string;
-    modelHfRepo: string;
-    engineName: string;
-    engineVersion: string;
-    quant: string;
-    kvFormat: string;
-    draftMethod: string;
-    gpuModel: string;
-    gpuArch: string;
-    gpuCount: string;
-    vramPerGpuGb: string;
-    os: string;
-    osVersion: string;
-    backend: string;
-    cpuModel: string;
-    hostRamGb: string;
-    topology: string;
-    workload: string;
-    suiteVersion: string;
-    slots: string;
-    promptTokens: string;
-    cachedTokens: string;
-    outputTokens: string;
-    contextLen: string;
-    decodeSolo: string;
-    decodeAgg: string;
-    prefillTps: string;
-    ttftMs: string;
-    watts: string;
-    exactPass: string;
-    vramUsedGib: string;
-    ramUsedGib: string;
-    command: string;
-    sourceUrl: string;
-    submitter: string;
-    notes: string;
-};
-
-export function emptySubmitForm(defaultSubmitter: string = ""): SubmitFormState {
-    return {
-        modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: "GizInfer", engineVersion: "",
-        quant: "NVFP4", kvFormat: "Q8", draftMethod: "DFlash 2",
-        gpuModel: "", gpuArch: "", gpuCount: "1", vramPerGpuGb: "16",
-        os: "Linux", osVersion: "", backend: "CUDA", cpuModel: "", hostRamGb: "32", topology: "",
-        workload: "solo-prose", suiteVersion: "suite-v1", slots: "1", promptTokens: "256", cachedTokens: "0",
-        outputTokens: "512", contextLen: "32768", decodeSolo: "", decodeAgg: "",
-        prefillTps: "", ttftMs: "", watts: "", exactPass: "0", vramUsedGib: "", ramUsedGib: "",
-        command: "", sourceUrl: "", submitter: defaultSubmitter, notes: ""
-    };
-}
-
 function statusBadgeClass(status: string): string {
     if (status === "verified") { return "b-pill b-verified"; }
     if (status === "flagged") { return "b-pill b-flagged"; }
@@ -82,6 +32,7 @@ function statusBadgeClass(status: string): string {
 
 function sourceBadgeClass(kind: string): string {
     if (kind === "internal") { return "b-pill b-src-internal"; }
+    if (kind === "cli") { return "b-pill b-src-cli"; }
     if (kind === "monitor") { return "b-pill b-src-monitor"; }
     if (kind === "curated") { return "b-pill b-src-curated"; }
     return "b-pill b-src-community";
@@ -118,6 +69,7 @@ function filterHref(f: Filter, sort: string, view: string): string {
     if (f.source !== "") { parts.push(`source=${Http.encode(f.source)}`); }
     if (f.verifiedOnly) { parts.push("verified=1"); }
     if (f.exactOnly) { parts.push("exact=1"); }
+    if (f.allVersions) { parts.push("versions=all"); }
     if (sort !== "" && sort !== "agg") { parts.push(`sort=${Http.encode(sort)}`); }
     if (view === "matrix") { parts.push("view=matrix"); }
     return parts.length === 0 ? "/" : `/?${parts.join("&")}`;
@@ -126,7 +78,7 @@ function filterHref(f: Filter, sort: string, view: string): string {
 function hasActiveFilters(f: Filter): bool {
     return f.q !== "" || f.model !== "" || f.engine !== "" || f.gpu !== "" || f.gpuCountMin > 1
         || f.vramMinGb > 0 || f.vramMaxGb > 0 || f.os !== "" || f.backend !== "" || f.quant !== ""
-        || f.workload !== "" || f.source !== "" || f.verifiedOnly || f.exactOnly;
+        || f.workload !== "" || f.source !== "" || f.verifiedOnly || f.exactOnly || f.allVersions;
 }
 
 function uniqueGpus(list: Vec<BenchHardware>): Vec<string> {
@@ -159,6 +111,19 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
     if (c.soloX10 > 0) { return fmtTpsX10(c.soloX10); }
     return fmtTpsX10(c.prefillX10);
 }
+
+function githubLoginFromSubmitter(s: string): string {
+    const t = s.trim();
+    if (!t.startsWith("@") || t.byteLength < 2) { return ""; }
+    const handle = t.byteSlice(1, t.byteLength);
+    if (handle.includes(" ") || handle.includes("/")) { return ""; }
+    return handle;
+}
+
+function displaySourceText(r: BenchRun): string {
+    if (r.sourceLabel !== "") { return r.sourceLabel; }
+    return sourceLabel(r.sourceKind);
+}
 </script>
 
 <!-- 1. Leaderboard Page (/) -->
@@ -172,14 +137,14 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
         <section class="b-hero">
             <div class="b-hero-top">
                 <div>
-                    <p class="b-eyebrow">Open Local LLM Benchmark Platform · suite-v1</p>
+                    <p class="b-eyebrow">Open Local LLM Benchmark Platform · suite-v1 · Attested &amp; Cited</p>
                     <h1>Cross-Engine LLM Inference Leaderboard</h1>
-                    <p class="b-lede">Reproducible throughput, prefill, TTFT, power efficiency (tok/s/W), and exactness gate measurements across GPUs, Apple Silicon, AMD Strix Halo, and every OpenAI-compatible engine.</p>
+                    <p class="b-lede">Reproducible throughput, prefill, TTFT, power efficiency (tok/s/W), and live challenge-attested correctness gates across GPUs, Apple Silicon, AMD Strix Halo, and every OpenAI-compatible engine.</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn pri" href="/advisor">Engine Advisor</a>
-                    <a class="btn" href="/cli">Run CLI Benchmark</a>
-                    <a class="btn" href="/api/v1/export.jsonl">Download JSONL</a>
+                    <a class="btn" href="/submit">Submit via Tool</a>
+                    <a class="btn" href="/api/v1/export.jsonl" download="gizbench-runs.jsonl" data-hard="">Download JSONL</a>
                 </div>
             </div>
             <div class="b-kpis" aria-label="Database summary">
@@ -194,16 +159,18 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
 
         <div class="b-toolbar">
             <div class="b-seg" role="tablist" aria-label="Leaderboard view mode">
-                <a class={!isMatrix ? "active" : ""} href={filterHref(f, f.sort, "table")} role="tab">Runs Table</a>
-                <a class={isMatrix ? "active" : ""} href={filterHref(f, f.sort, "matrix")} role="tab">Hardware × Engine Matrix</a>
+                <a class={!isMatrix ? "active" : ""} href={filterHref(f, f.sort, "table")} data-keep-scroll="" role="tab">Runs Table</a>
+                <a class={isMatrix ? "active" : ""} href={filterHref(f, f.sort, "matrix")} data-keep-scroll="" role="tab">Hardware × Engine Matrix</a>
             </div>
-            <div class="muted small">{string(rows.length) + " matching runs · Open dataset CC0/Apache-2.0"}</div>
+            <div class="muted small">
+                {string(rows.length) + (f.allVersions ? " matching runs (all versions)" : " matching runs (latest version per config)") + " · Open dataset Apache-2.0"}
+            </div>
         </div>
 
-        <form method="get" action="/" class="card b-filters" aria-label="Filter benchmarks">
+        <form method="get" action="/" class="card b-filters" data-keep-scroll="" aria-label="Filter benchmarks">
             <input if={isMatrix} type="hidden" name="view" value="matrix"/>
             <div class="b-filter-row">
-                <input type="search" name="q" value={f.q} placeholder="Search model, GPU, engine, quant, version, notes…" aria-label="Search benchmarks"/>
+                <input type="search" name="q" value={f.q} placeholder="Search model, GPU, engine, quant, version, @user, source…" aria-label="Search benchmarks"/>
                 <select name="model" aria-label="Filter by model" data-send="">
                     <option value="">All models</option>
                     <option each={m of meta.models} value={m.slug} selected={m.slug === f.model}>{m.name}</option>
@@ -244,9 +211,9 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
                 <select name="source" aria-label="Source provenance" data-send="">
                     <option value="">All sources</option>
                     <option value="internal" selected={f.source === "internal"}>Official Lab</option>
+                    <option value="cli" selected={f.source === "cli"}>gizbench CLI</option>
                     <option value="monitor" selected={f.source === "monitor"}>GizInfer /monitor</option>
-                    <option value="curated" selected={f.source === "curated"}>Curated Report</option>
-                    <option value="community" selected={f.source === "community"}>Community</option>
+                    <option value="curated" selected={f.source === "curated"}>Curated Source</option>
                 </select>
             </div>
             <div class="b-filter-foot">
@@ -259,160 +226,190 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
                         <input type="checkbox" name="exact" value="1" checked={f.exactOnly} data-send=""/>
                         <span>Exact-pass only</span>
                     </label>
+                    <label class="b-check">
+                        <input type="checkbox" name="versions" value="all" checked={f.allVersions} data-send=""/>
+                        <span>Show older versions</span>
+                    </label>
                 </div>
                 <div class="b-sort-bar" aria-label="Sort benchmarks">
                     <span class="b-sort-label">Sort:</span>
-                    <a class={f.sort === "" || f.sort === "agg" ? "active" : ""} href={filterHref(f, "agg", f.view)}>Aggregate tok/s</a>
-                    <a class={f.sort === "solo" ? "active" : ""} href={filterHref(f, "solo", f.view)}>Solo tok/s</a>
-                    <a class={f.sort === "prefill" ? "active" : ""} href={filterHref(f, "prefill", f.view)}>Prefill</a>
-                    <a class={f.sort === "tok_per_w" ? "active" : ""} href={filterHref(f, "tok_per_w", f.view)}>tok/s/W</a>
-                    <a class={f.sort === "ttft" ? "active" : ""} href={filterHref(f, "ttft", f.view)}>TTFT</a>
-                    <a class={f.sort === "newest" ? "active" : ""} href={filterHref(f, "newest", f.view)}>Newest</a>
+                    <a class={f.sort === "" || f.sort === "agg" ? "active" : ""} href={filterHref(f, "agg", f.view)} data-keep-scroll="">Aggregate tok/s</a>
+                    <a class={f.sort === "solo" ? "active" : ""} href={filterHref(f, "solo", f.view)} data-keep-scroll="">Solo tok/s</a>
+                    <a class={f.sort === "prefill" ? "active" : ""} href={filterHref(f, "prefill", f.view)} data-keep-scroll="">Prefill</a>
+                    <a class={f.sort === "tok_per_w" ? "active" : ""} href={filterHref(f, "tok_per_w", f.view)} data-keep-scroll="">tok/s/W</a>
+                    <a class={f.sort === "ttft" ? "active" : ""} href={filterHref(f, "ttft", f.view)} data-keep-scroll="">TTFT</a>
+                    <a class={f.sort === "newest" ? "active" : ""} href={filterHref(f, "newest", f.view)} data-keep-scroll="">Newest</a>
                 </div>
                 <div class="b-filter-actions">
                     <input if={f.sort !== "" && f.sort !== "agg"} type="hidden" name="sort" value={f.sort}/>
                     <button class="btn pri sm" type="submit">Apply</button>
-                    <a if={hasActiveFilters(f)} class="btn sm" href={isMatrix ? "/?view=matrix" : "/"}>Reset</a>
+                    <a if={hasActiveFilters(f)} class="btn sm" href={isMatrix ? "/?view=matrix" : "/"} data-keep-scroll="">Reset</a>
                 </div>
             </div>
         </form>
 
-        <section if={rows.length === 0} class="card b-empty">
-            <h3>No matching benchmark runs</h3>
-            <p class="hint">Try loosening a filter, unchecking Verified/Exact-pass only, or submit your own hardware measurement.</p>
-            <p><a class="btn" href="/">Clear filters</a> <a class="btn pri" href="/submit">Submit Run</a></p>
-        </section>
+        <div class="b-results-wrap" data-k="results">
+            <section if={rows.length === 0} class="card b-empty">
+                <h3>No matching benchmark runs</h3>
+                <p class="hint">Try loosening a filter, unchecking Verified/Exact-pass only, or benchmark your machine using the official CLI.</p>
+                <p><a class="btn" href="/" data-keep-scroll="">Clear filters</a> <a class="btn pri" href="/submit">Submit via Official Tool</a></p>
+            </section>
 
-        <!-- Hardware × Engine Pivot Matrix View -->
-        <section if={rows.length > 0 && isMatrix} class="card">
-            <div class="scrollx">
-                <table class="b-matrix" aria-label="Hardware by Engine comparison matrix">
-                    <thead>
-                        <tr>
-                            <th>Hardware Profile</th>
-                            <th each={eng of matrix.engines}>{eng.name}</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr each={mr of matrix.rows}>
-                            <td>
-                                <div class="b-hw-title">{mr.hwLabel}</div>
-                                <div class="b-subline">
-                                    <span>{mr.vramLabel}</span>
-                                    <span>{" · " + mr.hw.os + " · " + mr.hw.backend}</span>
-                                    <span if={mr.hw.gpuArch !== ""}>{" (" + mr.hw.gpuArch + ")"}</span>
-                                </div>
-                            </td>
-                            <td each={cell of mr.cells}>
-                                <a if={cell.hasRun} href={"/runs/" + cell.runId} class={cell.isBest ? "b-mcell b-mcell-best" : "b-mcell"}>
-                                    <div class="b-mcell-top">
-                                        <span class="b-mcell-val">{cellPrimaryValue(cell, matrix.metricKind)}</span>
-                                        <span if={cell.isBest} class="b-pill b-verified">Best</span>
+            <!-- Hardware × Engine Pivot Matrix View -->
+            <section if={rows.length > 0 && isMatrix} class="card">
+                <div class="scrollx">
+                    <table class="b-matrix" aria-label="Hardware by Engine comparison matrix">
+                        <thead>
+                            <tr>
+                                <th>Hardware Profile</th>
+                                <th each={eng of matrix.engines}>{eng.name}</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr each={mr of matrix.rows} data-k={"m-" + mr.hw.slug}>
+                                <td>
+                                    <div class="b-hw-title">{mr.hwLabel}</div>
+                                    <div class="b-subline">
+                                        <span>{mr.vramLabel}</span>
+                                        <span>{" · " + mr.hw.os + " · " + mr.hw.backend}</span>
+                                        <span if={mr.hw.gpuArch !== ""}>{" (" + mr.hw.gpuArch + ")"}</span>
                                     </div>
-                                    <div class="b-mcell-sub">
-                                        {workloadLabel(cell.workload) + " · " + cell.quant}
-                                        {cell.tokPerWX10 > 0 ? " · " + fmtTokPerW(cell.tokPerWX10) : ""}
-                                    </div>
-                                    <div if={cell.pct > 0} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(cell.pct) + "%"}></span></div>
-                                </a>
-                                <div if={!cell.hasRun} class="b-mcell-empty">—</div>
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
+                                </td>
+                                <td each={cell of mr.cells}>
+                                    <a if={cell.hasRun} href={"/runs/" + cell.runId} class={cell.isBest ? "b-mcell b-mcell-best" : "b-mcell"}>
+                                        <div class="b-mcell-top">
+                                            <span class="b-mcell-val">{cellPrimaryValue(cell, matrix.metricKind)}</span>
+                                            <span if={cell.isBest} class="b-pill b-verified">Best</span>
+                                        </div>
+                                        <div class="b-mcell-sub">
+                                            {workloadLabel(cell.workload) + " · " + cell.quant}
+                                            {cell.tokPerWX10 > 0 ? " · " + fmtTokPerW(cell.tokPerWX10) : ""}
+                                        </div>
+                                        <div if={cell.pct > 0} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(cell.pct) + "%"}></span></div>
+                                    </a>
+                                    <div if={!cell.hasRun} class="b-mcell-empty">—</div>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
 
-        <!-- Standard Runs Table View -->
-        <section if={rows.length > 0 && !isMatrix} class="card">
-            <div class="scrollx">
-                <table class="b-table">
-                    <thead>
-                        <tr>
-                            <th>Model &amp; Config</th>
-                            <th>Engine</th>
-                            <th>Hardware &amp; OS</th>
-                            <th>Workload</th>
-                            <th class="num">Solo tok/s</th>
-                            <th class="num">Aggregate tok/s</th>
-                            <th class="num">Prefill / TTFT</th>
-                            <th class="num">Power / Eff</th>
-                            <th>Trust &amp; Source</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr each={r of rows} class={r.run.status === "flagged" ? "b-row-flagged" : ""}>
-                            <td>
-                                <a class="b-run-link" href={"/runs/" + r.run.id}><strong>{r.model.name}</strong></a>
-                                <div class="b-subline">
-                                    <span class="b-chip">{r.run.quant}</span>
-                                    <span if={r.run.kvFormat !== "" && r.run.kvFormat !== "auto"} class="b-chip">{"KV " + r.run.kvFormat}</span>
-                                    <span if={r.run.draftMethod !== "" && r.run.draftMethod !== "none"} class="b-chip">{r.run.draftMethod}</span>
-                                    <span if={r.run.exactPass > 0} class="b-pill b-exact">Exact</span>
-                                </div>
-                            </td>
-                            <td>
-                                <a href={"/advisor?model=" + Http.encode(r.model.slug)} class="b-eng-name">{r.engine.name}</a>
-                                <div class="b-subline mono">{r.run.engineVersion !== "" ? r.run.engineVersion : "—"}</div>
-                            </td>
-                            <td>
-                                <div class="b-hw-title">{gpuShortLabel(r.hw)}</div>
-                                <div class="b-subline">
-                                    <span>{fmtVram(r.hw.vramPerGpuMib, r.hw.gpuCount)}</span>
-                                    <span>{" · " + r.hw.os + " · " + r.hw.backend}</span>
-                                    <span if={r.hw.gpuArch !== ""}>{" (" + r.hw.gpuArch + ")"}</span>
-                                </div>
-                            </td>
-                            <td>
-                                <div class="b-wl-label">{workloadLabel(r.run.workload)}</div>
-                                <div class="b-subline mono">{"C=" + string(r.run.slots) + (r.run.contextLen > 0 ? " · " + Text.grouped(r.run.contextLen) + " ctx" : "")}</div>
-                            </td>
-                            <td class="num b-metric">
-                                <strong>{fmtTpsShort(r.run.decodeSoloX10)}</strong>
-                                <div if={r.run.decodeSoloX10 > 0} class="b-bar"><span class="b-bar-fill b-bar-solo" style={"--fill:" + string(barPct(r.run.decodeSoloX10, maxSolo)) + "%"}></span></div>
-                            </td>
-                            <td class="num b-metric">
-                                <strong>{fmtTpsShort(r.run.decodeAggX10)}</strong>
-                                <div if={r.run.decodeAggX10 > 0} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(barPct(r.run.decodeAggX10, maxAgg)) + "%"}></span></div>
-                            </td>
-                            <td class="num b-metric">
-                                <div>{r.run.prefillX10 > 0 ? fmtTpsX10(r.run.prefillX10) : "—"}</div>
-                                <div class="b-subline mono">{r.run.ttftMs > 0 ? string(r.run.ttftMs) + " ms TTFT" : "—"}</div>
-                            </td>
-                            <td class="num b-metric">
-                                <div>{r.run.tokPerWX10 > 0 ? fmtTokPerW(r.run.tokPerWX10) : "—"}</div>
-                                <div class="b-subline mono">{r.run.watts > 0 ? string(r.run.watts) + " W" : "—"}</div>
-                            </td>
-                            <td>
-                                <div class="b-badges">
-                                    <span class={statusBadgeClass(r.run.status)}>{statusLabel(r.run.status)}</span>
-                                    <span class={sourceBadgeClass(r.run.sourceKind)}>{sourceLabel(r.run.sourceKind)}</span>
-                                </div>
-                                <div class="b-subline mono">{r.run.measuredDay + (r.run.submitter !== "" ? " · " + r.run.submitter : "")}</div>
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
+            <!-- Fixed-Column Runs Table View (Zero Jitter) -->
+            <section if={rows.length > 0 && !isMatrix} class="card">
+                <div class="scrollx">
+                    <table class="b-table">
+                        <colgroup>
+                            <col class="col-model"/>
+                            <col class="col-engine"/>
+                            <col class="col-hw"/>
+                            <col class="col-wl"/>
+                            <col class="col-solo"/>
+                            <col class="col-agg"/>
+                            <col class="col-pre"/>
+                            <col class="col-pwr"/>
+                            <col class="col-src"/>
+                        </colgroup>
+                        <thead>
+                            <tr>
+                                <th>Model &amp; Config</th>
+                                <th>Engine</th>
+                                <th>Hardware &amp; OS</th>
+                                <th>Workload</th>
+                                <th class="num">Solo tok/s</th>
+                                <th class="num">Aggregate</th>
+                                <th class="num">Prefill / TTFT</th>
+                                <th class="num">Power / Eff</th>
+                                <th>Trust &amp; Source</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr each={r of rows} data-k={r.run.id} class={r.run.status === "flagged" ? "b-row-flagged" : ""}>
+                                <td>
+                                    <a class="b-run-link" href={"/runs/" + r.run.id}><strong>{r.model.name}</strong></a>
+                                    <div class="b-subline">
+                                        <span class="b-chip">{r.run.quant}</span>
+                                        <span if={r.run.kvFormat !== "" && r.run.kvFormat !== "auto"} class="b-chip">{"KV " + r.run.kvFormat}</span>
+                                        <span if={r.run.draftMethod !== "" && r.run.draftMethod !== "none"} class="b-chip">{r.run.draftMethod}</span>
+                                        <span if={r.run.exactPass > 0} class="b-pill b-exact">Exact</span>
+                                    </div>
+                                </td>
+                                <td>
+                                    <a href={"/advisor?model=" + Http.encode(r.model.slug)} class="b-eng-name">{r.engine.name}</a>
+                                    <div class="b-subline mono">
+                                        <span class="b-ver-txt" title={r.run.engineVersion}>{r.run.engineVersion !== "" ? r.run.engineVersion : "—"}</span>
+                                        <span if={r.olderVersions > 0} class="b-chip">{"+" + string(r.olderVersions) + " rev"}</span>
+                                    </div>
+                                </td>
+                                <td>
+                                    <div class="b-hw-title">{gpuShortLabel(r.hw)}</div>
+                                    <div class="b-subline">
+                                        <span>{fmtVram(r.hw.vramPerGpuMib, r.hw.gpuCount)}</span>
+                                        <span>{" · " + r.hw.os + " · " + r.hw.backend}</span>
+                                        <span if={r.hw.gpuArch !== ""}>{" (" + r.hw.gpuArch + ")"}</span>
+                                    </div>
+                                </td>
+                                <td>
+                                    <div class="b-wl-label">{workloadLabel(r.run.workload)}</div>
+                                    <div class="b-subline mono">{"C=" + string(r.run.slots) + (r.run.contextLen > 0 ? " · " + Text.grouped(r.run.contextLen) + " ctx" : "")}</div>
+                                </td>
+                                <td class="num b-metric">
+                                    <strong>{fmtTpsShort(r.run.decodeSoloX10)}</strong>
+                                    <div if={r.run.decodeSoloX10 > 0} class="b-bar"><span class="b-bar-fill b-bar-solo" style={"--fill:" + string(barPct(r.run.decodeSoloX10, maxSolo)) + "%"}></span></div>
+                                </td>
+                                <td class="num b-metric">
+                                    <strong>{fmtTpsShort(r.run.decodeAggX10)}</strong>
+                                    <div if={r.run.decodeAggX10 > 0} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(barPct(r.run.decodeAggX10, maxAgg)) + "%"}></span></div>
+                                </td>
+                                <td class="num b-metric">
+                                    <div>{r.run.prefillX10 > 0 ? fmtTpsX10(r.run.prefillX10) : "—"}</div>
+                                    <div class="b-subline mono">{r.run.ttftMs > 0 ? string(r.run.ttftMs) + " ms TTFT" : "—"}</div>
+                                </td>
+                                <td class="num b-metric">
+                                    <div>{r.run.tokPerWX10 > 0 ? fmtTokPerW(r.run.tokPerWX10) : "—"}</div>
+                                    <div class="b-subline mono">{r.run.watts > 0 ? string(r.run.watts) + " W" : "—"}</div>
+                                </td>
+                                <td>
+                                    <template const={ghUser = githubLoginFromSubmitter(r.run.submitter)}/>
+                                    <div class="b-badges">
+                                        <span class={statusBadgeClass(r.run.status)}>{statusLabel(r.run.status)}</span>
+                                        <span if={r.run.attested} class="b-pill b-attested" title="Verified by live server challenge + timing telemetry">Attested</span>
+                                    </div>
+                                    <div class="b-subline">
+                                        <a if={ghUser !== ""} class="b-who-link" href={"https://github.com/" + ghUser} target="_blank" rel="noopener">
+                                            <img if={r.run.submitterAvatar !== ""} class="gb-avatar-xs" src={r.run.submitterAvatar} alt={ghUser} width="15" height="15"/>
+                                            <span>{r.run.submitter}</span>
+                                        </a>
+                                        <a if={ghUser === "" && r.run.sourceUrl !== ""} class="b-src-link" href={r.run.sourceUrl} target="_blank" rel="noopener nofollow">
+                                            {displaySourceText(r.run) + " ↗"}
+                                        </a>
+                                        <span if={ghUser === "" && r.run.sourceUrl === ""} class={sourceBadgeClass(r.run.sourceKind)}>{displaySourceText(r.run)}</span>
+                                    </div>
+                                    <div class="b-subline mono">{r.run.measuredDay + (ghUser === "" && r.run.submitter !== "" ? " · " + r.run.submitter : "")}</div>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
 
         <section class="b-foot-strip card">
             <div class="card-in">
-                <h3>Reproducible CLI Benchmarking &amp; Open Data</h3>
-                <p class="hint">Benchmark any OpenAI-compatible server (GizInfer, llama.cpp, vLLM, SGLang, Basalt, MLX, Ollama, TensorRT-LLM) with built-in arithmetic, JSON schema, and NIAH correctness gates using <code>gizbench run --url http://127.0.0.1:8000 --submit</code>.</p>
+                <h3>Tamper-Resistant Benchmarking Across Every Engine</h3>
+                <p class="hint">Manual web form entry is disabled to keep the leaderboard clean. Sign in with GitHub and run the official CLI against GizInfer, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt, or TensorRT-LLM: <code>gizbench login &amp;&amp; gizbench run --url http://127.0.0.1:8000 --submit</code>.</p>
                 <p class="small muted">
-                    <a href="/cli">CLI Quickstart →</a>{" · "}
-                    <a href="/api/v1/export.jsonl">Download NDJSON Dataset</a>{" · "}
-                    <a href="/api/v1/runs">JSON API</a>{" · "}
-                    <a href="/submit">Submit Manually</a>
+                    <a href="/submit">Submit via Official Tool →</a>{" · "}
+                    <a href="/cli">CLI Quickstart &amp; API</a>{" · "}
+                    <a href="/api/v1/export.jsonl" download="gizbench-runs.jsonl" data-hard="">Download NDJSON Dataset</a>
                 </p>
             </div>
         </section>
     </div>
 </template>
 
-<template fn="leaderboardPage(user: Option<User>, isAdmin: bool, oidcOn: bool, meta: CatalogMeta, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix, notice: string)" export>
-    {Layout.shell("GizBench · Open LLM Inference Benchmarks", "leaderboard", user, isAdmin, oidcOn, leaderboardBody(meta, f, rows, matrix, notice))}
+<template fn="leaderboardPage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix, notice: string)" export>
+    {Layout.chrome("leaderboard", user, isAdmin, leaderboardBody(meta, f, rows, matrix, notice))}
 </template>
 
 <!-- 2. Engine Advisor (/advisor) -->
@@ -427,12 +424,12 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn" href="/">Full Leaderboard</a>
-                    <a class="btn pri" href="/submit">Submit Run</a>
+                    <a class="btn pri" href="/submit">Submit via Tool</a>
                 </div>
             </div>
         </section>
 
-        <form method="get" action="/advisor" class="card b-filters" aria-label="Hardware and model advisor">
+        <form method="get" action="/advisor" class="card b-filters" data-keep-scroll="" aria-label="Hardware and model advisor">
             <div class="b-filter-row b-advisor-row">
                 <select name="model" aria-label="Select model" data-send="">
                     <option value="">All models</option>
@@ -459,12 +456,12 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
 
         <section if={cards.length === 0} class="card b-empty">
             <h3>No runs match this exact combination yet</h3>
-            <p class="hint">Try a broader VRAM budget or clearing the GPU/OS filter, or submit a benchmark from your machine.</p>
-            <p><a class="btn" href="/advisor?model=qwen4-35b-a3b">Compare Qwen4-35B-A3B</a> <a class="btn pri" href="/submit">Submit Run</a></p>
+            <p class="hint">Try a broader VRAM budget or clearing the GPU/OS filter, or submit an attested benchmark from your machine.</p>
+            <p><a class="btn" href="/advisor?model=qwen4-35b-a3b" data-keep-scroll="">Compare Qwen4-35B-A3B</a> <a class="btn pri" href="/submit">Submit via Tool</a></p>
         </section>
 
         <section if={cards.length > 0} class="b-advisor-grid">
-            <article each={c of cards} class={c.recommended ? "card b-adv-card b-adv-top" : "card b-adv-card"}>
+            <article each={c of cards} data-k={"adv-" + c.engine.slug} class={c.recommended ? "card b-adv-card b-adv-top" : "card b-adv-card"}>
                 <div class="card-in">
                     <div class="b-adv-header">
                         <div>
@@ -530,8 +527,8 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
     </div>
 </template>
 
-<template fn="advisorPage(user: Option<User>, isAdmin: bool, oidcOn: bool, meta: CatalogMeta, modelSlug: string, gpu: string, vramBudget: i64, os: string, backend: string, cards: Vec<AdvisorCard>)" export>
-    {Layout.shell("Engine Advisor · GizBench", "advisor", user, isAdmin, oidcOn, advisorBody(meta, modelSlug, gpu, vramBudget, os, backend, cards))}
+<template fn="advisorPage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, modelSlug: string, gpu: string, vramBudget: i64, os: string, backend: string, cards: Vec<AdvisorCard>)" export>
+    {Layout.chrome("advisor", user, isAdmin, advisorBody(meta, modelSlug, gpu, vramBudget, os, backend, cards))}
 </template>
 
 <!-- 3. CLI & Open Data Guide (/cli) -->
@@ -542,10 +539,10 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
                 <div>
                     <p class="b-eyebrow">Standalone Single-Binary CLI &amp; Open Dataset</p>
                     <h1>GizBench CLI &amp; Open Data</h1>
-                    <p class="b-lede">Zero Python, zero external runtime dependencies. Probe local hardware, run reproducible suite-v1 workloads with mandatory correctness gates against any OpenAI-compatible endpoint, and download the complete public dataset as NDJSON.</p>
+                    <p class="b-lede">Zero Python, zero external dependencies. Auto-detects GizInfer, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt, and TensorRT-LLM, probes local GPUs &amp; watts, executes live server-challenged correctness gates, and submits directly under your GitHub identity.</p>
                 </div>
                 <div class="b-hero-actions">
-                    <a class="btn pri" href="/api/v1/export.jsonl">Download export.jsonl</a>
+                    <a class="btn pri" href="/api/v1/export.jsonl" download="gizbench-runs.jsonl" data-hard="">Download export.jsonl</a>
                     <a class="btn" href="https://github.com/gizai/gizbench" target="_blank" rel="noopener">Source on GitHub</a>
                 </div>
             </div>
@@ -554,16 +551,16 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
         <div class="b-cli-grid">
             <section class="card">
                 <div class="card-in">
-                    <h3>1. Build &amp; Probe Hardware</h3>
-                    <p class="hint">Compile the standalone native binary from source with Gizlang and inspect detected OS, CPU, RAM, GPU, VRAM, and live power draw.</p>
-                    <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"git clone https://github.com/gizai/gizbench.git\ncd gizbench\ngiz build main.giz -o gizbench\n./gizbench probe"}</code></pre></div>
+                    <h3>1. Install &amp; Sign in with GitHub</h3>
+                    <p class="hint">Install or build the native binary, then sign in once via browser GitHub OAuth or your local GitHub CLI (<code>gh</code>).</p>
+                    <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"curl -fsSL " + origin + "/install.sh | sh\ngizbench login          # browser GitHub OAuth\n# or instant via gh CLI:\ngizbench login --gh"}</code></pre></div>
                 </div>
             </section>
             <section class="card">
                 <div class="card-in">
-                    <h3>2. Benchmark Any OpenAI-Compatible Engine</h3>
-                    <p class="hint">Works with GizInfer, llama.cpp, vLLM, SGLang, Basalt, MLX, Ollama, and TensorRT-LLM over HTTP or HTTPS streaming SSE.</p>
-                    <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"./gizbench run \\\n  --url http://127.0.0.1:8000 \\\n  --engine GizInfer --quant NVFP4 --kv Q8 \\\n  --suite full --concs 4,8,16,32 \\\n  --out report.json --md --submit \\\n  --endpoint " + origin}</code></pre></div>
+                    <h3>2. Run &amp; Submit (Zero Manual Flags)</h3>
+                    <p class="hint">GizBench auto-discovers model, engine, version, quant, KV format, slots, GPU, VRAM, and live watts.</p>
+                    <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"# Quick benchmark + live attested submission\ngizbench run --url http://127.0.0.1:8000 --submit\n\n# Full suite (C=1, 4, 8, 16, 32 + 2K/16K cold/warm prefill)\ngizbench run --url http://127.0.0.1:8000 --suite full --submit --md"}</code></pre></div>
                 </div>
             </section>
         </div>
@@ -571,20 +568,21 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
         <div class="b-cli-grid">
             <section class="card">
                 <div class="card-in">
-                    <h3>3. Mandatory suite-v1 Correctness Gates</h3>
-                    <p class="hint">Every CLI benchmark validates output fidelity before throughput numbers are recorded (`exact_pass: 1 | 0`).</p>
+                    <h3>3. Live Anti-Tamper Attestation</h3>
+                    <p class="hint">Every CLI &amp; <code>/monitor</code> submission passes 4 server-verified gates before landing on the leaderboard:</p>
                     <ul class="b-guide-list">
-                        <li><strong>Exact Arithmetic:</strong> Verifies deterministic computation of <code>17 * 23 + 91 = 482</code>.</li>
-                        <li><strong>Strict JSON Schema:</strong> Parses response as a valid JSON object containing required typed keys (<code>engine</code>, <code>status="ok"</code>, <code>count=42</code>).</li>
-                        <li><strong>Long-Context NIAH:</strong> Retrieves exact needle <code>ALPHA-QUARTZ-88</code> embedded at ~55% depth inside a 2K–8K token operations log.</li>
+                        <li><strong>Single-Use HMAC Challenge:</strong> <code>POST /api/v1/challenge</code> issues fresh randomized arithmetic, JSON nonce, and NIAH passkey parameters consumed once in SQLite.</li>
+                        <li><strong>Wall-Clock Proof:</strong> Server-observed elapsed time since challenge issuance must match real workload execution duration.</li>
+                        <li><strong>Streaming Telemetry Coherence:</strong> Token counts, TTFT, decode latency, and chunk counts must mathematically match claimed tok/s.</li>
+                        <li><strong>GitHub Attribution &amp; Upsert:</strong> Every run is tied to your verified GitHub <code>@handle</code>; re-running the same config &amp; engine version updates in place without duplicate clutter.</li>
                     </ul>
                 </div>
             </section>
             <section class="card">
                 <div class="card-in">
-                    <h3>4. Submit Saved Report or Self-Host</h3>
-                    <p class="hint">Upload an existing JSON report or start your own private or public GizBench leaderboard with SQLite + OIDC SSO.</p>
-                    <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"./gizbench submit report.json --endpoint " + origin + "\n./gizbench serve --port 8810 --listen 127.0.0.1 --db bench.db"}</code></pre></div>
+                    <h3>4. Hardware Probe &amp; Self-Hosting</h3>
+                    <p class="hint">Inspect detected OS/CPU/GPU/VRAM/watts or self-host your own GizBench instance with SQLite + GitHub OAuth.</p>
+                    <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench probe --json\ngizbench whoami\ngizbench serve --port 8810 --listen 127.0.0.1 --db bench.db"}</code></pre></div>
                 </div>
             </section>
         </div>
@@ -593,18 +591,18 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
             <div class="card-in">
                 <h3>Open Data &amp; Public REST API ({Text.grouped(meta.totalRuns)} active runs)</h3>
                 <div class="scrollx">
-                    <table class="b-table">
+                    <table class="b-table b-table-api">
                         <thead>
                             <tr><th>Method</th><th>Endpoint</th><th>Description</th></tr>
                         </thead>
                         <tbody>
-                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/export.jsonl">/api/v1/export.jsonl</a></td><td>ClickBench-style NDJSON dump of all active public runs (verified + unverified).</td></tr>
-                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/runs">/api/v1/runs</a></td><td>Filtered, sorted JSON leaderboard runs (alias: <code>/api/benchmarks</code>).</td></tr>
-                            <tr><td class="mono">POST</td><td class="mono">/api/v1/runs</td><td>Submit a single community run JSON payload (physical sanity + outlier guarded).</td></tr>
-                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/meta">/api/v1/meta</a></td><td>Catalog metadata: models, engines, hardware counts, and workload definitions.</td></tr>
-                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/advisor?model=qwen4-35b-a3b">/api/v1/advisor</a></td><td>Ranked Engine Advisor recommendations with pros/cons and launch commands.</td></tr>
-                            <tr><td class="mono">GET / POST</td><td class="mono">/api/v1/summary · /api/v1/ingest/monitor</td><td>Summary &amp; GizInfer <code>/monitor</code> ingestion (aliases: <code>/api/inference/benchmarks</code>).</td></tr>
-                            <tr><td class="mono">POST</td><td class="mono">/api/v1/ingest</td><td>Admin Bearer verified batch ingestion (<code>GIZBENCH_INGEST_TOKEN</code>).</td></tr>
+                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/export.jsonl" download="gizbench-runs.jsonl" data-hard="">/api/v1/export.jsonl</a></td><td>ClickBench-style NDJSON dump of all active public runs (verified + unverified).</td></tr>
+                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/runs" data-hard="">/api/v1/runs</a></td><td>Filtered, sorted JSON leaderboard runs (supports <code>versions=all</code>, <code>model</code>, <code>engine</code>, <code>gpu</code>, <code>sort</code>).</td></tr>
+                            <tr><td class="mono">POST</td><td class="mono">/api/v1/challenge</td><td>Issue a fresh single-use HMAC-signed challenge for live official-tool attestation.</td></tr>
+                            <tr><td class="mono">POST</td><td class="mono">/api/v1/runs</td><td>Submit an attested CLI batch (requires GitHub <code>Bearer gb_*</code> token + live challenge proof).</td></tr>
+                            <tr><td class="mono">POST</td><td class="mono">/api/v1/ingest/monitor</td><td>Submit an attested GizInfer <code>/monitor</code> run (requires GitHub auth + live challenge proof).</td></tr>
+                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/meta" data-hard="">/api/v1/meta</a></td><td>Catalog metadata: models, engines, hardware counts, and workload definitions.</td></tr>
+                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/advisor?model=qwen4-35b-a3b" data-hard="">/api/v1/advisor</a></td><td>Ranked Engine Advisor recommendations with pros/cons and launch commands.</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -613,13 +611,222 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
     </div>
 </template>
 
-<template fn="cliPage(user: Option<User>, isAdmin: bool, oidcOn: bool, origin: string, meta: CatalogMeta)" export>
-    {Layout.shell("CLI & Open Data · GizBench", "cli", user, isAdmin, oidcOn, cliBody(origin, meta))}
+<template fn="cliPage(user: Option<User>, isAdmin: bool, origin: string, meta: CatalogMeta)" export>
+    {Layout.chrome("cli", user, isAdmin, cliBody(origin, meta))}
 </template>
 
-<!-- 4. Run Detail Page (/runs/{id}) -->
+<!-- 4. Official-Tool Submit Hub (/submit — NO arbitrary manual form) -->
+<template fn="submitBody(user: Option<User>, origin: string, tokens: Vec<BenchApiToken>, freshToken: string, notice: string)">
+    <div class="bench-hub">
+        <section class="b-hero">
+            <div class="b-hero-top">
+                <div>
+                    <p class="b-eyebrow">GitHub-Authenticated · Challenge-Attested Submissions</p>
+                    <h1>Submit Benchmarks via Official Tools</h1>
+                    <p class="b-lede">To prevent fabricated scores and keep the leaderboard trustworthy, arbitrary web form entry is disabled. Sign in with GitHub and submit live, server-attested runs using <code>gizbench</code> CLI (for any engine) or GizInfer <code>/monitor</code>.</p>
+                </div>
+                <div class="b-hero-actions">
+                    <a class="btn" href="/cli">Full CLI Docs</a>
+                    <a class="btn" href="/">Leaderboard</a>
+                </div>
+            </div>
+        </section>
+
+        <div if={notice !== ""} class="callout" role="status"><p>{notice}</p></div>
+
+        <div if={freshToken !== ""} class="callout good" role="status">
+            <p><strong>Personal CLI token created — copy it now (it will not be shown again):</strong></p>
+            <div class="ui-code"><div class="bar"><span>token</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{freshToken}</code></pre></div>
+            <p class="small muted">Use with <code>export GIZBENCH_TOKEN=&lt;token&gt;</code> or paste into GizInfer <code>/monitor</code>.</p>
+        </div>
+
+        <div class="b-submit-layout">
+            <div>
+                <section class="card b-section">
+                    <div class="card-in">
+                        <h3>Step 1 — Sign in with GitHub</h3>
+                        <div if={user === undefined}>
+                            <p class="hint">Every benchmark run is attributed to your verified GitHub account (<code>@username</code>, public profile only — zero repository access requested). Re-running the same config &amp; engine version updates your row cleanly in place; new engine versions are tracked alongside previous builds.</p>
+                            <p>
+                                <a class="btn pri gb-gh-btn" href="/auth/login?next=/submit" data-hard="">
+                                    <svg class="gb-gh-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+                                    <span>Sign in with GitHub</span>
+                                </a>
+                            </p>
+                            <p class="small muted">Or authenticate directly from your terminal with GitHub CLI: <code>gizbench login --gh</code></p>
+                        </div>
+                        <div if={user !== undefined}>
+                            <p>Signed in as <strong>{"@" + user!.login}</strong> ({user!.name}). Run <code>gizbench login</code> in your terminal or generate a revocable personal token below.</p>
+                            <form method="post" action="/submit/token" class="b-form">
+                                <div class="b-grid-2">
+                                    <label>Token Label
+                                        <input name="label" maxlength="60" placeholder="e.g. RTX 5090 workstation or MacBook M4 Pro" value="Workstation CLI"/>
+                                    </label>
+                                    <div class="b-tok-btn-wrap">
+                                        <button class="btn pri" type="submit">Generate Personal CLI Token</button>
+                                    </div>
+                                </div>
+                            </form>
+                            <div if={tokens.length > 0}>
+                                <h4 class="small muted b-tok-list-title">Active Personal Tokens ({string(tokens.length)})</h4>
+                                <div each={t of tokens} class="b-token-row">
+                                    <div>
+                                        <strong>{t.label}</strong>
+                                        <span class="muted small mono">{" · " + t.id}</span>
+                                    </div>
+                                    <form method="post" action="/submit/token/revoke" class="b-inline-form">
+                                        <input type="hidden" name="token_id" value={t.id}/>
+                                        <button class="btn danger sm" type="submit">Revoke</button>
+                                    </form>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <section class="card b-section">
+                    <div class="card-in">
+                        <h3>Step 2 — Run Official Benchmark Against Any Engine</h3>
+                        <p class="hint"><code>gizbench</code> auto-discovers engine name, build version, model ID, quantization, KV format, slots, GPU/CPU hardware, and live power draw across every major inference server.</p>
+                        <div class="b-engine-grid">
+                            <div class="b-engine-box">
+                                <h4>GizInfer</h4>
+                                <p>Auto-reads <code>/monitor/data</code> (version, KV bits, drafter, VRAM) — or use 1-click Submit inside <code>/monitor</code>.</p>
+                                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench run --url http://127.0.0.1:8000 --submit"}</code></pre></div>
+                            </div>
+                            <div class="b-engine-box">
+                                <h4>llama.cpp (llama-server)</h4>
+                                <p>Auto-reads <code>/props</code> (build info, slots, n_ctx, GGUF quantization).</p>
+                                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench run --url http://127.0.0.1:8080 --submit"}</code></pre></div>
+                            </div>
+                            <div class="b-engine-box">
+                                <h4>Ollama</h4>
+                                <p>Auto-reads <code>/api/version</code>, <code>/api/ps</code>, and <code>/api/show</code> (quantization, VRAM, context).</p>
+                                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench run --url http://127.0.0.1:11434 --submit"}</code></pre></div>
+                            </div>
+                            <div class="b-engine-box">
+                                <h4>vLLM &amp; SGLang</h4>
+                                <p>Auto-reads <code>/version</code>, <code>/get_server_info</code>, and <code>/v1/models</code>.</p>
+                                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench run --url http://127.0.0.1:8000 --suite full --submit"}</code></pre></div>
+                            </div>
+                            <div class="b-engine-box">
+                                <h4>MLX (macOS Apple Silicon)</h4>
+                                <p>Auto-detects Metal unified memory, <code>mlx_lm.server</code>, and 4-bit/8-bit quant tags.</p>
+                                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench run --url http://127.0.0.1:8080 --submit"}</code></pre></div>
+                            </div>
+                            <div class="b-engine-box">
+                                <h4>Basalt / Strata / ExLlamaV2 / TRT-LLM</h4>
+                                <p>Any OpenAI-compatible server works out of the box (pass <code>--engine</code> to override if needed).</p>
+                                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench run --url http://127.0.0.1:8000 --engine Basalt --submit"}</code></pre></div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            </div>
+
+            <aside class="b-submit-side">
+                <section class="card">
+                    <div class="card-in">
+                        <h3>Install GizBench CLI</h3>
+                        <p class="hint">Single static native binary (zero Python):</p>
+                        <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"curl -fsSL " + origin + "/install.sh | sh"}</code></pre></div>
+                    </div>
+                </section>
+                <section class="card">
+                    <div class="card-in">
+                        <h3>How Anti-Tamper Attestation Works</h3>
+                        <ul class="b-guide-list">
+                            <li><strong>1. GitHub Identity:</strong> Anonymous / spoofed submissions are blocked.</li>
+                            <li><strong>2. One-Time Challenge:</strong> Server issues randomized arithmetic, JSON nonce, and NIAH passkey before the run starts.</li>
+                            <li><strong>3. Live Wall-Clock Proof:</strong> Server verifies real elapsed execution time matches reported streaming wall time.</li>
+                            <li><strong>4. Deduplicated Upsert:</strong> Re-running the same config &amp; engine version updates your slot cleanly; new engine versions keep full history.</li>
+                        </ul>
+                    </div>
+                </section>
+                <section class="card">
+                    <div class="card-in">
+                        <h3>Trust Tiers</h3>
+                        <ul class="b-guide-list">
+                            <li><span class="b-pill b-verified">Verified</span> — Official hardware lab runs, cited public reports, or admin-reviewed runs.</li>
+                            <li><span class="b-pill b-attested">Attested</span> — Live challenge-verified CLI or <code>/monitor</code> run tied to a GitHub user.</li>
+                            <li><span class="b-pill b-flagged">Flagged</span> — Statistical outlier (&gt;3× verified baseline) or reported by 2+ users.</li>
+                        </ul>
+                    </div>
+                </section>
+            </aside>
+        </div>
+    </div>
+</template>
+
+<template fn="submitPage(user: Option<User>, isAdmin: bool, origin: string, tokens: Vec<BenchApiToken>, freshToken: string, notice: string)" export>
+    {Layout.chrome("submit", user, isAdmin, submitBody(user, origin, tokens, freshToken, notice))}
+</template>
+
+<!-- 5. CLI Browser Authorization Page (/auth/cli) -->
+<template fn="cliAuthPage(user: Option<User>, isAdmin: bool, code: string, done: bool, error: string)" export>
+    {Layout.chrome("submit", user, isAdmin, cliAuthBody(user, code, done, error))}
+</template>
+
+<template fn="cliAuthBody(user: Option<User>, code: string, done: bool, error: string)">
+    <section class="card b-auth-card">
+        <div class="card-in">
+            <p class="b-eyebrow">GizBench CLI Authorization</p>
+            <h1 class="b-auth-h1">Authorize gizbench CLI</h1>
+            <div if={error !== ""} class="callout warn"><p>{error}</p></div>
+            <div if={done} class="callout good">
+                <p><strong>Authorized!</strong> Your terminal is now signed in as <strong>{"@" + (user !== undefined ? user!.login : "")}</strong>. You can close this tab and return to your shell.</p>
+            </div>
+            <div if={!done && user !== undefined}>
+                <p class="hint">Signing in as <strong>{"@" + user!.login}</strong>. Confirm that the code below matches the code shown in your terminal:</p>
+                <div class="b-code-badge">{code !== "" ? code : "—"}</div>
+                <form method="post" action="/auth/cli" class="b-form" data-hard="">
+                    <label>Verification Code
+                        <input name="code" value={code} required maxlength="16" placeholder="ABCD-1234"/>
+                    </label>
+                    <div class="b-submit-actions">
+                        <button class="btn pri" type="submit">Approve CLI Sign-In</button>
+                        <a class="btn" href="/">Cancel</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </section>
+</template>
+
+<!-- 6. GizInfer /monitor GitHub Token Handoff Page (/auth/monitor-token) -->
+<template fn="monitorTokenPage(user: Option<User>, isAdmin: bool, issuedToken: string, login: string)" export>
+    {Layout.chrome("submit", user, isAdmin, monitorTokenBody(user, issuedToken, login))}
+</template>
+
+<template fn="monitorTokenBody(user: Option<User>, issuedToken: string, login: string)">
+    <section class="card b-auth-card">
+        <div class="card-in">
+            <p class="b-eyebrow">GizInfer /monitor Connection</p>
+            <h1 class="b-auth-h1">Connect /monitor to GizBench</h1>
+            <div if={issuedToken !== ""}>
+                <div class="callout good">
+                    <p><strong>Connected as {"@" + login}!</strong> Sending token back to your local <code>/monitor</code> tab…</p>
+                </div>
+                <p class="hint">If the window did not close automatically, copy this token into <code>/monitor</code>:</p>
+                <div class="ui-code"><div class="bar"><span>token</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code id="monitor-issued-token">{issuedToken}</code></pre></div>
+            </div>
+            <div if={issuedToken === "" && user !== undefined}>
+                <p class="hint">Allow your local GizInfer <code>/monitor</code> page to submit live challenge-attested benchmarks under your GitHub identity <strong>{"@" + user!.login}</strong>?</p>
+                <form method="post" action="/auth/monitor-token" data-hard="">
+                    <div class="b-submit-actions">
+                        <button class="btn pri" type="submit">Authorize /monitor as {"@" + user!.login}</button>
+                        <a class="btn" href="/">Cancel</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </section>
+</template>
+
+<!-- 7. Run Detail Page (/runs/{id}) -->
 <template fn="detailBody(v: RunView, flags: Vec<BenchFlag>, banner: string, bannerKind: string, isAdmin: bool)">
     <template const={r = v.run}/>
+    <template const={ghUser = githubLoginFromSubmitter(r.submitter)}/>
     <template const={pros = v.engine.pros.split("\n").map(s => s.trim()).filter(s => s !== "")}/>
     <template const={cons = v.engine.cons.split("\n").map(s => s.trim()).filter(s => s !== "")}/>
     <div class="bench-hub">
@@ -637,7 +844,8 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
                     <div>
                         <div class="b-badges">
                             <span class={statusBadgeClass(r.status)}>{statusLabel(r.status)}</span>
-                            <span class={sourceBadgeClass(r.sourceKind)}>{sourceLabel(r.sourceKind)}</span>
+                            <span if={r.attested} class="b-pill b-attested">Live Attested</span>
+                            <span class={sourceBadgeClass(r.sourceKind)}>{displaySourceText(r)}</span>
                             <span if={r.exactPass > 0} class="b-pill b-exact">Exact Pass</span>
                             <span if={r.exactPass < 0} class="b-pill b-removed">Gate Failed</span>
                             <span class="b-chip">{r.quant}</span>
@@ -685,18 +893,30 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
 
             <section class="card">
                 <div class="card-in">
-                    <h3>Model, Engine &amp; Workload Criteria</h3>
+                    <h3>Model, Engine &amp; Provenance</h3>
                     <dl class="b-dl">
                         <div><dt>Model</dt><dd>{v.model.name + (v.model.paramsTotalM > 0 ? " · " + fmtParams(v.model.paramsTotalM, v.model.paramsActiveM) : "")}</dd></div>
                         <div if={v.model.hfRepo !== ""}><dt>HF Repo</dt><dd class="mono small">{v.model.hfRepo}</dd></div>
                         <div><dt>Engine &amp; Version</dt><dd>{v.engine.name + (r.engineVersion !== "" ? " · " + r.engineVersion : "")}</dd></div>
                         <div><dt>Quant / KV / Draft</dt><dd>{r.quant + " · KV " + r.kvFormat + " · " + r.draftMethod}</dd></div>
                         <div><dt>Workload &amp; Slots</dt><dd>{workloadLabel(r.workload) + " (C=" + string(r.slots) + ")"}</dd></div>
-                        <div><dt>Suite / Exactness</dt><dd>{(r.suiteVersion !== "" ? r.suiteVersion : "legacy") + " · " + exactLabel(r.exactPass)}</dd></div>
+                        <div><dt>Suite / Exactness</dt><dd>{(r.suiteVersion !== "" ? r.suiteVersion : "standard") + " · " + exactLabel(r.exactPass)}</dd></div>
                         <div><dt>Tokens (Prompt / Cached / Out)</dt><dd class="mono small">{string(r.promptTokens) + " / " + string(r.cachedTokens) + " / " + string(r.outputTokens)}</dd></div>
                         <div><dt>Context Length</dt><dd class="mono small">{r.contextLen > 0 ? Text.grouped(r.contextLen) + " tokens" : "—"}</dd></div>
-                        <div><dt>Provenance</dt><dd>{sourceLabel(r.sourceKind) + (r.submitter !== "" ? " · " + r.submitter : "")}</dd></div>
-                        <div if={r.sourceUrl !== ""}><dt>Evidence Link</dt><dd><a href={r.sourceUrl} rel="noopener nofollow" target="_blank">View source →</a></dd></div>
+                        <div>
+                            <dt>Submitted By</dt>
+                            <dd>
+                                <a if={ghUser !== ""} class="b-who-link" href={"https://github.com/" + ghUser} target="_blank" rel="noopener">
+                                    <img if={r.submitterAvatar !== ""} class="gb-avatar-xs" src={r.submitterAvatar} alt={ghUser} width="15" height="15"/>
+                                    <span>{r.submitter}</span>
+                                </a>
+                                <span if={ghUser === ""}>{r.submitter !== "" ? r.submitter : displaySourceText(r)}</span>
+                            </dd>
+                        </div>
+                        <div if={r.sourceUrl !== ""}>
+                            <dt>Source / Citation</dt>
+                            <dd><a href={r.sourceUrl} rel="noopener nofollow" target="_blank">{displaySourceText(r) + " ↗"}</a></dd>
+                        </div>
                     </dl>
                 </div>
             </section>
@@ -770,223 +990,19 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
     </div>
 </template>
 
-<template fn="detailPage(user: Option<User>, isAdmin: bool, oidcOn: bool, v: RunView, flags: Vec<BenchFlag>, banner: string, bannerKind: string)" export>
-    {Layout.shell(v.model.name + " · " + v.engine.name + " · GizBench", "leaderboard", user, isAdmin, oidcOn, detailBody(v, flags, banner, bannerKind, isAdmin))}
+<template fn="detailPage(user: Option<User>, isAdmin: bool, v: RunView, flags: Vec<BenchFlag>, banner: string, bannerKind: string)" export>
+    {Layout.chrome("leaderboard", user, isAdmin, detailBody(v, flags, banner, bannerKind, isAdmin))}
 </template>
 
-<!-- 5. Public Submit Form (/submit) -->
-<template fn="submitBody(meta: CatalogMeta, form: SubmitFormState, error: string)">
-    <div class="bench-hub">
-        <section class="b-hero">
-            <div class="b-hero-top">
-                <div>
-                    <p class="b-eyebrow">Community &amp; Lab Contributions</p>
-                    <h1>Submit a Local LLM Benchmark</h1>
-                    <p class="b-lede">Publish reproducible measurements for GizInfer, llama.cpp, vLLM, SGLang, Basalt, MLX, Ollama, ExLlamaV2, or TensorRT-LLM.</p>
-                </div>
-                <div class="b-hero-actions">
-                    <a class="btn" href="/cli">Submit via CLI</a>
-                    <a class="btn" href="/">Leaderboard</a>
-                </div>
-            </div>
-        </section>
-
-        <div if={error !== ""} class="callout warn" role="alert"><p>{error}</p></div>
-
-        <div class="b-submit-layout">
-            <form method="post" action="/submit" class="card b-submit-form">
-                <div class="card-in b-form">
-                    <h3 class="b-form-sec b-form-sec-first">1. Model &amp; Engine</h3>
-                    <div class="b-grid-2">
-                        <label>Model Name *
-                            <input name="model" list="bench-models-list" value={form.modelName} required maxlength="120" placeholder="e.g. Qwen4-35B-A3B"/>
-                            <datalist id="bench-models-list">
-                                <option each={m of meta.models} value={m.name}></option>
-                            </datalist>
-                        </label>
-                        <label>Hugging Face Repo (optional)
-                            <input name="hf_repo" value={form.modelHfRepo} maxlength="140" placeholder="e.g. gizai/Qwen4-35B-A3B-Gizlang-NV4"/>
-                        </label>
-                    </div>
-                    <div class="b-grid-3">
-                        <label>Inference Engine *
-                            <input name="engine" list="bench-engines-list" value={form.engineName} required maxlength="60" placeholder="GizInfer, llama.cpp, vLLM…"/>
-                            <datalist id="bench-engines-list">
-                                <option each={e of meta.engines} value={e.name}></option>
-                            </datalist>
-                        </label>
-                        <label>Engine Version / Git Rev
-                            <input name="engine_version" value={form.engineVersion} maxlength="64" placeholder="e.g. v0.7.2 or b13047"/>
-                        </label>
-                        <label>Quantization *
-                            <input name="quant" value={form.quant} maxlength="32" placeholder="NVFP4, MX4, FP8, Q4_K_M, MLX-4bit"/>
-                        </label>
-                    </div>
-                    <div class="b-grid-2">
-                        <label>KV Cache Format
-                            <input name="kv_format" value={form.kvFormat} maxlength="32" placeholder="F16, FP8, Q8, Q4, NV4"/>
-                        </label>
-                        <label>Speculative / Draft Method
-                            <input name="draft_method" value={form.draftMethod} maxlength="48" placeholder="DFlash 2, MTP, n-gram, none"/>
-                        </label>
-                    </div>
-
-                    <h3 class="b-form-sec">2. Hardware &amp; OS Environment</h3>
-                    <div class="b-grid-3">
-                        <label>GPU Model *
-                            <input name="gpu" list="bench-gpus-list" value={form.gpuModel} required maxlength="96" placeholder="e.g. NVIDIA RTX 5060 Ti, Apple M4 Pro"/>
-                            <datalist id="bench-gpus-list">
-                                <option each={g of uniqueGpus(meta.hardware)} value={g}></option>
-                            </datalist>
-                        </label>
-                        <label>GPU Count *
-                            <input type="number" name="gpu_count" min="1" max="16" value={form.gpuCount} required/>
-                        </label>
-                        <label>VRAM per GPU (GB) *
-                            <input type="number" name="vram_gb" min="0" max="1024" step="1" value={form.vramPerGpuGb}/>
-                        </label>
-                    </div>
-                    <div class="b-grid-3">
-                        <label>OS *
-                            <select name="os">
-                                <option each={o of osOptions()} value={o} selected={o === form.os}>{o}</option>
-                            </select>
-                        </label>
-                        <label>Backend *
-                            <select name="backend">
-                                <option each={b of backendOptions()} value={b} selected={b === form.backend}>{b}</option>
-                            </select>
-                        </label>
-                        <label>GPU Arch / ISA
-                            <input name="gpu_arch" value={form.gpuArch} maxlength="32" placeholder="sm_120, sm_89, gfx1151, apple10"/>
-                        </label>
-                    </div>
-                    <div class="b-grid-3">
-                        <label>OS Version
-                            <input name="os_version" value={form.osVersion} maxlength="48" placeholder="Ubuntu 24.04, macOS 15, Win 11"/>
-                        </label>
-                        <label>CPU Model
-                            <input name="cpu_model" value={form.cpuModel} maxlength="80" placeholder="Ryzen 9 9950X, M4 Pro"/>
-                        </label>
-                        <label>Host RAM (GB)
-                            <input type="number" name="host_ram_gb" min="0" max="16384" step="1" value={form.hostRamGb}/>
-                        </label>
-                    </div>
-                    <label>Interconnect / Memory Topology
-                        <input name="topology" value={form.topology} maxlength="120" placeholder="PCIe Gen5 x16, Unified Memory, 4x PCIe 3.0 x8"/>
-                    </label>
-
-                    <h3 class="b-form-sec">3. Metrics, Power &amp; Correctness</h3>
-                    <div class="b-grid-3">
-                        <label>Workload Profile *
-                            <select name="workload">
-                                <option each={w of workloads()} value={w.id} selected={w.id === form.workload}>{w.label}</option>
-                            </select>
-                        </label>
-                        <label>Concurrency (Slots) *
-                            <input type="number" name="slots" min="1" max="1024" value={form.slots} required/>
-                        </label>
-                        <label>Context Length
-                            <input type="number" name="context_len" min="0" max="10000000" value={form.contextLen}/>
-                        </label>
-                    </div>
-                    <div class="b-grid-3">
-                        <label>Solo / Per-User Decode (tok/s)
-                            <input type="number" name="decode_solo" min="0" max="25000" step="0.1" value={form.decodeSolo} placeholder="e.g. 245.5"/>
-                        </label>
-                        <label>Aggregate Decode (tok/s)
-                            <input type="number" name="decode_agg" min="0" max="500000" step="0.1" value={form.decodeAgg} placeholder="e.g. 1677.3"/>
-                        </label>
-                        <label>Prefill Speed (tok/s)
-                            <input type="number" name="prefill_tps" min="0" max="2000000" step="0.1" value={form.prefillTps} placeholder="e.g. 8564.0"/>
-                        </label>
-                    </div>
-                    <div class="b-grid-3">
-                        <label>TTFT (ms)
-                            <input type="number" name="ttft_ms" min="0" max="600000" value={form.ttftMs} placeholder="e.g. 20"/>
-                        </label>
-                        <label>GPU Power Draw (Watts)
-                            <input type="number" name="watts" min="0" max="20000" value={form.watts} placeholder="e.g. 273"/>
-                        </label>
-                        <label>Correctness Gates
-                            <select name="exact_pass">
-                                <option value="0" selected={form.exactPass === "0"}>Not Checked</option>
-                                <option value="1" selected={form.exactPass === "1"}>Exact Pass (suite-v1 verified)</option>
-                                <option value="-1" selected={form.exactPass === "-1"}>Failed</option>
-                            </select>
-                        </label>
-                    </div>
-                    <div class="b-grid-3">
-                        <label>VRAM Used (GiB)
-                            <input type="number" name="vram_used_gib" min="0" max="8192" step="0.1" value={form.vramUsedGib} placeholder="e.g. 15.1"/>
-                        </label>
-                        <label>Host RAM Used (GiB)
-                            <input type="number" name="ram_used_gib" min="0" max="16384" step="0.1" value={form.ramUsedGib} placeholder="e.g. 20.0"/>
-                        </label>
-                        <label>Suite Version
-                            <input name="suite_version" value={form.suiteVersion} maxlength="32" placeholder="suite-v1"/>
-                        </label>
-                    </div>
-
-                    <h3 class="b-form-sec">4. Reproducibility &amp; Provenance</h3>
-                    <label>Exact CLI Command / Flags
-                        <input name="command" value={form.command} maxlength="400" placeholder="giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 64 --kv 8"/>
-                    </label>
-                    <div class="b-grid-2">
-                        <label>Evidence / Discussion URL (optional)
-                            <input type="url" name="source_url" value={form.sourceUrl} maxlength="240" placeholder="https://github.com/… or https://reddit.com/…"/>
-                        </label>
-                        <label>Submitter Handle (optional)
-                            <input name="submitter" value={form.submitter} maxlength="60" placeholder="@handle or lab name"/>
-                        </label>
-                    </div>
-                    <label>Methodology Notes
-                        <textarea name="notes" rows="3" maxlength="580" placeholder="Temperature=0, driver version, power cap, warm/cold cache, exactness check…">{form.notes}</textarea>
-                    </label>
-
-                    <div class="b-submit-actions">
-                        <button class="btn pri" type="submit">Publish Benchmark Run</button>
-                        <a class="btn" href="/">Cancel</a>
-                    </div>
-                </div>
-            </form>
-
-            <aside class="b-submit-side">
-                <section class="card">
-                    <div class="card-in">
-                        <h3>Verification &amp; Trust Tiers</h3>
-                        <ul class="b-guide-list">
-                            <li><span class="b-pill b-verified">Verified</span> — Official lab runs, curated reproducible reports, or admin-reviewed community entries.</li>
-                            <li><span class="b-pill b-unverified">Unverified</span> — Public community, CLI, &amp; <code>/monitor</code> submissions passing physical sanity checks.</li>
-                            <li><span class="b-pill b-flagged">Flagged</span> — Outlier &gt;3× verified baselines or reported by 2+ users; held for review.</li>
-                        </ul>
-                    </div>
-                </section>
-                <section class="card">
-                    <div class="card-in">
-                        <h3>Prefer Automated Submission?</h3>
-                        <p class="hint">Run the GizBench CLI to auto-probe GPU/CPU/watts and verify exactness gates in one step:</p>
-                        <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>gizbench run --url http://127.0.0.1:8000 --submit</code></pre></div>
-                    </div>
-                </section>
-            </aside>
-        </div>
-    </div>
-</template>
-
-<template fn="submitPage(user: Option<User>, isAdmin: bool, oidcOn: bool, meta: CatalogMeta, form: SubmitFormState, error: string)" export>
-    {Layout.shell("Submit Benchmark · GizBench", "submit", user, isAdmin, oidcOn, submitBody(meta, form, error))}
-</template>
-
-<!-- 6. Admin Moderation Queue (/moderate) -->
+<!-- 8. Admin Moderation Queue + Curated Internet Source Ingest (/moderate) -->
 <template fn="moderateBody(meta: CatalogMeta, tab: string, items: Vec<ModItem>, banner: string)">
     <div class="bench-hub">
         <section class="b-hero">
             <div class="b-hero-top">
                 <div>
-                    <p class="b-eyebrow">Admin Moderation Queue</p>
+                    <p class="b-eyebrow">Admin Moderation &amp; Curated Sources</p>
                     <h1>Moderate Benchmark Submissions</h1>
-                    <p class="b-lede">Review auto-flagged statistical outliers, community user flags, and unverified runs.</p>
+                    <p class="b-lede">Review flagged outliers, verify attested submissions, or add cited benchmarks from published internet reports (Reddit, GitHub, official engine docs).</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn" href="/">Back to Leaderboard</a>
@@ -996,11 +1012,99 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
 
         <div if={banner !== ""} class="callout" role="status"><p>{banner}</p></div>
 
+        <section class="card b-section">
+            <div class="card-in">
+                <details class="b-flag-fold">
+                    <summary>Add Curated Internet Benchmark (requires Source URL &amp; Citation Label)</summary>
+                    <form method="post" action="/moderate/curate" class="b-form b-flag-form">
+                        <div class="b-grid-3">
+                            <label>Model *
+                                <input name="model" required maxlength="120" placeholder="e.g. Qwen4-35B-A3B"/>
+                            </label>
+                            <label>Engine *
+                                <select name="engine" required>
+                                    <option each={e of meta.engines} value={e.name}>{e.name}</option>
+                                </select>
+                            </label>
+                            <label>Engine Version *
+                                <input name="engine_version" required maxlength="64" placeholder="e.g. v0.7.2 or b13047"/>
+                            </label>
+                        </div>
+                        <div class="b-grid-3">
+                            <label>GPU Model *
+                                <input name="gpu" required maxlength="96" placeholder="e.g. NVIDIA GeForce RTX 5090"/>
+                            </label>
+                            <label>GPU Count / VRAM per GPU (GB)
+                                <input name="gpu_count" type="number" min="1" max="16" value="1"/>
+                            </label>
+                            <label>VRAM per GPU (GB)
+                                <input name="vram_gb" type="number" min="0" max="1024" value="32"/>
+                            </label>
+                        </div>
+                        <div class="b-grid-3">
+                            <label>OS
+                                <select name="os">
+                                    <option each={o of osOptions()} value={o}>{o}</option>
+                                </select>
+                            </label>
+                            <label>Backend
+                                <select name="backend">
+                                    <option each={b of backendOptions()} value={b}>{b}</option>
+                                </select>
+                            </label>
+                            <label>Quantization
+                                <input name="quant" value="NVFP4" maxlength="32"/>
+                            </label>
+                        </div>
+                        <div class="b-grid-3">
+                            <label>Workload
+                                <select name="workload">
+                                    <option each={w of workloads()} value={w.id}>{w.label}</option>
+                                </select>
+                            </label>
+                            <label>Slots (C)
+                                <input name="slots" type="number" min="1" max="1024" value="1"/>
+                            </label>
+                            <label>Solo / Agg / Prefill tok/s (solo)
+                                <input name="decode_solo" type="number" step="0.1" min="0" placeholder="e.g. 245.5"/>
+                            </label>
+                        </div>
+                        <div class="b-grid-3">
+                            <label>Aggregate tok/s
+                                <input name="decode_agg" type="number" step="0.1" min="0" placeholder="e.g. 1677.3"/>
+                            </label>
+                            <label>Prefill tok/s
+                                <input name="prefill_tps" type="number" step="0.1" min="0" placeholder="e.g. 8564"/>
+                            </label>
+                            <label>TTFT (ms)
+                                <input name="ttft_ms" type="number" min="0" value="0"/>
+                            </label>
+                        </div>
+                        <div class="b-grid-3">
+                            <label>Source Citation Label *
+                                <input name="source_label" required maxlength="60" placeholder="e.g. Reddit r/LocalLLaMA"/>
+                            </label>
+                            <label>Source URL *
+                                <input name="source_url" type="url" required maxlength="240" placeholder="https://www.reddit.com/r/LocalLLaMA/…"/>
+                            </label>
+                            <label>Author / Reporter
+                                <input name="submitter" maxlength="60" placeholder="e.g. u/username or Author"/>
+                            </label>
+                        </div>
+                        <label>Command &amp; Notes
+                            <input name="notes" maxlength="500" placeholder="Hardware topology, exact flags, context length…"/>
+                        </label>
+                        <div><button class="btn pri sm" type="submit">Publish Curated Benchmark</button></div>
+                    </form>
+                </details>
+            </div>
+        </section>
+
         <nav class="b-tabs" aria-label="Moderation queues">
-            <a class={tab === "flagged" ? "b-tab active" : "b-tab"} href="/moderate?state=flagged">{"Flagged (" + string(meta.flaggedRuns) + ")"}</a>
-            <a class={tab === "unverified" ? "b-tab active" : "b-tab"} href="/moderate?state=unverified">Unverified</a>
-            <a class={tab === "removed" ? "b-tab active" : "b-tab"} href="/moderate?state=removed">Removed</a>
-            <a class={tab === "all" ? "b-tab active" : "b-tab"} href="/moderate?state=all">All Runs</a>
+            <a class={tab === "flagged" ? "b-tab active" : "b-tab"} href="/moderate?state=flagged" data-keep-scroll="">{"Flagged (" + string(meta.flaggedRuns) + ")"}</a>
+            <a class={tab === "unverified" ? "b-tab active" : "b-tab"} href="/moderate?state=unverified" data-keep-scroll="">Unverified</a>
+            <a class={tab === "removed" ? "b-tab active" : "b-tab"} href="/moderate?state=removed" data-keep-scroll="">Removed</a>
+            <a class={tab === "all" ? "b-tab active" : "b-tab"} href="/moderate?state=all" data-keep-scroll="">All Runs</a>
         </nav>
 
         <section if={items.length === 0} class="card b-empty">
@@ -1008,19 +1112,20 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
             <p class="hint">No benchmark runs are waiting in the "{tab}" queue.</p>
         </section>
 
-        <section each={item of items} class="card b-section">
+        <section each={item of items} data-k={"mod-" + item.view.run.id} class="card b-section">
             <div class="card-in">
                 <div class="b-detail-top b-mod-top">
                     <div>
                         <div class="b-badges">
                             <span class={statusBadgeClass(item.view.run.status)}>{statusLabel(item.view.run.status)}</span>
-                            <span class={sourceBadgeClass(item.view.run.sourceKind)}>{sourceLabel(item.view.run.sourceKind)}</span>
+                            <span if={item.view.run.attested} class="b-pill b-attested">Attested</span>
+                            <span class={sourceBadgeClass(item.view.run.sourceKind)}>{displaySourceText(item.view.run)}</span>
                             <span class="b-chip">{workloadLabel(item.view.run.workload)}</span>
                             <span if={item.view.run.flagCount > 0} class="b-pill b-flagged">{string(item.view.run.flagCount) + " flag(s)"}</span>
                         </div>
                         <h3 class="b-mod-title"><a href={"/runs/" + item.view.run.id}>{item.view.model.name + " · " + item.view.engine.name + " on " + gpuShortLabel(item.view.hw)}</a></h3>
                         <p class="muted small mono">
-                            {"Solo: " + fmtTpsX10(item.view.run.decodeSoloX10) + " · Agg: " + fmtTpsX10(item.view.run.decodeAggX10) + " · Prefill: " + fmtTpsX10(item.view.run.prefillX10) + " · ID: " + item.view.run.id}
+                            {"Solo: " + fmtTpsX10(item.view.run.decodeSoloX10) + " · Agg: " + fmtTpsX10(item.view.run.decodeAggX10) + " · Prefill: " + fmtTpsX10(item.view.run.prefillX10) + " · By: " + (item.view.run.submitter !== "" ? item.view.run.submitter : "—") + " · ID: " + item.view.run.id}
                         </p>
                     </div>
                 </div>
@@ -1047,6 +1152,6 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
     </div>
 </template>
 
-<template fn="moderatePage(user: Option<User>, isAdmin: bool, oidcOn: bool, meta: CatalogMeta, tab: string, items: Vec<ModItem>, banner: string)" export>
-    {Layout.shell("Moderation · GizBench", "moderate", user, isAdmin, oidcOn, moderateBody(meta, tab, items, banner))}
+<template fn="moderatePage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, tab: string, items: Vec<ModItem>, banner: string)" export>
+    {Layout.chrome("moderate", user, isAdmin, moderateBody(meta, tab, items, banner))}
 </template>

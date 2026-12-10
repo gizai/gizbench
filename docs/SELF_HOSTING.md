@@ -17,18 +17,23 @@ giz build --release main.giz -o gizbench
 | `GIZBENCH_PORT` | `8810` | Listen port |
 | `GIZBENCH_DB` | `bench.db` | SQLite database file path |
 | `GIZBENCH_IMPORT_FILE` | *(empty)* | Optional JSON or NDJSON file imported idempotently on startup |
-| `GIZBENCH_SECRET` | *(ephemeral random)* | Secret string hashed via SHA-256 to sign session and OAuth flow cookies |
-| `GIZBENCH_OIDC_ISSUER` | *(disabled)* | OpenID Connect issuer URL (e.g. `https://gizstack.com`) |
-| `GIZBENCH_OIDC_AUTHORIZE` | `${ISSUER}/oauth/authorize` | OIDC authorization endpoint |
-| `GIZBENCH_OIDC_TOKEN` | `${ISSUER}/oauth/token` | OIDC token endpoint |
-| `GIZBENCH_OIDC_CLIENT_ID` | *(empty)* | OIDC client ID |
-| `GIZBENCH_OIDC_CLIENT_SECRET` | *(empty)* | OIDC client secret (optional for public PKCE clients) |
-| `GIZBENCH_ADMINS` | *(empty)* | Comma-separated lowercase admin email allowlist for `/moderate` |
+| `GIZBENCH_SECRET` | *(ephemeral random)* | Secret string hashed via SHA-256 to sign sessions, OAuth state, and live challenge nonces |
+| `GIZBENCH_GITHUB_CLIENT_ID` | *(empty)* | GitHub OAuth App Client ID (enables browser `"Sign in with GitHub"` and `gizbench login`) |
+| `GIZBENCH_GITHUB_CLIENT_SECRET` | *(empty)* | GitHub OAuth App Client Secret |
+| `GIZBENCH_ADMINS` | *(empty)* | Comma-separated lowercase GitHub usernames allowed to access `/moderate` and add curated benchmarks |
 | `GIZBENCH_INGEST_TOKEN` | *(empty)* | Bearer token authorizing `POST /api/v1/ingest` verified lab/CI imports |
 
-## 3. OIDC Single Sign-On
+## 3. GitHub Authentication Setup
 
-Register redirect URI `${GIZBENCH_ORIGIN}/auth/callback` with your OIDC provider (PKCE `S256`, `authorization_code`, scopes `openid email profile`). GizBench exchanges the authorization code server-side over TLS, verifies `iss`, `aud`, `exp`, `nonce`, and `email_verified`, and issues an HMAC-signed `HttpOnly; SameSite=Lax` cookie (`__Host-bench` on HTTPS).
+Create a standard **GitHub OAuth App** with:
+
+- **Application name**: `GizBench` (or your instance name)
+- **Homepage URL**: `${GIZBENCH_ORIGIN}` (e.g. `https://bench.gizstack.com`)
+- **Authorization callback URL**: `${GIZBENCH_ORIGIN}/auth/callback`
+
+GizBench requests only the minimal `read:user` scope (zero repository access). It verifies the GitHub profile server-side over TLS, sets an HMAC-signed `HttpOnly; SameSite=Lax` cookie (`__Host-bench` on HTTPS), and issues revocable personal `gb_*` API tokens for `gizbench` CLI and local `/monitor` submissions.
+
+Even before browser OAuth credentials are configured, CLI users can authenticate via `gizbench login --gh` (which verifies their existing GitHub CLI token directly against `https://api.github.com/user` server-side).
 
 ## 4. Systemd & Reverse Proxy Example
 

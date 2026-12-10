@@ -1,0 +1,270 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Multi-engine auto-discovery adapters for local & remote LLM inference servers.
+// Queries engine-native metadata endpoints cleanly so developers can run `gizbench run --url ...` with zero extra flags:
+//   - GizInfer (/monitor/data)
+//   - llama.cpp / llama-server (/props)
+//   - Ollama (/api/version, /api/ps, /api/show)
+//   - vLLM (/version, /v1/models)
+//   - SGLang (/get_server_info, /get_model_info)
+//   - MLX, Basalt, Strata, ExLlamaV2 (tabbyAPI), TensorRT-LLM (/v1/models + Server/owned_by/quant heuristics)
+import * as Http from "gizlang/http";
+import {Header, Request, Incoming} from "gizlang/http";
+import * as Tls from "gizlang/tls";
+import * as JsonMod from "gizlang/json";
+import {Json} from "gizlang/json";
+
+export type DiscoveredTarget = {
+    model: string;
+    engine: string;
+    engineVersion: string;
+    quant: string;
+    kvFormat: string;
+    draftMethod: string;
+    contextLen: i64;
+    slots: i64;
+    vramUsedMib: i64;
+};
+
+type ProbeResp = {
+    ok: bool;
+    status: i64;
+    serverHdr: string;
+    json: Option<Json>;
+};
+
+function trimTrailingSlash(url: string): string {
+    let out = url.trim();
+    while (out.endsWith("/") && out.byteLength > 1) {
+        out = out.byteSlice(0, out.byteLength - 1);
+    }
+    return out;
+}
+
+function probeJson(baseUrl: string, path: string, apiKey: string, method: string = "GET", body: bytes = b""): ProbeResp {
+    const cleanBase = trimTrailingSlash(baseUrl);
+    const full = path.startsWith("/") ? `${cleanBase}${path}` : `${cleanBase}/${path}`;
+    const u = Http.url(full);
+    if (u === undefined) { return { ok: false, status: 0, serverHdr: "", json: undefined }; }
+    let hs: Vec<Header> = [
+        Header("accept", "application/json"),
+        Header("user-agent", "gizbench/0.2.0")
+    ];
+    if (body.length > 0) { hs.push(Header("content-type", "application/json")); }
+    if (apiKey !== "") { hs.push(Header("authorization", `Bearer ${apiKey}`)); }
+    let incoming: Incoming;
+    try {
+        incoming = Tls.openUrl(u!, Request(method, u!.target, hs, body));
+    } catch {
+        return { ok: false, status: 0, serverHdr: "", json: undefined };
+    }
+    const status = incoming.status;
+    const serverHdr = Http.header(incoming.headers, "server") ?? "";
+    let data = b"";
+    try { data = incoming.restUpTo(524288); } catch {}
+    incoming.dispose();
+    if (status < 200 || status >= 300) {
+        return { ok: false, status, serverHdr, json: undefined };
+    }
+    const parsed = JsonMod.parse(string(data)).maybe();
+    return { ok: parsed !== undefined, status, serverHdr, json: parsed };
+}
+
+/** Infers quantization format from model ID, filename, or GGUF tag. */
+export function inferQuantFromName(raw: string): string {
+    const up = raw.toUpperCase();
+    if (up.includes("NVFP4") || up.includes("-NV4") || up.includes("_NV4")) { return "NVFP4"; }
+    if (up.includes("MXFP4") || up.includes("-MX4") || up.includes("_MX4")) { return "MX4"; }
+    if (up.includes("UD-Q4_K_M")) { return "UD-Q4_K_M"; }
+    if (up.includes("UD-Q4_K_XL")) { return "UD-Q4_K_XL"; }
+    if (up.includes("Q4_K_M")) { return "Q4_K_M"; }
+    if (up.includes("Q4_K_S")) { return "Q4_K_S"; }
+    if (up.includes("Q5_K_M")) { return "Q5_K_M"; }
+    if (up.includes("Q6_K")) { return "Q6_K"; }
+    if (up.includes("Q8_0")) { return "Q8_0"; }
+    if (up.includes("IQ4_XS")) { return "IQ4_XS"; }
+    if (up.includes("IQ4_NL")) { return "IQ4_NL"; }
+    if (up.includes("IQ2_")) { return "IQ2"; }
+    if (up.includes("Q4_0")) { return "Q4_0"; }
+    if (up.includes("FP8") || up.includes("-F8")) { return "FP8"; }
+    if (up.includes("BF16")) { return "BF16"; }
+    if (up.includes("FP16") || up.includes("-F16")) { return "F16"; }
+    if (up.includes("4BIT") || up.includes("4-BIT")) { return up.includes("MLX") ? "MLX-4bit" : "4-bit"; }
+    if (up.includes("8BIT") || up.includes("8-BIT")) { return up.includes("MLX") ? "MLX-8bit" : "8-bit"; }
+    if (up.includes("EXL2")) { return "EXL2"; }
+    if (up.includes("AWQ")) { return "AWQ"; }
+    if (up.includes("GPTQ")) { return "GPTQ"; }
+    if (up.includes("-Q4") || up.includes("_Q4")) { return "Q4"; }
+    if (up.includes("-Q8") || up.includes("_Q8")) { return "Q8"; }
+    return "";
+}
+
+function inferEngineFromHints(serverHdr: string, ownedBy: string, modelId: string): string {
+    const hay = `${serverHdr} ${ownedBy}`.toLowerCase();
+    if (hay.includes("gizinfer") || hay.includes("gizlang")) { return "GizInfer"; }
+    if (hay.includes("llama.cpp") || hay.includes("llamacpp") || hay.includes("llama-server")) { return "llama.cpp"; }
+    if (hay.includes("vllm")) { return "vLLM"; }
+    if (hay.includes("sglang")) { return "SGLang"; }
+    if (hay.includes("basalt")) { return "Basalt"; }
+    if (hay.includes("strata")) { return "Strata"; }
+    if (hay.includes("ollama")) { return "Ollama"; }
+    if (hay.includes("mlx")) { return "MLX"; }
+    if (hay.includes("tabby") || hay.includes("exllama")) { return "ExLlamaV2"; }
+    if (hay.includes("tensorrt") || hay.includes("trt")) { return "TensorRT-LLM"; }
+    if (modelId.toLowerCase().includes("mlx-community/")) { return "MLX"; }
+    return "";
+}
+
+/** Auto-discovers engine, version, model, quant, KV cache, draft method, slots, and context across every major engine. */
+export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarget {
+    let out: DiscoveredTarget = {
+        model: "", engine: "", engineVersion: "", quant: "",
+        kvFormat: "", draftMethod: "", contextLen: 0, slots: 0, vramUsedMib: 0
+    };
+
+    // 1. Standard OpenAI /v1/models
+    const modelsRes = probeJson(baseUrl, "/v1/models", apiKey);
+    if (modelsRes.ok && modelsRes.json !== undefined) {
+        const data = modelsRes.json!.field("data").list();
+        if (data.length > 0) {
+            const m0 = data[0];
+            out.model = m0.field("id").text().trim();
+            const owned = m0.field("owned_by").text().trim();
+            out.engine = inferEngineFromHints(modelsRes.serverHdr, owned, out.model);
+            const maxLen = m0.field("max_model_len").integerOr(0);
+            if (maxLen > 0) { out.contextLen = maxLen; }
+            const q = inferQuantFromName(out.model);
+            if (q !== "") { out.quant = q; }
+        } else {
+            out.engine = inferEngineFromHints(modelsRes.serverHdr, "", "");
+        }
+    }
+
+    // 2. GizInfer native /monitor/data
+    if (out.engine === "" || out.engine === "GizInfer") {
+        const mon = probeJson(baseUrl, "/monitor/data", apiKey);
+        if (mon.ok && mon.json !== undefined) {
+            const j = mon.json!;
+            const mdl = j.field("model").text().trim();
+            const hasGiFields = j.get("slots") !== undefined || j.get("kv_capacity") !== undefined || j.get("vram_used_mb") !== undefined || mdl !== "";
+            if (hasGiFields) {
+                out.engine = "GizInfer";
+                if (out.model === "" && mdl !== "") { out.model = mdl; }
+                const ver = j.field("version").text().trim();
+                const rev = j.field("commit").text().trim();
+                if (ver !== "") { out.engineVersion = rev !== "" && !ver.includes(rev) ? `${ver} (${rev})` : ver; }
+                else if (rev !== "") { out.engineVersion = rev; }
+                const kvBits = j.field("kv_bits").integerOr(0);
+                const kvFmt = j.field("kv_format").text().trim();
+                if (kvFmt !== "") { out.kvFormat = kvFmt; }
+                else if (kvBits > 0) { out.kvFormat = `Q${kvBits}`; }
+                const draft = j.field("draft_method").text().trim();
+                if (draft !== "") { out.draftMethod = draft; }
+                else if (j.field("drafter").text().trim() !== "") { out.draftMethod = j.field("drafter").text().trim(); }
+                const ctx = j.field("kv_capacity").integerOr(j.field("context").integerOr(0));
+                if (ctx > 0) { out.contextLen = ctx; }
+                const sl = j.field("slots").integerOr(0);
+                if (sl > 0) { out.slots = sl; }
+                const vram = j.field("vram_used_mb").integerOr(0);
+                if (vram > 0) { out.vramUsedMib = vram; }
+                const q = j.field("quant").text().trim() !== "" ? j.field("quant").text().trim() : inferQuantFromName(out.model);
+                if (q !== "") { out.quant = q; }
+                return out;
+            }
+        }
+    }
+
+    // 3. llama.cpp / llama-server (/props)
+    if (out.engine === "" || out.engine === "llama.cpp") {
+        const props = probeJson(baseUrl, "/props", apiKey);
+        if (props.ok && props.json !== undefined) {
+            const j = props.json!;
+            if (j.get("default_generation_settings") !== undefined || j.get("total_slots") !== undefined || props.serverHdr.toLowerCase().includes("llama.cpp")) {
+                out.engine = "llama.cpp";
+                const bInfo = j.field("build_info").text().trim();
+                if (bInfo !== "") { out.engineVersion = bInfo.length > 48 ? bInfo.slice(0, 48) : bInfo; }
+                const ts = j.field("total_slots").integerOr(0);
+                if (ts > 0) { out.slots = ts; }
+                const dgs = j.field("default_generation_settings");
+                const nCtx = dgs.field("n_ctx").integerOr(0);
+                if (nCtx > 0) { out.contextLen = nCtx; }
+                const mp = j.field("model_path").text().trim() !== "" ? j.field("model_path").text().trim() : dgs.field("model").text().trim();
+                if (out.model === "" && mp !== "") {
+                    const slash = mp.lastIndexOf("/");
+                    out.model = slash >= 0 ? mp.slice(slash + 1, mp.length) : mp;
+                }
+                const q = inferQuantFromName(mp !== "" ? mp : out.model);
+                if (q !== "") { out.quant = q; }
+                return out;
+            }
+        }
+    }
+
+    // 4. Ollama (/api/version + /api/ps + /api/show)
+    if (out.engine === "" || out.engine === "Ollama") {
+        const olVer = probeJson(baseUrl, "/api/version", apiKey);
+        if (olVer.ok && olVer.json !== undefined && olVer.json!.field("version").text().trim() !== "") {
+            out.engine = "Ollama";
+            out.engineVersion = `v${olVer.json!.field("version").text().trim()}`;
+            const ps = probeJson(baseUrl, "/api/ps", apiKey);
+            if (ps.ok && ps.json !== undefined) {
+                const models = ps.json!.field("models").list();
+                if (models.length > 0) {
+                    const m0 = models[0];
+                    if (out.model === "") { out.model = m0.field("name").text().trim(); }
+                    const det = m0.field("details");
+                    const ql = det.field("quantization_level").text().trim();
+                    if (ql !== "") { out.quant = ql; }
+                    const vramB = m0.field("size_vram").integerOr(0);
+                    if (vramB > 0) { out.vramUsedMib = vramB / (1024 * 1024); }
+                    const ctx = m0.field("context_length").integerOr(0);
+                    if (ctx > 0) { out.contextLen = ctx; }
+                }
+            }
+            if (out.model !== "" && out.quant === "") {
+                const showBody = utf8(JsonMod.encode(Json.object(["name"], [Json.string(out.model)])));
+                const sh = probeJson(baseUrl, "/api/show", apiKey, "POST", showBody);
+                if (sh.ok && sh.json !== undefined) {
+                    const ql = sh.json!.field("details").field("quantization_level").text().trim();
+                    if (ql !== "") { out.quant = ql; }
+                }
+            }
+            return out;
+        }
+    }
+
+    // 5. vLLM (/version)
+    if (out.engine === "" || out.engine === "vLLM") {
+        const vv = probeJson(baseUrl, "/version", apiKey);
+        if (vv.ok && vv.json !== undefined && vv.json!.field("version").text().trim() !== "") {
+            if (out.engine === "") { out.engine = "vLLM"; }
+            out.engineVersion = `v${vv.json!.field("version").text().trim()}`;
+            return out;
+        }
+    }
+
+    // 6. SGLang (/get_model_info + /get_server_info)
+    if (out.engine === "" || out.engine === "SGLang") {
+        const sg = probeJson(baseUrl, "/get_model_info", apiKey);
+        if (sg.ok && sg.json !== undefined && sg.json!.field("model_path").text().trim() !== "") {
+            out.engine = "SGLang";
+            if (out.model === "") { out.model = sg.json!.field("model_path").text().trim(); }
+            const si = probeJson(baseUrl, "/get_server_info", apiKey);
+            if (si.ok && si.json !== undefined) {
+                const sv = si.json!.field("version").text().trim();
+                if (sv !== "") { out.engineVersion = sv; }
+                const sq = si.json!.field("quantization").text().trim();
+                if (sq !== "") { out.quant = sq; }
+                const sc = si.json!.field("context_length").integerOr(0);
+                if (sc > 0) { out.contextLen = sc; }
+            }
+            return out;
+        }
+    }
+
+    if (out.quant === "" && out.model !== "") {
+        out.quant = inferQuantFromName(out.model);
+    }
+    return out;
+}

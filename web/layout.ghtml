@@ -1,8 +1,9 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
-// Standalone GizBench page shell (header, navigation, light/dark toggle, OIDC auth badge, footer).
-import {Html, raw} from "gizlang/html";
+// GizBench page chrome rendered inside GizApp's Server.shell / Server.page SPA morphing kernel.
+// Zero duplicated <html>/<head> boilerplate and zero custom JavaScript.
+import {Html} from "gizlang/html";
 import {User} from "./auth.giz";
 
 function navClass(active: string, name: string): string {
@@ -10,29 +11,13 @@ function navClass(active: string, name: string): string {
 }
 </script>
 
-<template fn="shell(title: string, activeNav: string, user: Option<User>, isAdmin: bool, oidcOn: bool, body: Html)" export>
-<html lang="en">
-<head>
-    <meta charset="utf-8"/>
-    <meta name="viewport" content="width=device-width,initial-scale=1"/>
-    <title>{title}</title>
-    <meta name="description" content="GizBench — open-source, cross-engine LLM inference benchmark leaderboard, hardware matrix, engine advisor, and reproducible CLI suite."/>
-    {raw("<script src=\"/assets/theme.js\"></script>")}
-    <link rel="stylesheet" href="/assets/style.css"/>
-</head>
-<body>
+<template fn="chrome(activeNav: string, user: Option<User>, isAdmin: bool, body: Html)" export>
     <header class="gb-nav">
         <div class="gb-nav-in">
             <div class="gb-nav-left">
-                <a class="gb-brand" href="/">
-                    <span class="gb-logo-mark" aria-hidden="true">
-                        <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-                            <rect x="1" y="9" width="3.2" height="6" rx="1" fill="currentColor"/>
-                            <rect x="6.4" y="5" width="3.2" height="10" rx="1" fill="currentColor"/>
-                            <rect x="11.8" y="1" width="3.2" height="14" rx="1" fill="currentColor"/>
-                        </svg>
-                    </span>
-                    <span>GizBench</span>
+                <a class="gb-brand" href="/" aria-label="GizBench Home">
+                    <img class="gb-logo-img gb-logo-light" src="/assets/logo-light.svg" alt="GizBench" width="124" height="22"/>
+                    <img class="gb-logo-img gb-logo-dark" src="/assets/logo-dark.svg" alt="GizBench" width="124" height="22"/>
                 </a>
                 <nav class="gb-links" aria-label="Primary navigation">
                     <a class={navClass(activeNav, "leaderboard")} href="/">Leaderboard</a>
@@ -45,33 +30,37 @@ function navClass(active: string, name: string): string {
             <div class="gb-nav-right">
                 <a class="gb-ext-link" href="https://github.com/gizai/gizbench" target="_blank" rel="noopener">GitHub</a>
                 <a class="gb-ext-link" href="https://gizstack.com/inference" target="_blank" rel="noopener">GizInfer</a>
-                <button type="button" class="gb-theme-btn" data-theme-toggle="" aria-label="Toggle light or dark theme">Theme</button>
+                <button type="button" class="gb-theme-btn" data-theme-toggle="" aria-label="Toggle light or dark theme">
+                    <span class="t-dark">Dark</span>
+                    <span class="t-light">Light</span>
+                </button>
                 <div if={user !== undefined} class="gb-user-chip">
-                    <span>{user!.name}</span>
-                    <form method="post" action="/auth/logout" class="gb-logout-form">
+                    <img if={user!.avatarUrl !== ""} class="gb-avatar" src={user!.avatarUrl} alt={user!.login} width="20" height="20"/>
+                    <a href={"https://github.com/" + user!.login} target="_blank" rel="noopener">{"@" + user!.login}</a>
+                    <form method="post" action="/auth/logout" class="gb-logout-form" data-hard="">
                         <button type="submit" class="gb-link-btn">Sign out</button>
                     </form>
                 </div>
-                <a if={user === undefined} class="btn sm" href="/auth/login">{oidcOn ? "Sign in with GizStack" : "Sign in"}</a>
+                <a if={user === undefined} class="btn sm gb-gh-btn" href="/auth/login" data-hard="">
+                    <svg class="gb-gh-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+                    <span>Sign in with GitHub</span>
+                </a>
             </div>
         </div>
     </header>
-    <main class="gb-main">
+    <main class="gb-main" data-nav="">
         {body}
     </main>
     <footer class="gb-footer">
         <div class="gb-footer-in">
             <div><strong>GizBench</strong> · Open-Source LLM Inference Benchmark Platform (Apache-2.0)</div>
             <div class="gb-footer-links">
-                <a href="/api/v1/export.jsonl">Open Data (JSONL)</a>
-                <a href="/api/v1/runs">REST API</a>
+                <a href="/api/v1/export.jsonl" download="gizbench-runs.jsonl" data-hard="">Open Data (JSONL)</a>
+                <a href="/api/v1/runs" data-hard="">REST API</a>
                 <a href="/cli">Methodology &amp; CLI</a>
                 <a href="https://github.com/gizai/gizbench" target="_blank" rel="noopener">github.com/gizai/gizbench</a>
                 <a href="https://gizstack.com/inference" target="_blank" rel="noopener">GizInfer</a>
             </div>
         </div>
     </footer>
-    {raw("<script src=\"/assets/app.js\" defer></script>")}
-</body>
-</html>
 </template>

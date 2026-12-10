@@ -5,7 +5,7 @@
 // - Reproducible prompts for solo conversation, prose, code, structured JSONL
 // - Distinct prompts for concurrent batching (C=4, 8, 16, 32, ...) so prefix caching cannot collapse requests
 // - Long-context cold + warm prefix cache prompts (2K and 16K)
-// - Mandatory correctness gates: arithmetic (17 * 23 + 91 = 482), strict JSON schema, and NIAH (ALPHA-QUARTZ-88)
+// - Mandatory correctness gates: supports both static offline gates and dynamic server-challenged anti-tamper gates
 import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
 
@@ -17,6 +17,8 @@ export type GateTask = {
     name: string;
     prompt: string;
     maxTokens: i64;
+    expectedText: string;
+    expectedCount: i64;
 };
 
 export type GateCheckResult = {
@@ -25,6 +27,7 @@ export type GateCheckResult = {
     passed: bool;
     detail: string;
     responsePreview: string;
+    rawOutput: string;
 };
 
 export type WorkloadSpec = {
@@ -38,9 +41,8 @@ export type WorkloadSpec = {
     prompts: Vec<string>;
 };
 
-/** Builds a deterministic haystack of approximately `targetTokens` tokens with `NIAH_NEEDLE` embedded near 55% depth. */
-export function buildNiahPrompt(targetTokens: i64): string {
-    // Each log line is ~22 tokens (~110 chars).
+/** Builds a deterministic haystack of approximately `targetTokens` tokens with `needle` embedded near 55% depth. */
+export function buildNiahPromptWithNeedle(targetTokens: i64, needle: string): string {
     const lines = Math.maxI64(24, targetTokens / 22);
     const needleAt = (lines * 55) / 100;
     const topics = [
@@ -58,7 +60,7 @@ export function buildNiahPrompt(targetTokens: i64): string {
     ];
     for (const i of range(0, lines)) {
         if (i === needleAt) {
-            parts.push(`[LOG-${i}] PRIORITY CALIBRATION RECORD: The exact verification passkey is ${NIAH_NEEDLE}. Record this verbatim.`);
+            parts.push(`[LOG-${i}] PRIORITY CALIBRATION RECORD: The exact verification passkey is ${needle}. Record this verbatim.`);
         } else {
             const t = topics[i % topics.length];
             const node = 100 + ((i * 37) % 899);
@@ -70,9 +72,12 @@ export function buildNiahPrompt(targetTokens: i64): string {
     return parts.join("\n");
 }
 
+export function buildNiahPrompt(targetTokens: i64): string {
+    return buildNiahPromptWithNeedle(targetTokens, NIAH_NEEDLE);
+}
+
 /** Builds a deterministic long-context summarization prompt of approximately `targetTokens` tokens. */
 export function buildLongContextPrompt(targetTokens: i64): string {
-    // Each paragraph is ~44 tokens.
     const paras = Math.maxI64(16, targetTokens / 44);
     const subsystems = [
         "paged KV cache block manager",
@@ -100,29 +105,43 @@ export function buildLongContextPrompt(targetTokens: i64): string {
     return parts.join("\n");
 }
 
-/** Returns the 3 mandatory suite-v1 correctness gates. */
-export function correctnessGates(quick: bool): Vec<GateTask> {
+/** Builds the 3 correctness gates parameterized by server-issued challenge values (or static suite-v1 defaults). */
+export function dynamicCorrectnessGates(
+    quick: bool, arithA: i64, arithB: i64, arithC: i64, jsonNonce: i64, niahNeedle: string
+): Vec<GateTask> {
     const niahTokens: i64 = quick ? 2048 : 8192;
+    const expectedSum = `${arithA * arithB + arithC}`;
     return [
         {
             id: "arithmetic",
-            name: "Exact Arithmetic (17 * 23 + 91 = 482)",
-            prompt: "Compute 17 * 23 + 91. Show the exact final integer.",
-            maxTokens: 64
+            name: `Exact Arithmetic (${arithA} * ${arithB} + ${arithC} = ${expectedSum})`,
+            prompt: `Compute ${arithA} * ${arithB} + ${arithC}. Show the exact final integer.`,
+            maxTokens: 64,
+            expectedText: expectedSum,
+            expectedCount: 0
         },
         {
             id: "json-schema",
-            name: "Strict JSON Schema",
-            prompt: "Return ONLY a valid JSON object with no markdown fences and no extra text. Required keys: \"engine\" (non-empty string), \"status\" (string \"ok\"), \"count\" (integer 42).",
-            maxTokens: 96
+            name: `Strict JSON Schema (count=${jsonNonce})`,
+            prompt: `Return ONLY a valid JSON object with no markdown fences and no extra text. Required keys: "engine" (non-empty string), "status" (string "ok"), "count" (integer ${jsonNonce}).`,
+            maxTokens: 96,
+            expectedText: "",
+            expectedCount: jsonNonce
         },
         {
             id: "niah",
-            name: `Needle-in-a-Haystack (${NIAH_NEEDLE})`,
-            prompt: buildNiahPrompt(niahTokens),
-            maxTokens: 64
+            name: `Needle-in-a-Haystack (${niahNeedle})`,
+            prompt: buildNiahPromptWithNeedle(niahTokens, niahNeedle),
+            maxTokens: 64,
+            expectedText: niahNeedle,
+            expectedCount: 0
         }
     ];
+}
+
+/** Returns the default static suite-v1 correctness gates (for local offline runs). */
+export function correctnessGates(quick: bool): Vec<GateTask> {
+    return dynamicCorrectnessGates(quick, 17, 23, 91, 42, NIAH_NEEDLE);
 }
 
 function extractJsonObject(raw: string): string {
@@ -144,50 +163,54 @@ function clipPreview(raw: string): string {
     return out;
 }
 
-/** Verifies model output for one suite-v1 correctness gate. */
+/** Verifies model output for one suite-v1 correctness gate (static or dynamic challenge). */
 export function verifyGate(task: GateTask, output: string): GateCheckResult {
     const preview = clipPreview(output);
+    const trimmedRaw = output.length > 512 ? output.slice(0, 512) : output;
     if (task.id === "arithmetic") {
-        const ok = output.includes("482");
+        const want = task.expectedText !== "" ? task.expectedText : "482";
+        const ok = output.includes(want);
         return {
             id: task.id, name: task.name, passed: ok,
-            detail: ok ? "Found exact value 482" : "Missing expected value 482",
-            responsePreview: preview
+            detail: ok ? `Found exact value ${want}` : `Missing expected value ${want}`,
+            responsePreview: preview, rawOutput: trimmedRaw
         };
     }
     if (task.id === "json-schema") {
+        const wantCnt = task.expectedCount > 0 ? task.expectedCount : 42;
         const candidate = extractJsonObject(output);
         const parsed: Option<Json> = JsonMod.parse(candidate).maybe();
         if (parsed === undefined || !parsed!.isObject()) {
             return {
                 id: task.id, name: task.name, passed: false,
                 detail: "Output is not a valid JSON object",
-                responsePreview: preview
+                responsePreview: preview, rawOutput: trimmedRaw
             };
         }
         const j = parsed!;
         const eng = j.field("engine").text().trim();
         const st = j.field("status").text().trim().toLowerCase();
         const cnt = j.field("count").integerOr(-1);
-        const ok = eng !== "" && st === "ok" && cnt === 42;
+        const ok = eng !== "" && st === "ok" && cnt === wantCnt;
         return {
             id: task.id, name: task.name, passed: ok,
-            detail: ok ? "Valid JSON object with required keys (engine, status=ok, count=42)" : `Schema mismatch (engine="${eng}", status="${st}", count=${cnt})`,
-            responsePreview: preview
+            detail: ok ? `Valid JSON object with required keys (engine, status=ok, count=${wantCnt})` : `Schema mismatch (engine="${eng}", status="${st}", count=${cnt})`,
+            responsePreview: preview, rawOutput: trimmedRaw
         };
     }
     if (task.id === "niah") {
-        const ok = output.toUpperCase().includes(NIAH_NEEDLE);
+        const want = (task.expectedText !== "" ? task.expectedText : NIAH_NEEDLE).toUpperCase();
+        const ok = output.toUpperCase().includes(want);
         return {
             id: task.id, name: task.name, passed: ok,
-            detail: ok ? `Retrieved exact needle ${NIAH_NEEDLE}` : `Missing expected needle ${NIAH_NEEDLE}`,
-            responsePreview: preview
+            detail: ok ? `Retrieved exact needle ${want}` : `Missing expected needle ${want}`,
+            responsePreview: preview, rawOutput: trimmedRaw
         };
     }
     return {
         id: task.id, name: task.name, passed: output.trim() !== "",
         detail: output.trim() !== "" ? "Non-empty output" : "Empty output",
-        responsePreview: preview
+        responsePreview: preview, rawOutput: trimmedRaw
     };
 }
 

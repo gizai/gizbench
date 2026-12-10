@@ -1,30 +1,36 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Unit and integration tests for GizBench CLI: suite-v1 correctness gates, hardware probe,
-// OpenAI SSE streaming runner against an embedded local mock server, and report encoding.
+// Unit and integration tests for GizBench CLI:
+// - Dynamic challenge correctness verifiers
+// - Hardware probe
+// - Multi-engine auto-discovery adapters (GizInfer, llama.cpp, Ollama, vLLM)
+// - End-to-end live challenge -> run -> attested batch submit -> slot upsert!
 import {expect, test} from "gizlang/test";
 import * as Http from "gizlang/http";
 import {Request, Response, Header} from "gizlang/http";
 import * as Task from "gizlang/task";
 import * as Suite from "../workloads/suite_v1.giz";
 import * as Probe from "../cli/probe.giz";
+import * as Engines from "../cli/engines.giz";
 import * as Runner from "../cli/runner.giz";
 import * as Report from "../cli/report.giz";
+import * as Store from "../web/store.giz";
+import * as Auth from "../web/auth.giz";
+import * as WebHttp from "../web/http.giz";
 
-test("suite-v1 correctness verifiers pass valid outputs and reject gibberish", () => {
-    const gates = Suite.correctnessGates(false);
+test("dynamic challenge correctness verifiers pass matching outputs and reject stale/wrong values", () => {
+    const gates = Suite.dynamicCorrectnessGates(true, 19, 27, 41, 777, "GIZ-COBALT-5511");
     expect(gates.length).toBe(3);
 
-    expect(Suite.verifyGate(gates[0], "482").passed).toBe(true);
-    expect(Suite.verifyGate(gates[0], "!!!!!!!!").passed).toBe(false);
+    expect(Suite.verifyGate(gates[0], "The result is 554.").passed).toBe(true);
+    expect(Suite.verifyGate(gates[0], "482").passed).toBe(false);
 
-    const goodJson = `{"engine":"gizinfer","status":"ok","count":42}`;
-    expect(Suite.verifyGate(gates[1], goodJson).passed).toBe(true);
-    expect(Suite.verifyGate(gates[1], "not json at all").passed).toBe(false);
+    expect(Suite.verifyGate(gates[1], `{"engine":"vllm","status":"ok","count":777}`).passed).toBe(true);
+    expect(Suite.verifyGate(gates[1], `{"engine":"vllm","status":"ok","count":42}`).passed).toBe(false);
 
-    expect(Suite.verifyGate(gates[2], "The code is ALPHA-QUARTZ-88.").passed).toBe(true);
-    expect(Suite.verifyGate(gates[2], "I do not know.").passed).toBe(false);
+    expect(Suite.verifyGate(gates[2], "Passkey: GIZ-COBALT-5511").passed).toBe(true);
+    expect(Suite.verifyGate(gates[2], "ALPHA-QUARTZ-88").passed).toBe(false);
 });
 
 test("hardware probe returns structured host profile", () => {
@@ -32,34 +38,144 @@ test("hardware probe returns structured host profile", () => {
     expect(hw.os !== "").toBe(true);
     expect(hw.backend !== "").toBe(true);
     expect(hw.gpuModel !== "").toBe(true);
-    const txt = Probe.formatHardwareText(hw);
-    expect(txt.includes("OS:")).toBe(true);
-    const j = Probe.hardwareToJson(hw);
-    expect(j.field("os").text()).toBe(hw.os);
+    expect(Probe.formatHardwareText(hw).includes("OS:")).toBe(true);
 });
 
-test("CLI runner measures TTFT/toks and passes gates against a local OpenAI SSE mock server", () => {
-    const listener = sys.listen("127.0.0.1", 0);
-    const port = listener.port();
-    const serverTask = Task.spawn((): i64 => {
+test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and GizInfer metadata", () => {
+    // 1. Mock llama.cpp llama-server (/v1/models + /props)
+    const l1 = sys.listen("127.0.0.1", 0);
+    const p1 = l1.port();
+    const t1 = Task.spawn((): i64 => {
         try {
-            Http.serve(listener, (req: Request): Response => {
+            Http.serve(l1, (req: Request): Response => {
+                const p = Http.pathOf(req);
+                if (p === "/v1/models") {
+                    return Response(200, [Header("content-type", "application/json"), Header("server", "llama.cpp")],
+                        utf8(`{"object":"list","data":[{"id":"Qwen4-35B-A3B-UD-Q4_K_M.gguf","owned_by":"llamacpp"}]}`));
+                }
+                if (p === "/props") {
+                    return Http.json(200, utf8(`{"build_info":"b13099-abcdef","total_slots":16,"default_generation_settings":{"n_ctx":65536,"model":"Qwen4-35B-A3B-UD-Q4_K_M.gguf"}}`));
+                }
+                return Http.text(404, "not found");
+            });
+        } catch {}
+        return 0;
+    });
+
+    // 2. Mock Ollama (/api/version + /api/ps)
+    const l2 = sys.listen("127.0.0.1", 0);
+    const p2 = l2.port();
+    const t2 = Task.spawn((): i64 => {
+        try {
+            Http.serve(l2, (req: Request): Response => {
+                const p = Http.pathOf(req);
+                if (p === "/api/version") { return Http.json(200, utf8(`{"version":"0.12.4"}`)); }
+                if (p === "/api/ps") {
+                    return Http.json(200, utf8(`{"models":[{"name":"qwen3:32b","size_vram":21474836480,"context_length":32768,"details":{"quantization_level":"Q4_K_M"}}]}`));
+                }
+                return Http.text(404, "not found");
+            });
+        } catch {}
+        return 0;
+    });
+
+    try {
+        const d1 = Engines.discoverTarget(`http://127.0.0.1:${p1}`, "");
+        expect(d1.engine).toBe("llama.cpp");
+        expect(d1.engineVersion).toBe("b13099-abcdef");
+        expect(d1.quant).toBe("UD-Q4_K_M");
+        expect(d1.slots).toBe(16);
+        expect(d1.contextLen).toBe(65536);
+
+        const d2 = Engines.discoverTarget(`http://127.0.0.1:${p2}`, "");
+        expect(d2.engine).toBe("Ollama");
+        expect(d2.engineVersion).toBe("v0.12.4");
+        expect(d2.model).toBe("qwen3:32b");
+        expect(d2.quant).toBe("Q4_K_M");
+        expect(d2.contextLen).toBe(32768);
+        expect(d2.vramUsedMib).toBe(20480);
+    } finally {
+        l1.dispose(); l2.dispose();
+        void(t1); void(t2);
+    }
+});
+
+test("CLI runner fetches live challenge, passes dynamic gates, and submits attested batch cleanly", () => {
+    // Embedded GizBench server
+    const dbPath = `/tmp/gizbench-cli-e2e-${sys.time()}.db`;
+    const db = Store.openDatabase(dbPath);
+    Store.bootstrap(db, "");
+    const benchListener = sys.listen("127.0.0.1", 0);
+    const benchPort = benchListener.port();
+    const benchOrigin = `http://127.0.0.1:${benchPort}`;
+    const cfg: Auth.AuthConfig = {
+        origin: benchOrigin, secure: false,
+        secret: utf8("cli-e2e-secret-0123456789abcdef01234567"),
+        githubClientId: "gh", githubClientSecret: "sec",
+        githubAuthorizeUrl: "https://github.com/login/oauth/authorize",
+        githubTokenUrl: "https://github.com/login/oauth/access_token",
+        githubApiUrl: "https://api.github.com",
+        admins: ["maintainer"], ingestToken: "ci", allowFastAttest: true
+    };
+    const ctx = WebHttp.createContext(db, cfg);
+    const cliUser: Auth.User = {
+        sub: "github:9001", githubId: "9001", login: "benchdev", name: "Bench Dev",
+        avatarUrl: "https://avatars.githubusercontent.com/u/9001?v=4", admin: false
+    };
+    const cliToken = Auth.issueApiToken(db, cliUser, "cli-test", sys.time()).token;
+    const benchTask = Task.spawn((): i64 => {
+        try { Http.serve(benchListener, (req: Request): Response => WebHttp.handleRequest(ctx, req)); } catch {}
+        return 0;
+    });
+
+    // Embedded mock OpenAI SSE LLM server that dynamically computes arithmetic, JSON nonce, and NIAH needle!
+    const llmListener = sys.listen("127.0.0.1", 0);
+    const llmPort = llmListener.port();
+    const llmTask = Task.spawn((): i64 => {
+        try {
+            Http.serve(llmListener, (req: Request): Response => {
                 const path = Http.pathOf(req);
                 if (path === "/v1/models") {
-                    return Http.json(200, utf8(`{"object":"list","data":[{"id":"mock-qwen4-nv4"}]}`));
+                    return Http.json(200, utf8(`{"object":"list","data":[{"id":"mock-qwen4-nv4","owned_by":"vllm"}]}`));
+                }
+                if (path === "/version") {
+                    return Http.json(200, utf8(`{"version":"0.8.5"}`));
                 }
                 if (path === "/v1/chat/completions") {
                     const bodyText = string(req.body);
                     let reply = "A deterministic streaming test answer for local LLM benchmark validation.";
-                    if (bodyText.includes("17 * 23")) { reply = "482"; }
-                    else if (bodyText.includes("strict JSON") || bodyText.includes("JSON object")) {
-                        reply = `{"engine":"mock","status":"ok","count":42}`;
-                    } else if (bodyText.includes("ALPHA-QUARTZ-88")) {
-                        reply = "ALPHA-QUARTZ-88";
+                    // Dynamically solve "Compute A * B + C."
+                    const compIdx = bodyText.indexOf("Compute ");
+                    if (compIdx >= 0) {
+                        const seg = bodyText.slice(compIdx + 8, compIdx + 36);
+                        const star = seg.indexOf(" * ");
+                        const plus = seg.indexOf(" + ");
+                        const dot = seg.indexOf(".");
+                        if (star > 0 && plus > star && dot > plus) {
+                            const a = parseInt(seg.slice(0, star).trim()) ?? 0;
+                            const b = parseInt(seg.slice(star + 3, plus).trim()) ?? 0;
+                            const c = parseInt(seg.slice(plus + 3, dot).trim()) ?? 0;
+                            reply = `${a * b + c}`;
+                        }
+                    } else if (bodyText.includes("JSON object")) {
+                        const intIdx = bodyText.indexOf("(integer ");
+                        let cnt = 42;
+                        if (intIdx >= 0) {
+                            const end = bodyText.indexOf(")", intIdx);
+                            if (end > intIdx) { cnt = parseInt(bodyText.slice(intIdx + 9, end).trim()) ?? 42; }
+                        }
+                        reply = `{"engine":"vllm","status":"ok","count":${cnt}}`;
+                    } else if (bodyText.includes("PRIORITY CALIBRATION RECORD")) {
+                        const pkIdx = bodyText.indexOf("passkey is ");
+                        if (pkIdx >= 0) {
+                            const end = bodyText.indexOf(".", pkIdx + 11);
+                            if (end > pkIdx) { reply = bodyText.slice(pkIdx + 11, end).trim(); }
+                        }
                     }
+                    Task.sleep(12);
                     const sse = [
                         `data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":${JSON.stringify(reply)}}}]}`,
-                        `data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":32,"completion_tokens":48,"total_tokens":80}}`,
+                        `data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":32,"completion_tokens":4,"total_tokens":36}}`,
                         `data: [DONE]`,
                         ""
                     ].join("\n\n");
@@ -76,37 +192,60 @@ test("CLI runner measures TTFT/toks and passes gates against a local OpenAI SSE 
     });
 
     try {
+        const challenge = Report.fetchChallenge(benchOrigin, cliToken);
         const report = Runner.runSuite({
-            url: `http://127.0.0.1:${port}`,
+            url: `http://127.0.0.1:${llmPort}`,
             model: "",
-            engine: "mock-engine",
-            engineVersion: "1.0.0",
-            quant: "NVFP4",
-            kvFormat: "fp8",
+            engine: "",
+            engineVersion: "",
+            quant: "",
+            kvFormat: "auto",
             draftMethod: "none",
             suite: "quick",
             concs: [],
             apiKey: "",
-            submitter: "ci-test",
-            command: "mock-server",
+            submitter: "",
+            command: "vllm serve mock-qwen4-nv4",
             notes: "mock sse test",
-            quiet: true
+            quiet: true,
+            challenge
         });
-        expect(report.suiteVersion).toBe(Suite.SUITE_VERSION);
-        expect(report.model).toBe("mock-qwen4-nv4");
+        expect(report.engine).toBe("vLLM");
+        expect(report.engineVersion).toBe("v0.8.5");
+        expect(report.quant).toBe("NVFP4");
         expect(report.exactPass).toBe(1);
-        expect(report.runs.length >= 3).toBe(true);
-        expect(report.runs[0].decodeSoloTps > 0.0).toBe(true);
+        expect(report.runs.length >= 5).toBe(true);
 
-        const encoded = Report.encodeReport(report);
-        const parsed = Report.parseReport(encoded);
-        expect(parsed.model).toBe("mock-qwen4-nv4");
-        expect(parsed.runs.length).toBe(report.runs.length);
-        const md = Report.renderMarkdown(report);
-        expect(md.includes("GizBench")).toBe(true);
-        expect(md.includes("mock-qwen4-nv4")).toBe(true);
+        const receipts = Report.submitReport(report, benchOrigin, cliToken);
+        if (receipts.length > 0 && !receipts[0].ok) {
+            expect(receipts[0].error).toBe("");
+        }
+        expect(receipts.length).toBe(report.runs.length);
+        for (const rec of receipts) {
+            expect(rec.ok).toBe(true);
+            expect(rec.updated).toBe(false);
+            expect(rec.url.includes("/runs/")).toBe(true);
+        }
+
+        // Re-running with a fresh challenge on the same version updates all slots in place (zero duplicates)!
+        const challenge2 = Report.fetchChallenge(benchOrigin, cliToken);
+        const report2 = Runner.runSuite({
+            url: `http://127.0.0.1:${llmPort}`,
+            model: "", engine: "", engineVersion: "", quant: "", kvFormat: "auto", draftMethod: "none",
+            suite: "quick", concs: [], apiKey: "", submitter: "", command: "vllm serve mock-qwen4-nv4",
+            notes: "second run", quiet: true, challenge: challenge2
+        });
+        const receipts2 = Report.submitReport(report2, benchOrigin, cliToken);
+        for (const rec of receipts2) {
+            expect(rec.ok).toBe(true);
+            expect(rec.updated).toBe(true);
+        }
     } finally {
-        listener.dispose();
-        void(serverTask);
+        llmListener.dispose();
+        benchListener.dispose();
+        for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+            if (sys.exists(p)) { try { void(sys.removeTree(p)); } catch {} }
+        }
+        void(llmTask); void(benchTask);
     }
 });

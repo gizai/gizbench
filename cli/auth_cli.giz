@@ -1,0 +1,221 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// CLI GitHub authentication manager (`gizbench login`, `gizbench whoami`, `gizbench logout`).
+// Persists revocable personal `gb_*` tokens bound to the user's verified GitHub account in `~/.config/gizbench/auth.json`.
+import * as Http from "gizlang/http";
+import {Header, Request, Incoming} from "gizlang/http";
+import * as Tls from "gizlang/tls";
+import * as Task from "gizlang/task";
+import * as JsonMod from "gizlang/json";
+import {Json} from "gizlang/json";
+
+export type SavedAuth = {
+    endpoint: string;
+    token: string;
+    login: string;
+    name: string;
+    avatarUrl: string;
+};
+
+function trimSlash(url: string): string {
+    let out = url.trim();
+    while (out.endsWith("/") && out.byteLength > 1) { out = out.byteSlice(0, out.byteLength - 1); }
+    return out;
+}
+
+export function authFilePath(): string {
+    const xdg = (sys.environment("XDG_CONFIG_HOME") ?? "").trim();
+    if (xdg !== "") { return `${xdg}/gizbench/auth.json`; }
+    const home = (sys.environment("HOME") ?? sys.environment("USERPROFILE") ?? ".").trim();
+    return `${home}/.config/gizbench/auth.json`;
+}
+
+export function loadSavedAuth(): Option<SavedAuth> {
+    const path = authFilePath();
+    if (!sys.exists(path)) { return undefined; }
+    let raw = "";
+    try { raw = string(sys.readFile(path)); } catch { return undefined; }
+    const doc = JsonMod.parse(raw).maybe();
+    if (doc === undefined || !doc!.isObject()) { return undefined; }
+    const j = doc!;
+    const token = j.field("token").text().trim();
+    if (token === "") { return undefined; }
+    return {
+        endpoint: trimSlash(j.field("endpoint").text()),
+        token,
+        login: j.field("login").text().trim(),
+        name: j.field("name").text().trim(),
+        avatarUrl: j.field("avatar_url").text().trim()
+    };
+}
+
+export function saveAuth(a: SavedAuth): void throws string {
+    const path = authFilePath();
+    const slash = path.lastIndexOf("/");
+    if (slash > 0) {
+        const dir = path.slice(0, slash);
+        try { sys.makeDirectories(dir); } catch {}
+    }
+    const content = JsonMod.stringifyIndented(Json.object(
+        ["endpoint", "token", "login", "name", "avatar_url"],
+        [Json.string(trimSlash(a.endpoint)), Json.string(a.token), Json.string(a.login), Json.string(a.name), Json.string(a.avatarUrl)]
+    ), 2);
+    try {
+        sys.replaceFile(path, utf8(`${content}\n`));
+        // Restrict permissions to owner read/write on Unix.
+        try { void(sys.run("chmod", ["600", path])); } catch {}
+    } catch (e) {
+        throw `Could not save credentials to ${path}: ${e.message()}`;
+    }
+}
+
+export function clearSavedAuth(): void {
+    const path = authFilePath();
+    if (sys.exists(path)) {
+        try { void(sys.removeTree(path)); } catch {}
+    }
+}
+
+function apiCall(fullUrl: string, method: string, headers: Vec<Header>, body: bytes): { status: i64; json: Option<Json>; raw: string; } throws string {
+    const u = Http.url(fullUrl);
+    if (u === undefined) { throw `Invalid URL: ${fullUrl}`; }
+    let incoming: Incoming;
+    try {
+        incoming = Tls.openUrl(u!, Request(method, u!.target, headers, body));
+    } catch (e) {
+        throw `Could not reach ${fullUrl}: ${e.message}`;
+    }
+    const status = incoming.status;
+    let data = b"";
+    try { data = incoming.restUpTo(131072); } catch {}
+    incoming.dispose();
+    const raw = string(data);
+    return { status, json: JsonMod.parse(raw).maybe(), raw };
+}
+
+/** Exchanges a GitHub access token (e.g. from `gh auth token` or a GitHub PAT with `read:user`) for a revocable GizBench `gb_*` token. */
+export function loginWithGithubToken(endpoint: string, ghToken: string): SavedAuth throws string {
+    const base = trimSlash(endpoint);
+    const body = utf8(JsonMod.encode(Json.object(["github_token"], [Json.string(ghToken.trim())])));
+    const res = apiCall(
+        `${base}/api/v1/auth/github-token`,
+        "POST",
+        [Header("content-type", "application/json"), Header("accept", "application/json"), Header("user-agent", "gizbench/0.2.0")],
+        body
+    );
+    if (res.status < 200 || res.status >= 300 || res.json === undefined) {
+        const msg = res.json !== undefined && res.json!.field("error").text() !== "" ? res.json!.field("error").text() : `HTTP ${res.status}`;
+        throw `GitHub token authentication failed: ${msg}`;
+    }
+    const j = res.json!;
+    const saved: SavedAuth = {
+        endpoint: base,
+        token: j.field("token").text().trim(),
+        login: j.field("login").text().trim(),
+        name: j.field("name").text().trim(),
+        avatarUrl: j.field("avatar_url").text().trim()
+    };
+    if (saved.token === "" || saved.login === "") {
+        throw "Server returned an incomplete authentication response.";
+    }
+    saveAuth(saved);
+    return saved;
+}
+
+/** Authenticates instantly using the local GitHub CLI (`gh auth token`). */
+export function loginViaGhCli(endpoint: string): SavedAuth throws string {
+    let tok = "";
+    let exitCode: i64 = 0;
+    try {
+        const out = sys.run("gh", ["auth", "token"]).ran();
+        exitCode = out.code;
+        tok = out.out.trim();
+    } catch (e) {
+        throw `Could not run \`gh auth token\`: ${e.message()}`;
+    }
+    if (exitCode !== 0) {
+        throw "GitHub CLI (`gh`) is not authenticated. Run `gh auth login` first or run `gizbench login` for browser sign-in.";
+    }
+    if (tok === "") {
+        throw "`gh auth token` returned an empty token.";
+    }
+    return loginWithGithubToken(endpoint, tok);
+}
+
+/** Runs browser-mediated GitHub OAuth CLI login (`gizbench login`). */
+export function loginViaBrowser(endpoint: string): SavedAuth throws string {
+    const base = trimSlash(endpoint);
+    const startRes = apiCall(
+        `${base}/api/v1/auth/cli/start`,
+        "POST",
+        [Header("accept", "application/json"), Header("user-agent", "gizbench/0.2.0")],
+        b""
+    );
+    if (startRes.status < 200 || startRes.status >= 300 || startRes.json === undefined) {
+        const msg = startRes.json !== undefined && startRes.json!.field("error").text() !== "" ? startRes.json!.field("error").text() : `HTTP ${startRes.status}`;
+        throw `Could not start CLI login: ${msg}`;
+    }
+    const sj = startRes.json!;
+    const deviceCode = sj.field("device_code").text().trim();
+    const userCode = sj.field("user_code").text().trim();
+    const verifyUrl = sj.field("verify_url").text().trim();
+    const expiresSec = sj.field("expires_in").integerOr(600);
+    if (deviceCode === "" || verifyUrl === "") {
+        throw "Server returned an invalid CLI login session.";
+    }
+
+    sys.printError("");
+    sys.printError("  Sign in to GizBench with GitHub");
+    sys.printError(`  1. Open:  ${verifyUrl}`);
+    sys.printError(`  2. Code:  ${userCode}`);
+    sys.printError("  Waiting for browser approval (Ctrl+C to cancel)...");
+    sys.printError("");
+
+    const deadline = sys.time() + expiresSec * 1000;
+    while (sys.time() < deadline) {
+        Task.sleep(2000);
+        const pollRes = apiCall(
+            `${base}/api/v1/auth/cli/poll?code=${Http.encode(deviceCode)}`,
+            "GET",
+            [Header("accept", "application/json"), Header("user-agent", "gizbench/0.2.0")],
+            b""
+        );
+        if (pollRes.json === undefined) { continue; }
+        const pj = pollRes.json!;
+        const st = pj.field("status").text().trim();
+        if (st === "pending") { continue; }
+        if (st === "approved") {
+            const saved: SavedAuth = {
+                endpoint: base,
+                token: pj.field("token").text().trim(),
+                login: pj.field("login").text().trim(),
+                name: pj.field("name").text().trim(),
+                avatarUrl: pj.field("avatar_url").text().trim()
+            };
+            saveAuth(saved);
+            return saved;
+        }
+        throw `CLI login ended with status: ${st}`;
+    }
+    throw "CLI login timed out. Run `gizbench login` again.";
+}
+
+/** Revokes the saved token on the server (best-effort) and deletes `~/.config/gizbench/auth.json`. */
+export function logout(): bool {
+    const saved = loadSavedAuth();
+    if (saved === undefined) { return false; }
+    const s = saved!;
+    if (s.endpoint !== "" && s.token !== "") {
+        try {
+            void(apiCall(
+                `${s.endpoint}/api/v1/auth/revoke`,
+                "POST",
+                [Header("authorization", `Bearer ${s.token}`), Header("accept", "application/json"), Header("user-agent", "gizbench/0.2.0")],
+                b""
+            ));
+        } catch {}
+    }
+    clearSavedAuth();
+    return true;
+}
