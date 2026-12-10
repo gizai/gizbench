@@ -183,6 +183,7 @@ function probeAmdSysfs(): GpuProbe {
     let count: i64 = 0;
     let vramMib: i64 = 0;
     let totalWatts: i64 = 0;
+    let maxTemp: i64 = 0;
     for (const idx of range(0, 8)) {
         const base = `/sys/class/drm/card${idx}/device`;
         if (!sys.exists(`${base}/vendor`)) { continue; }
@@ -190,21 +191,27 @@ function probeAmdSysfs(): GpuProbe {
         try { vendorHex = string(sys.readFile(`${base}/vendor`)).trim().toLowerCase(); } catch {}
         if (vendorHex !== "0x1002") { continue; }
         count += 1;
-        const vramBytes = readSysfsI64(`${base}/mem_info_vram_total`);
+        const vramBytes = Math.maxI64(readSysfsI64(`${base}/mem_info_vram_total`), readSysfsI64(`${base}/mem_info_gtt_total`));
         if (vramBytes > 0) {
             const mib = vramBytes / (1024 * 1024);
             if (mib > vramMib) { vramMib = mib; }
         }
-        // Check hwmon0..hwmon5 for power1_average (microwatts).
+        // Check hwmon0..hwmon5 for power1_average (microwatts) and temp1_input (millidegrees C).
         for (const hw of range(0, 6)) {
             const uw = readSysfsI64(`${base}/hwmon/hwmon${hw}/power1_average`);
-            if (uw > 0) { totalWatts += uw / 1000000; break; }
+            if (uw > 0) { totalWatts += uw / 1000000; }
+            const mc = readSysfsI64(`${base}/hwmon/hwmon${hw}/temp1_input`);
+            if (mc > 0 && mc < 200000) {
+                const c = mc / 1000;
+                if (c > maxTemp) { maxTemp = c; }
+            }
+            if (uw > 0 || mc > 0) { break; }
         }
     }
     if (count === 0) { return emptyGpuProbe(); }
     return {
         found: true, vendor: "AMD", model: "AMD Radeon GPU", arch: "", count, vramPerGpuMib: vramMib,
-        backend: "ROCm/HIP", driverVersion: "", watts: totalWatts, tempC: 0,
+        backend: "ROCm/HIP", driverVersion: "", watts: totalWatts, tempC: maxTemp,
         topology: count > 1 ? `${count}× AMD ROCm/HIP GPUs` : "AMD ROCm/HIP GPU"
     };
 }
@@ -212,36 +219,72 @@ function probeAmdSysfs(): GpuProbe {
 function probeAmd(): GpuProbe {
     const r = runCmd("rocm-smi", ["--showproductname", "--showmeminfo", "vram", "--showpower", "--showtemp", "--csv"]);
     if (r.ok && r.out !== "") {
-        const lines = r.out.split("\n").map(s => s.trim()).filter(s => s !== "" && !s.startsWith("device,") && !s.startsWith("==="));
+        const allLines = r.out.split("\n").map(s => s.trim()).filter(s => s !== "" && !s.startsWith("==="));
+        let headerCols: Vec<string> = [];
+        let dataLines: Vec<string> = [];
+        for (const line of allLines) {
+            if (!line.includes(",")) { continue; }
+            if (headerCols.length === 0 && line.toLowerCase().startsWith("device,")) {
+                headerCols = line.split(",").map(s => s.trim().toLowerCase());
+            } else {
+                dataLines.push(line);
+            }
+        }
+        let colTemp: i64 = -1;
+        let colPower: i64 = -1;
+        let colVramTotal: i64 = -1;
+        let colSeries: i64 = -1;
+        let colGfx: i64 = -1;
+        for (const idx of range(0, headerCols.length)) {
+            const h = headerCols[idx];
+            if (colTemp < 0 && h.includes("temperature")) { colTemp = idx; }
+            else if (colPower < 0 && h.includes("power")) { colPower = idx; }
+            else if (colVramTotal < 0 && h.includes("vram total memory")) { colVramTotal = idx; }
+            else if (colSeries < 0 && (h === "card series" || h.includes("series"))) { colSeries = idx; }
+            else if (colGfx < 0 && h.includes("gfx")) { colGfx = idx; }
+        }
         let count: i64 = 0;
         let model = "";
+        let arch = "";
         let vramMib: i64 = 0;
         let watts = 0.0;
         let tempC: i64 = 0;
-        for (const line of lines) {
-            if (!line.includes(",")) { continue; }
+        for (const line of dataLines) {
             const cols = line.split(",").map(s => s.trim());
             if (cols.length < 2) { continue; }
             count += 1;
-            for (const c of cols) {
-                const lo = c.toLowerCase();
-                if (model === "" && (lo.includes("radeon") || lo.includes("instinct") || lo.includes("amd") || lo.includes("mi"))) {
-                    model = c;
+            if (colSeries >= 0 && colSeries < cols.length && cols[colSeries] !== "" && model === "") {
+                model = cols[colSeries];
+            } else if (model === "") {
+                for (const c of cols) {
+                    const lo = c.toLowerCase();
+                    if (lo.includes("radeon") || lo.includes("instinct") || lo.includes("amd")) { model = c; break; }
                 }
             }
-            if (cols.length >= 3) {
-                const v = parseI64(cols[2]);
+            if (colGfx >= 0 && colGfx < cols.length && cols[colGfx] !== "" && arch === "") {
+                arch = cols[colGfx].toLowerCase();
+            }
+            if (colVramTotal >= 0 && colVramTotal < cols.length) {
+                const v = parseI64(cols[colVramTotal]);
                 if (v > 1048576) { vramMib = Math.maxI64(vramMib, v / (1024 * 1024)); }
                 else if (v > 0) { vramMib = Math.maxI64(vramMib, v); }
             }
-            if (cols.length >= 4) { watts += parseF64(cols[3]); }
-            if (cols.length >= 5) { tempC = Math.maxI64(tempC, parseI64(cols[4])); }
+            if (colPower >= 0 && colPower < cols.length) {
+                const w = parseF64(cols[colPower]);
+                if (w > 0.0 && w < 3000.0) { watts += w; }
+            }
+            if (colTemp >= 0 && colTemp < cols.length) {
+                const t = i64(Math.round(parseF64(cols[colTemp])));
+                if (t > 0 && t < 150) { tempC = Math.maxI64(tempC, t); }
+            }
         }
         if (count > 0) {
             const sysfs = probeAmdSysfs();
             if (vramMib === 0 && sysfs.vramPerGpuMib > 0) { vramMib = sysfs.vramPerGpuMib; }
+            if (watts <= 0.0 && sysfs.watts > 0) { watts = f64(sysfs.watts); }
+            if (tempC <= 0 && sysfs.tempC > 0) { tempC = sysfs.tempC; }
             return {
-                found: true, vendor: "AMD", model: model !== "" ? model : "AMD Radeon GPU", arch: "",
+                found: true, vendor: "AMD", model: model !== "" ? model : "AMD Radeon GPU", arch,
                 count, vramPerGpuMib: vramMib, backend: "ROCm/HIP", driverVersion: "",
                 watts: i64(Math.round(watts)), tempC,
                 topology: count > 1 ? `${count}× AMD ROCm/HIP GPUs` : "AMD ROCm/HIP GPU"
