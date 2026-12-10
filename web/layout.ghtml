@@ -1,0 +1,77 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+// Standalone GizBench page shell (header, navigation, light/dark toggle, OIDC auth badge, footer).
+import {Html, raw} from "gizlang/html";
+import {User} from "./auth.giz";
+
+function navClass(active: string, name: string): string {
+    return active === name ? "gb-link active" : "gb-link";
+}
+</script>
+
+<template fn="shell(title: string, activeNav: string, user: Option<User>, isAdmin: bool, oidcOn: bool, body: Html)" export>
+<html lang="en">
+<head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width,initial-scale=1"/>
+    <title>{title}</title>
+    <meta name="description" content="GizBench — open-source, cross-engine LLM inference benchmark leaderboard, hardware matrix, engine advisor, and reproducible CLI suite."/>
+    {raw("<script src=\"/assets/theme.js\"></script>")}
+    <link rel="stylesheet" href="/assets/style.css"/>
+</head>
+<body>
+    <header class="gb-nav">
+        <div class="gb-nav-in">
+            <div class="gb-nav-left">
+                <a class="gb-brand" href="/">
+                    <span class="gb-logo-mark" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+                            <rect x="1" y="9" width="3.2" height="6" rx="1" fill="currentColor"/>
+                            <rect x="6.4" y="5" width="3.2" height="10" rx="1" fill="currentColor"/>
+                            <rect x="11.8" y="1" width="3.2" height="14" rx="1" fill="currentColor"/>
+                        </svg>
+                    </span>
+                    <span>GizBench</span>
+                </a>
+                <nav class="gb-links" aria-label="Primary navigation">
+                    <a class={navClass(activeNav, "leaderboard")} href="/">Leaderboard</a>
+                    <a class={navClass(activeNav, "advisor")} href="/advisor">Engine Advisor</a>
+                    <a class={navClass(activeNav, "cli")} href="/cli">CLI &amp; Open Data</a>
+                    <a class={navClass(activeNav, "submit")} href="/submit">Submit</a>
+                    <a if={isAdmin} class={navClass(activeNav, "moderate")} href="/moderate">Moderate</a>
+                </nav>
+            </div>
+            <div class="gb-nav-right">
+                <a class="gb-ext-link" href="https://github.com/gizai/gizbench" target="_blank" rel="noopener">GitHub</a>
+                <a class="gb-ext-link" href="https://gizstack.com/inference" target="_blank" rel="noopener">GizInfer</a>
+                <button type="button" class="gb-theme-btn" data-theme-toggle="" aria-label="Toggle light or dark theme">Theme</button>
+                <div if={user !== undefined} class="gb-user-chip">
+                    <span>{user!.name}</span>
+                    <form method="post" action="/auth/logout" class="gb-logout-form">
+                        <button type="submit" class="gb-link-btn">Sign out</button>
+                    </form>
+                </div>
+                <a if={user === undefined} class="btn sm" href="/auth/login">{oidcOn ? "Sign in with GizStack" : "Sign in"}</a>
+            </div>
+        </div>
+    </header>
+    <main class="gb-main">
+        {body}
+    </main>
+    <footer class="gb-footer">
+        <div class="gb-footer-in">
+            <div><strong>GizBench</strong> · Open-Source LLM Inference Benchmark Platform (Apache-2.0)</div>
+            <div class="gb-footer-links">
+                <a href="/api/v1/export.jsonl">Open Data (JSONL)</a>
+                <a href="/api/v1/runs">REST API</a>
+                <a href="/cli">Methodology &amp; CLI</a>
+                <a href="https://github.com/gizai/gizbench" target="_blank" rel="noopener">github.com/gizai/gizbench</a>
+                <a href="https://gizstack.com/inference" target="_blank" rel="noopener">GizInfer</a>
+            </div>
+        </div>
+    </footer>
+    {raw("<script src=\"/assets/app.js\" defer></script>")}
+</body>
+</html>
+</template>

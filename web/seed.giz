@@ -1,0 +1,591 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Verified empirical benchmark seed catalog for GizBench.
+// Every measurement comes from reproducible hardware runs and verified community reports.
+import {BenchModel, BenchEngine, BenchHardware, BenchRun} from "./schema.giz";
+
+const SEED_TS: i64 = 1796860800000; // 2026-12-10T00:00:00Z
+const LATEST_TS: i64 = 1796904000000; // 2026-12-10T12:00:00Z
+
+export function seedModels(): Vec<BenchModel> {
+    return [
+        {
+            slug: "qwen4-35b-a3b", name: "Qwen4-35B-A3B", family: "Qwen", architecture: "MoE (256E + 1 shared, top-8)",
+            paramsTotalM: 35000, paramsActiveM: 3000, hfRepo: "gizai/Qwen4-35B-A3B-Gizlang-NV4", contextMax: 262144,
+            notes: "Flagship 35B MoE with 3B active params, 20.8 GB NVFP4 weights, DFlash 2 drafter, and Q4_0 PLE n-grams.",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "qwen3.8-27b", name: "Qwen3.8-27B", family: "Qwen", architecture: "Dense",
+            paramsTotalM: 27000, paramsActiveM: 27000, hfRepo: "gizai/Qwen3.8-27B-Gizlang-NV4", contextMax: 262144,
+            notes: "Dense 27B model fitting 742K NVFP4 KV cache positions on a single 32 GB RTX 5090.",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "gpt-oss-20b", name: "gpt-oss-20b", family: "GPT-OSS", architecture: "MoE (32E, top-4)",
+            paramsTotalM: 21000, paramsActiveM: 3600, hfRepo: "openai/gpt-oss-20b", contextMax: 131072,
+            notes: "OpenAI open-weight 21B MoE with native OCP MXFP4 experts (11 GiB total).",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "gpt-oss-120b", name: "gpt-oss-120b", family: "GPT-OSS", architecture: "MoE (128E, top-4)",
+            paramsTotalM: 117000, paramsActiveM: 5100, hfRepo: "openai/gpt-oss-120b", contextMax: 131072,
+            notes: "OpenAI open-weight 117B MoE with native OCP MXFP4 experts (60 GiB total, fits 1x H100 NVL 94 GB).",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "deepseek-v4.1-flash", name: "DeepSeek-V4.1-Flash", family: "DeepSeek", architecture: "MoE (384E + 1 shared, top-6, CSA2 + mHC)",
+            paramsTotalM: 552000, paramsActiveM: 22000, hfRepo: "deepseek-ai/DeepSeek-V4.1-Flash", contextMax: 131072,
+            notes: "Full 40-layer 552B MoE running tiered NVFP4 dense + Q2 experts on 1x RTX 5090 + pinned DDR5.",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "qwen3.5-9b", name: "Qwen3.5-9B", family: "Qwen", architecture: "Dense",
+            paramsTotalM: 9000, paramsActiveM: 9000, hfRepo: "gizai/Qwen3.5-9B-Gizlang-Q4", contextMax: 131072,
+            notes: "Compact 9B local assistant targeting 8–12 GB consumer GPUs.",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "qwen3.5-0.8b", name: "Qwen3.5-0.8B", family: "Qwen", architecture: "Dense",
+            paramsTotalM: 800, paramsActiveM: 800, hfRepo: "Qwen/Qwen3.5-0.8B", contextMax: 32768,
+            notes: "Lightweight 0.8B model for laptops, Apple Silicon smoke tests, and edge devices.",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "inkling-2-mini", name: "Inkling-2-Mini", family: "Inkling", architecture: "Looped MoE",
+            paramsTotalM: 16000, paramsActiveM: 3000, hfRepo: "gizai/Inkling-2-Mini-Gizlang-Q4", contextMax: 131072,
+            notes: "Fast multimodal looped MoE with compact thinking mode.",
+            created: SEED_TS, updated: SEED_TS
+        }
+    ];
+}
+
+export function seedEngines(): Vec<BenchEngine> {
+    return [
+        {
+            slug: "gizinfer", name: "GizInfer", license: "Free binary (Apache-2.0 CLI & GizHW)",
+            website: "https://gizstack.com/inference",
+            runtimeStack: "Single static giz binary + .so plugins (0 Python, 0 telemetry)",
+            backends: "CUDA,ROCm/HIP,Metal,CPU", osList: "Linux,Windows,macOS",
+            pros: "Zero Python or CUDA toolkit install — single static CLI with built-in /monitor & OpenAI/Anthropic/MCP API\nHighest verified multi-stream throughput (up to 9,170 tok/s live / 9,317.6 peak at C=32, 273 W, 34.1 tok/s/W on 1x RTX 5090)\nAutomatic LFU VRAM + pinned RAM tiering runs 20.8 GB MoE on 8–16 GB GPUs bit-exact\nNative NVFP4, OCP MXFP4, Q2, DFlash 2 + Wide-64 lossless speculative decoding, and VMM sleep/wake",
+            cons: "Inference plugin binaries (@giz/llm) are closed-source free binaries (compiler/CLI/GizHW are Apache-2.0)\nWindows physical GPU and large-model macOS Metal benchmarks are still expanding\nIntel Arc and Vulkan backends are not supported yet",
+            installCmd: "npm install -g @gizai/cli && giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "basalt", name: "Basalt", license: "Proprietary / Source-available",
+            website: "https://github.com/basalt-ai/basalt",
+            runtimeStack: "Python 3.12 + pip wheels + CUDA 13 runtime",
+            backends: "CUDA", osList: "Linux",
+            pros: "Very strong single-stream NVFP4 + DFlash 2 decode on Blackwell RTX 5090\nCompetitive long-context prefill speed (up to 28.8K tok/s @ 20K)\nGood FP8/INT8 KV cache efficiency on 32 GB cards",
+            cons: "Requires Python 3.12 virtualenv, CUDA 13 runtime libraries, and 9 pip packages\nNVIDIA Linux only — no AMD ROCm/HIP, macOS Metal, or Windows support\nLower multi-stream scaling than GizInfer at C=16 and C=32 on identical hardware",
+            installCmd: "basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --ple-io ram --max-running 64",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "llama.cpp", name: "llama.cpp", license: "MIT",
+            website: "https://github.com/ggml-org/llama.cpp",
+            runtimeStack: "C++ binary + CUDA/ROCm/Metal/Vulkan backends",
+            backends: "CUDA,ROCm/HIP,Metal,Vulkan,CPU", osList: "Linux,Windows,macOS",
+            pros: "Widest model, GGUF quantization, OS, and GPU/CPU backend coverage (including Vulkan and Intel)\nFully open-source MIT C++ codebase with huge community ecosystem\nSimple single-user local setup and partial layer offload",
+            cons: "Much lower batched/concurrent throughput (3.77x slower than GizInfer at C=32 on RTX 5090)\nNo native Blackwell FP4 Tensor Core + DFlash 2 multi-stream serving pipeline\nSlower long-context prefill on modern MoE architectures",
+            installCmd: "llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M -ngl 99 -fa on -np 32 -c 65536",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "vllm", name: "vLLM", license: "Apache-2.0",
+            website: "https://github.com/vllm-project/vllm",
+            runtimeStack: "Python + PyTorch + CUDA / ROCm",
+            backends: "CUDA,ROCm/HIP,CPU", osList: "Linux",
+            pros: "Industry-standard open-source datacenter serving with PagedAttention, LoRA, and multi-node TP/PP\nHuge model catalog and immediate day-0 recipes for major releases\nMature OpenAI-compatible serving metrics and Kubernetes operators",
+            cons: "Heavy Python + PyTorch + CUDA dependency tree and slower cold startup\nHigh VRAM footprint — official Qwen4-35B-A3B FP8 recipe needs 60.2 GB and does not fit 1x 32 GB GPU\nNot designed for consumer 8–16 GB tiered offload or native desktop installs",
+            installCmd: "vllm serve Qwen/Qwen4-35B-A3B --tensor-parallel-size 2 --enable-prefix-caching",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "sglang", name: "SGLang", license: "Apache-2.0",
+            website: "https://github.com/sgl-project/sglang",
+            runtimeStack: "Python + PyTorch + CUDA / ROCm",
+            backends: "CUDA,ROCm/HIP", osList: "Linux",
+            pros: "Strong RadixAttention prefix caching and structured output FSM decoding\nHigh datacenter throughput on Hopper/Blackwell and AMD CDNA GPUs\nActive open-source community with speculative decoding support",
+            cons: "Heavy Python + PyTorch runtime and complex consumer GPU configuration\nPublished consumer 5090 throughput trails dedicated native FP4 engines\nLinux datacenter focus; no native macOS Metal or Windows support",
+            installCmd: "python -m sglang.launch_server --model-path Qwen/Qwen4-35B-A3B --port 8000",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "strata", name: "Strata", license: "MIT (experimental fork)",
+            website: "https://github.com/ggml-org/llama.cpp",
+            runtimeStack: "C++ llama.cpp fork + CUDA",
+            backends: "CUDA", osList: "Linux",
+            pros: "Fast experimental single-stream Wide-64 drafting and ultra-low-bit IQ2/IQ4 quants\nLow VRAM footprint on consumer cards",
+            cons: "Non-bit-exact quantization drift reported on experimental NVFP4/IQ2 paths\nSlower long-context prefill (1.9K–3.1K tok/s)\nExperimental fork stability and narrow hardware support",
+            installCmd: "strata-server --model Qwen4-35B-A3B-IQ4.gguf --draft-conf 0.35",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "mlx", name: "MLX", license: "MIT",
+            website: "https://github.com/ml-explore/mlx",
+            runtimeStack: "Apple MLX C++/Python + Metal",
+            backends: "Metal", osList: "macOS",
+            pros: "First-class Apple Silicon unified memory integration and Metal kernels\nLarge Hugging Face mlx-community quantized weight ecosystem\nClean Python API for fine-tuning and local serving on Mac",
+            cons: "macOS Apple Silicon only — no NVIDIA CUDA, AMD ROCm, Linux, or Windows support\nRequires Python environment for mlx-lm serving\nLower multi-user batching throughput than dedicated server engines",
+            installCmd: "mlx_lm.server --model mlx-community/Qwen3.5-9B-4bit --port 8000",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "ollama", name: "Ollama", license: "MIT",
+            website: "https://ollama.com",
+            runtimeStack: "Go daemon + llama.cpp / MLX runner",
+            backends: "CUDA,ROCm/HIP,Metal,Vulkan,CPU", osList: "Linux,Windows,macOS",
+            pros: "Effortless one-command model downloads and cross-platform desktop UX\nBroad ecosystem tool integrations out of the box",
+            cons: "Inherits llama.cpp concurrent batching and prefill limits\nBackground daemon hides low-level KV cache and speculative tuning flags",
+            installCmd: "ollama run qwen3:32b",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "exllamav2", name: "ExLlamaV2", license: "MIT",
+            website: "https://github.com/turboderp/exllamav2",
+            runtimeStack: "Python + PyTorch + Custom CUDA",
+            backends: "CUDA", osList: "Linux,Windows",
+            pros: "Flexible bits-per-weight EXL2 quantization for squeezing dense models into 12–24 GB VRAM\nFast single-user decode on Ampere and Ada NVIDIA GPUs",
+            cons: "NVIDIA CUDA only and requires Python + PyTorch\nLimited high-concurrency serving and modern Blackwell FP4 MoE support",
+            installCmd: "tabbyapi --model-name exl2-model",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "tensorrt-llm", name: "TensorRT-LLM", license: "Apache-2.0",
+            website: "https://github.com/NVIDIA/TensorRT-LLM",
+            runtimeStack: "NVIDIA TensorRT C++/Python + CUDA",
+            backends: "CUDA", osList: "Linux",
+            pros: "Peak datacenter throughput on Hopper/Blackwell once engine plans are tuned\nNative FP4/FP8 TensorRT graph fusion and inflight batching",
+            cons: "Heavy ahead-of-time engine compilation tied to exact GPU architecture and version\nComplex container/dependency stack; NVIDIA Linux only",
+            installCmd: "trtllm-serve serve openai/gpt-oss-120b --backend pytorch",
+            created: SEED_TS, updated: SEED_TS
+        }
+    ];
+}
+
+export function seedHardware(): Vec<BenchHardware> {
+    return [
+        {
+            slug: "nvidia-rtx-5090-1x-32g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5090", gpuArch: "sm_120", gpuCount: 1,
+            vramPerGpuMib: 32607, vramTotalMib: 32607, cpuModel: "AMD Ryzen 9 9950X", hostRamMib: 254976,
+            topology: "PCIe Gen5 x16 (400 W cap, 1,792 GB/s GDDR7)", created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "nvidia-rtx-4090-1x-24g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4090", gpuArch: "sm_89", gpuCount: 1,
+            vramPerGpuMib: 24564, vramTotalMib: 24564, cpuModel: "x86-64 Host", hostRamMib: 65536,
+            topology: "PCIe Gen4 x16 (300 W cap, Full VRAM Resident)", created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "nvidia-rtx-4070-ti-super-1x-16g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4070 Ti SUPER", gpuArch: "sm_89", gpuCount: 1,
+            vramPerGpuMib: 16376, vramTotalMib: 16376, cpuModel: "x86-64 Desktop", hostRamMib: 65536,
+            topology: "PCIe Gen4 x16 · Tiered LFU VRAM Cache + Zero-Copy Pinned RAM", created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "amd-radeon-8060s-strix-halo-1x-uma-linux-hip", os: "Linux", osVersion: "Ubuntu 24.04", backend: "ROCm/HIP",
+            gpuVendor: "AMD", gpuModel: "AMD Radeon 8060S (Strix Halo)", gpuArch: "gfx1151", gpuCount: 1,
+            vramPerGpuMib: 40960, vramTotalMib: 40960, cpuModel: "AMD Ryzen AI Max+ 395", hostRamMib: 131072,
+            topology: "Unified Memory (UMA, 40 CUs, ~256 GB/s)", created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "nvidia-rtx-4060-laptop-1x-8g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4060 Laptop", gpuArch: "sm_89", gpuCount: 1,
+            vramPerGpuMib: 8188, vramTotalMib: 8188, cpuModel: "Laptop x86-64", hostRamMib: 32768,
+            topology: "PCIe Gen4 x8 · Tiered pack_mma + Pinned RAM (~6.15 GiB free VRAM)", created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "nvidia-h100-nvl-1x-94g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA H100 NVL (94 GB)", gpuArch: "sm_90a", gpuCount: 1,
+            vramPerGpuMib: 95830, vramTotalMib: 95830, cpuModel: "Datacenter x86-64", hostRamMib: 262144,
+            topology: "PCIe Gen5 x16 · 94 GB HBM3e (3.9 TB/s)", created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "nvidia-rtx-3090-2x-48g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 3090", gpuArch: "sm_86", gpuCount: 2,
+            vramPerGpuMib: 24576, vramTotalMib: 49152, cpuModel: "Multi-GPU Host", hostRamMib: 131072,
+            topology: "2x PCIe Gen4 (TP=2)", created: SEED_TS, updated: SEED_TS
+        },
+        {
+            slug: "apple-m4-pro-1x-48g-macos-metal", os: "macOS", osVersion: "macOS 15", backend: "Metal",
+            gpuVendor: "Apple", gpuModel: "Apple M4 Pro", gpuArch: "apple10", gpuCount: 1,
+            vramPerGpuMib: 49152, vramTotalMib: 49152, cpuModel: "Apple M4 Pro", hostRamMib: 49152,
+            topology: "48 GB Unified Memory (273 GB/s, Metal)", created: LATEST_TS, updated: LATEST_TS
+        },
+        {
+            slug: "nvidia-rtx-5060-ti-4x-64g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5060 Ti", gpuArch: "sm_120", gpuCount: 4,
+            vramPerGpuMib: 16384, vramTotalMib: 65536, cpuModel: "Multi-GPU Workstation", hostRamMib: 131072,
+            topology: "4× PCIe 3.0 x8 (64 GB GDDR7 total)", created: LATEST_TS, updated: LATEST_TS
+        },
+        {
+            slug: "nvidia-rtx-5060-ti-2x-32g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5060 Ti", gpuArch: "sm_120", gpuCount: 2,
+            vramPerGpuMib: 16384, vramTotalMib: 32768, cpuModel: "Multi-GPU Workstation", hostRamMib: 131072,
+            topology: "2× PCIe 3.0 x8 (32 GB GDDR7 total)", created: LATEST_TS, updated: LATEST_TS
+        }
+    ];
+}
+
+function runEx(
+    id: string, modelSlug: string, engineSlug: string, hardwareSlug: string, engineVersion: string,
+    quant: string, kvFormat: string, draftMethod: string, workload: string,
+    promptTokens: i64, cachedTokens: i64, outputTokens: i64, contextLen: i64, slots: i64,
+    decodeSoloX10: i64, decodeAggX10: i64, prefillX10: i64, ttftMs: i64,
+    vramUsedMib: i64, ramUsedMib: i64, command: string, notes: string,
+    submitter: string, sourceKind: string, sourceUrl: string, measuredDay: string,
+    suiteVersion: string, watts: i64, tokPerWX10: i64, exactPass: i64, ts: i64
+): BenchRun {
+    return {
+        id, modelSlug, engineSlug, hardwareSlug, engineVersion, quant, kvFormat, draftMethod, workload, suiteVersion,
+        promptTokens, cachedTokens, outputTokens, contextLen, slots,
+        decodeSoloX10, decodeAggX10, prefillX10, ttftMs, watts, tokPerWX10, exactPass, vramUsedMib, ramUsedMib,
+        command, notes, submitter, submitterId: "", sourceKind, sourceUrl,
+        status: "verified", flagCount: 0, moderationNote: "", moderatedBy: "seed", moderatedAt: ts,
+        dedupHash: `seed:${id}`, measuredDay, created: ts, updated: ts
+    };
+}
+
+function run(
+    id: string, modelSlug: string, engineSlug: string, hardwareSlug: string, engineVersion: string,
+    quant: string, kvFormat: string, draftMethod: string, workload: string,
+    promptTokens: i64, cachedTokens: i64, outputTokens: i64, contextLen: i64, slots: i64,
+    decodeSoloX10: i64, decodeAggX10: i64, prefillX10: i64, ttftMs: i64,
+    vramUsedMib: i64, ramUsedMib: i64, command: string, notes: string,
+    submitter: string, sourceKind: string, sourceUrl: string, measuredDay: string
+): BenchRun {
+    return runEx(
+        id, modelSlug, engineSlug, hardwareSlug, engineVersion, quant, kvFormat, draftMethod, workload,
+        promptTokens, cachedTokens, outputTokens, contextLen, slots,
+        decodeSoloX10, decodeAggX10, prefillX10, ttftMs, vramUsedMib, ramUsedMib,
+        command, notes, submitter, sourceKind, sourceUrl, measuredDay,
+        "", 0, 0, 0, SEED_TS
+    );
+}
+
+export function seedRuns(): Vec<BenchRun> {
+    const r5090 = "nvidia-rtx-5090-1x-32g-linux-cuda";
+    const r4090 = "nvidia-rtx-4090-1x-24g-linux-cuda";
+    const r4070tis = "nvidia-rtx-4070-ti-super-1x-16g-linux-cuda";
+    const strix = "amd-radeon-8060s-strix-halo-1x-uma-linux-hip";
+    const r4060m = "nvidia-rtx-4060-laptop-1x-8g-linux-cuda";
+    const h100 = "nvidia-h100-nvl-1x-94g-linux-cuda";
+    const r3090x2 = "nvidia-rtx-3090-2x-48g-linux-cuda";
+    const m4pro = "apple-m4-pro-1x-48g-macos-metal";
+    const r5060x4 = "nvidia-rtx-5060-ti-4x-64g-linux-cuda";
+    const r5060x2 = "nvidia-rtx-5060-ti-2x-32g-linux-cuda";
+    const q4 = "qwen4-35b-a3b";
+    const q4Cmd5090 = "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 64 --kv 8";
+    const q4InfUrl = "https://gizstack.com/inference";
+    const q4DocUrl = "https://gizstack.com/inference";
+    const vLatest = "0.1.0-preview.20261210.6 (35976fdf2)";
+
+    return [
+        // ---- RTX 5090 (32 GB) — Qwen4-35B-A3B — 35976fdf2 (0.1.0-preview.20261210.6) verified suite-v1 runs ----
+        runEx("seed-gi-q4-5090-3597-c32-jsonl", q4, "gizinfer", r5090, vLatest,
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "parallel-32x", 256, 0, 1024, 326528, 32,
+            2866, 91700, 0, 38, 29700, 15360, q4Cmd5090,
+            "32x concurrent structured JSONL on 35976fdf2: 9,170.0 tok/s live / 9,317.6 tok/s peak, 273 W, 34.1 tok/s/W, draft_kept 83.7%, exact pass.",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10", "suite-v1", 273, 341, 1, LATEST_TS),
+        runEx("seed-gi-q4-5090-3597-c32-distinct", q4, "gizinfer", r5090, vLatest,
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "parallel-32x", 256, 0, 512, 326528, 32,
+            840, 26870, 0, 42, 29700, 15360, q4Cmd5090,
+            "32x concurrent distinct-prompt workload on 35976fdf2 (2,687.0 tok/s aggregate, 326,528 KV capacity, exact pass).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 1, LATEST_TS),
+        runEx("seed-gi-q4-5090-3597-c16", q4, "gizinfer", r5090, vLatest,
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "parallel-16x", 256, 0, 512, 326528, 16,
+            1278, 20440, 0, 31, 29700, 15360, q4Cmd5090,
+            "16x concurrent distinct-prompt workload on 35976fdf2 (2,044.0 tok/s aggregate, 127.8 tok/s/stream, exact pass).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 1, LATEST_TS),
+        runEx("seed-gi-q4-5090-3597-c8", q4, "gizinfer", r5090, vLatest,
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "parallel-8x", 256, 0, 512, 326528, 8,
+            1699, 13590, 0, 25, 29700, 15360, q4Cmd5090,
+            "8x concurrent distinct-prompt workload on 35976fdf2 (1,359.0 tok/s aggregate, 169.9 tok/s/stream, exact pass).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 1, LATEST_TS),
+        runEx("seed-gi-q4-5090-3597-c4", q4, "gizinfer", r5090, vLatest,
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "parallel-4x", 256, 0, 512, 326528, 4,
+            2211, 8843, 0, 22, 29700, 15360, q4Cmd5090,
+            "4x concurrent distinct-prompt workload on 35976fdf2 (884.3 tok/s aggregate, 221.1 tok/s solo equiv, exact pass).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 1, LATEST_TS),
+        runEx("seed-gi-q4-5090-3597-solo-json", q4, "gizinfer", r5090, vLatest,
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "solo-json", 256, 0, 512, 326528, 1,
+            7950, 7950, 0, 19, 29700, 15360, q4Cmd5090,
+            "Single-stream structured output on 35976fdf2 (795.0 tok/s, 19 ms TTFT, 326,528 KV capacity, exact pass).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 1, LATEST_TS),
+        runEx("seed-gi-q4-5090-3597-solo-conv", q4, "gizinfer", r5090, vLatest,
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "solo-conv", 256, 0, 512, 326528, 1,
+            5248, 5248, 0, 20, 29700, 15360, q4Cmd5090,
+            "Single-stream conversation on 35976fdf2 (524.8 tok/s avg, 535.6 tok/s peak, 20 ms TTFT, exact pass).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 1, LATEST_TS),
+        runEx("seed-gi-q4-5090-3597-solo-prose", q4, "gizinfer", r5090, vLatest,
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "solo-prose", 256, 0, 512, 326528, 1,
+            4391, 4391, 0, 20, 29700, 15360, q4Cmd5090,
+            "Single-stream prose on 35976fdf2 (439.1 tok/s, 20 ms TTFT, --slots 64 --kv 8, 326,528 KV, exact pass).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 1, LATEST_TS),
+        runEx("seed-gi-q4-5090-3597-prefill-16k", q4, "gizinfer", r5090, vLatest,
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "prefill-16k", 25977, 0, 128, 326528, 1,
+            4391, 4391, 272300, 954, 29700, 15360, q4Cmd5090,
+            "25,977-token cold long-context prefill on 35976fdf2 (27,230.0 tok/s, 954 ms TTFT, NIAH ALPHA-QUARTZ-88 PASS).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 1, LATEST_TS),
+        runEx("seed-gi-q4-5090-3597-prefill-40k", q4, "gizinfer", r5090, vLatest,
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "prefill-40k", 77777, 73732, 128, 326528, 1,
+            4391, 4391, 304650, 2553, 29700, 15360, q4Cmd5090,
+            "77,777-token long-context prefill on 35976fdf2 (30,465.0 tok/s cold, 2,553 ms cold / 251 ms warm, 94.8% cache hit, NIAH PASS).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 1, LATEST_TS),
+
+        // ---- Verified 2026-12-10 Community Hardware Runs (Apple M4 Pro Metal + Multi-GPU RTX 5060 Ti) ----
+        runEx("seed-comm-catyph-m4pro-prose", q4, "gizinfer", m4pro, "gizlang 0.1.0-preview",
+            "NVFP4", "Q8", "DFlash 2", "solo-prose", 256, 0, 512, 32768, 1,
+            458, 458, 0, 0, 24576, 24576, "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000",
+            "Verified community run on Apple M4 Pro 48 GB Unified Memory (Metal): solo prose 45.8 tok/s.",
+            "u/CaTypH", "community", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 0, LATEST_TS),
+        runEx("seed-comm-catyph-m4pro-code", q4, "gizinfer", m4pro, "gizlang 0.1.0-preview",
+            "NVFP4", "Q8", "DFlash 2", "solo-code", 256, 0, 512, 32768, 1,
+            534, 534, 0, 0, 24576, 24576, "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000",
+            "Verified community run on Apple M4 Pro 48 GB Unified Memory (Metal): solo code 53.4 tok/s.",
+            "u/CaTypH", "community", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 0, LATEST_TS),
+        runEx("seed-comm-catyph-m4pro-json", q4, "gizinfer", m4pro, "gizlang 0.1.0-preview",
+            "NVFP4", "Q8", "DFlash 2", "solo-json", 256, 0, 512, 32768, 1,
+            882, 882, 0, 0, 24576, 24576, "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000",
+            "Verified community run on Apple M4 Pro 48 GB Unified Memory (Metal): structured JSON 88.2 tok/s.",
+            "u/CaTypH", "community", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 0, LATEST_TS),
+        runEx("seed-comm-dryhandle-4x5060ti-c8", q4, "gizinfer", r5060x4, "gizlang 0.1.0-preview",
+            "NVFP4", "Q8", "DFlash 2", "parallel-8x", 256, 0, 512, 65536, 8,
+            523, 4187, 0, 0, 48000, 16384, "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 8",
+            "Verified community multi-GPU run on 4× RTX 5060 Ti 16 GB (PCIe 3.0 x8): 8-parallel aggregate 418.7 tok/s.",
+            "u/Dry-Handle-1421", "community", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 0, LATEST_TS),
+        runEx("seed-comm-dryhandle-2x5060ti-p16k", q4, "gizinfer", r5060x2, "gizlang 0.1.0-preview",
+            "NVFP4", "Q8", "DFlash 2", "prefill-16k", 16384, 0, 128, 65536, 1,
+            0, 0, 85640, 1913, 28000, 12288, "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000",
+            "Verified community multi-GPU run on 2× RTX 5060 Ti 16 GB (PCIe 3.0 x8): 16K prefill 8,564 tok/s.",
+            "u/Dry-Handle-1421", "community", q4InfUrl, "2026-12-10", "suite-v1", 0, 0, 0, LATEST_TS),
+
+        // ---- RTX 5090 (32 GB) — Qwen4-35B-A3B: GizInfer vs Basalt vs llama.cpp vs SGLang vs Strata ----
+        runEx("seed-gi-q4-5090-c32-jsonl", q4, "gizinfer", r5090, "gizlang 0.1.0-preview (ca6a6b112)",
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "parallel-32x", 256, 0, 1024, 204800, 32,
+            2678, 85690, 0, 46, 29700, 15360, q4Cmd5090,
+            "32x concurrent structured JSONL (8,569 tok/s sustained bench, 9,303 tok/s Monitor peak, 400 W cap, 100% CUDA-graphed).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09", "", 400, 214, 1, SEED_TS),
+        runEx("seed-gi-q4-5090-c32-prose", q4, "gizinfer", r5090, "gizlang 0.1.0-preview (ca6a6b112)",
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "parallel-32x", 256, 0, 1024, 204800, 32,
+            2071, 66271, 0, 52, 29700, 15360, q4Cmd5090,
+            "32x concurrent mixed prose decode (21.80 ms/step, 100% CUDA-graphed, temperature=0, lossless DFlash 2).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09", "", 0, 0, 1, SEED_TS),
+        run("seed-gi-q4-5090-h2h-c32", q4, "gizinfer", r5090, "gizlang 0.1.0-preview (ca6a6b112)",
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "parallel-32x", 256, 0, 1024, 65536, 32,
+            1519, 48617, 0, 48, 29700, 15360, q4Cmd5090,
+            "3-way synchronized same-GPU H2H race (32x 1,024-token JSON = 32,768 tok in 6.74 s; +6.1% vs Basalt, 3.77x vs llama.cpp).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09"),
+        run("seed-ba-q4-5090-h2h-c32", q4, "basalt", r5090, "v0.7.1",
+            "NVFP4", "INT8", "DFlash 2", "parallel-32x", 256, 0, 1024, 65536, 32,
+            1432, 45817, 0, 54, 29800, 16000,
+            "basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --ple-io ram --max-running 64",
+            "Same-GPU matched H2H race (32x 1,024-token JSON in 7.15 s). Requires Python 3.12 + CUDA 13 + 9 pip pkgs.",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09"),
+        run("seed-lc-q4-5090-h2h-c32", q4, "llama.cpp", r5090, "b13047",
+            "UD-Q4_K_M", "F16", "none", "parallel-32x", 256, 0, 1024, 65536, 32,
+            403, 12899, 0, 120, 26500, 12000,
+            "llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M -ngl 99 -fa on -np 32 -c 65536",
+            "Same-GPU matched H2H race (32x 1,024-token JSON in 25.40 s, CUDA 12.8).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09"),
+        run("seed-gi-q4-5090-c16", q4, "gizinfer", r5090, "gizlang 0.1.0-preview (ca6a6b112)",
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "parallel-16x", 256, 0, 1024, 297168, 16,
+            3482, 55710, 0, 38, 29700, 15360, q4Cmd5090,
+            "16x concurrent streams matched benchmark (+14.2% vs Basalt v0.7.0 on identical RTX 5090).",
+            "GizAI Hardware Lab", "internal", q4DocUrl, "2026-12-06"),
+        run("seed-ba-q4-5090-c16", q4, "basalt", r5090, "v0.7.0",
+            "NVFP4", "INT8", "DFlash 2", "parallel-16x", 256, 0, 1024, 297168, 16,
+            3048, 48773, 0, 42, 29800, 16000,
+            "basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --ple-io ram --max-running 64",
+            "Matched same-GPU 16x concurrency run on RTX 5090 (400 W).",
+            "GizAI Hardware Lab", "internal", q4DocUrl, "2026-12-06"),
+        run("seed-gi-q4-5090-solo-ar", q4, "gizinfer", r5090, "gizlang 0.1.0-preview (ca6a6b112)",
+            "NVFP4", "FP8 (Q8)", "none", "solo-ar", 256, 0, 512, 204800, 1,
+            3536, 3536, 0, 24, 29696, 15360,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 64 --kv 8 --drafts 0",
+            "Pure autoregressive baseline with speculative drafting disabled (--drafts=0).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09"),
+        runEx("seed-gi-q4-5090-solo-prose", q4, "gizinfer", r5090, "gizlang 0.1.0-preview (ca6a6b112)",
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "solo-prose", 256, 0, 512, 204800, 1,
+            3932, 3932, 0, 28, 29696, 15360, q4Cmd5090,
+            "Single-stream open-ended prose (5.38 ms per DFlash 2 step, temperature=0, lossless).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09", "", 0, 0, 1, SEED_TS),
+        run("seed-gi-q4-5090-solo-code", q4, "gizinfer", r5090, "gizlang 0.1.0-preview (ca6a6b112)",
+            "NVFP4", "FP8 (Q8)", "DFlash 2 + Wide-64", "solo-code", 512, 0, 1024, 204800, 1,
+            7885, 7885, 0, 26, 29696, 15360, q4Cmd5090,
+            "Single-stream Code Refactor H2H (#1 at 788.5 tok/s; C++ code gen 752.4 tok/s; Wide-64 file edit up to 1,234.6 tok/s).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09"),
+        runEx("seed-gi-q4-5090-solo-json", q4, "gizinfer", r5090, "gizlang 0.1.0-preview (ca6a6b112)",
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "solo-json", 256, 0, 1024, 204800, 1,
+            19212, 19212, 0, 25, 29696, 15360, q4Cmd5090,
+            "Single-stream fixed-schema JSONL (1,056.8–1,921.2 tok/s with lossless DFlash 2).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09", "", 0, 0, 1, SEED_TS),
+        run("seed-gi-q4-5090-prefill-40k", q4, "gizinfer", r5090, "gizlang 0.1.0-preview (ca6a6b112)",
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "prefill-40k", 42127, 0, 128, 204800, 1,
+            3932, 3932, 274000, 1535, 29700, 15360, q4Cmd5090,
+            "42,127-token long-context prefill (27.4K tok/s, 1.54 s TTFT; 24.3K tok/s sustained at 167K context).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09"),
+        run("seed-ba-q4-5090-solo-code", q4, "basalt", r5090, "v0.7.1",
+            "NVFP4", "INT8", "DFlash 2", "solo-code", 512, 0, 384, 65536, 1,
+            7695, 7695, 0, 31, 29800, 16000,
+            "basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --ple-io ram --max-running 64",
+            "Same-GPU single-stream H2H Code Refactor (769.5 tok/s; Code Gen 732.8 tok/s; JSON 856.2 tok/s).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09"),
+        run("seed-ba-q4-5090-prefill-40k", q4, "basalt", r5090, "v0.7.0",
+            "NVFP4", "INT8", "DFlash 2", "prefill-40k", 41000, 0, 128, 297168, 1,
+            3925, 3925, 275810, 1486, 29800, 16000,
+            "basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --ple-io ram --max-running 64",
+            "Same-GPU matched 41K prefill on RTX 5090 (28.8K @ 20K, 27.6K @ 41K, 23.9K @ 167K).",
+            "GizAI Hardware Lab", "internal", q4DocUrl, "2026-12-06"),
+        run("seed-lc-q4-5090-solo-code", q4, "llama.cpp", r5090, "b13047",
+            "UD-Q4_K_M", "F16", "none", "solo-code", 512, 0, 384, 65536, 1,
+            1943, 1943, 37000, 140, 26500, 12000,
+            "llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M -ngl 99 -fa on -np 32 -c 65536",
+            "Same-GPU single-stream H2H (Code Gen 194.3 tok/s, JSON 199.2 tok/s, Refactor 194.1 tok/s).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09"),
+        run("seed-sg-q4-5090-curated", q4, "sglang", r5090, "published 2026-12",
+            "NVFP4", "FP8", "MTP", "solo-prose", 8192, 0, 512, 65536, 1,
+            2490, 2490, 59000, 1388, 30500, 20480,
+            "python -m sglang.launch_server --model-path Qwen/Qwen4-35B-A3B --quantization fp4",
+            "Curated published RTX 5090 official report (249 tok/s official; ~5.9K tok/s 8K prefill).",
+            "Community Benchmarks", "curated", "https://github.com/lifeidle/Qwen4-35B-A3B-Benchmarks", "2026-12-05"),
+        run("seed-st-q4-5090-curated", q4, "strata", r5090, "PR #8211",
+            "IQ4", "Q8", "Wide-64", "solo-code", 1024, 0, 512, 16384, 1,
+            13218, 13218, 25000, 410, 24000, 14000,
+            "strata-server --model Qwen4-35B-A3B-IQ4.gguf --draft-conf 0.35",
+            "Curated Strata PR #8211 report (1,321.8 tok/s IQ4 Wide-64 repetitive code edit; non-bit-exact; 1.9K–3.1K prefill).",
+            "Strata PR #8211", "curated", q4DocUrl, "2026-12-06"),
+        run("seed-vl-q4-2x3090-curated", q4, "vllm", r3090x2, "official recipe",
+            "FP8", "FP8", "none", "solo-prose", 4096, 0, 512, 65536, 1,
+            2030, 2030, 69000, 593, 44000, 32768,
+            "vllm serve Qwen/Qwen4-35B-A3B --tensor-parallel-size 2",
+            "Curated official vLLM recipe report (FP8 weights 39.7 GB + 20.5 GB n-gram = 60.2 GB; does not fit 1x 32 GB GPU).",
+            "vLLM Recipes", "curated", "https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B.md", "2026-12-05"),
+
+        // ---- RTX 4090 (24 GB, Ada sm_89) — Qwen4-35B-A3B ----
+        run("seed-gi-q4-4090-solo-json", q4, "gizinfer", r4090, "gizlang 0.1.0-preview",
+            "NVFP4", "Q4", "DFlash 2", "solo-json", 256, 0, 512, 16384, 1,
+            4491, 4491, 0, 41, 22016, 15360,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 2 --context 8192 --kv 4 --rows 512 --reserve 0",
+            "100% GPU VRAM resident on 24 GB Ada sm_89 (21.5 GiB VRAM, 2.79 GB free; conv 324–334 tok/s, struct 449.1 tok/s).",
+            "GizAI Hardware Lab", "internal", q4DocUrl, "2026-12-08"),
+        run("seed-gi-q4-4090-solo-ar", q4, "gizinfer", r4090, "gizlang 0.1.0-preview",
+            "NVFP4", "Q4", "none", "solo-ar", 256, 0, 512, 16384, 1,
+            2126, 2126, 0, 62, 21094, 15360,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 2 --context 8192 --kv 4 --drafts 0",
+            "Pure autoregressive baseline on RTX 4090 24 GB (211.9–212.6 tok/s, 20.6 GiB VRAM).",
+            "GizAI Hardware Lab", "internal", q4DocUrl, "2026-12-08"),
+
+        // ---- RTX 4070 Ti SUPER (16 GB, Tiered LFU VRAM + Pinned RAM) — Qwen4-35B-A3B ----
+        runEx("seed-gi-q4-4070tis-solo", q4, "gizinfer", r4070tis, "gizlang 0.1.0-preview",
+            "NVFP4", "Q8", "DFlash 2", "solo-prose", 256, 0, 512, 94000, 1,
+            3405, 3405, 5201, 45, 15462, 20480,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 32 --kv 8",
+            "20.8 GB model on 16 GB VRAM via LFU expert cache (124–134/257 experts in VRAM) + zero-copy pinned RAM. Bit-exact (0.000000 gap). Live HTTP peaks 446–459 tok/s.",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09", "", 0, 0, 1, SEED_TS),
+        runEx("seed-gi-q4-4070tis-c32", q4, "gizinfer", r4070tis, "gizlang 0.1.0-preview",
+            "NVFP4", "Q8", "DFlash 2", "parallel-32x", 256, 0, 512, 44100, 32,
+            524, 16773, 0, 65, 15462, 20480,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 32 --kv 4",
+            "32x concurrent tiered serving on 16 GB consumer GPU (1,677.3 tok/s bench, 1,420 tok/s live 32/32 HTTP, 196 W NVML).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09", "", 196, 86, 1, SEED_TS),
+        run("seed-gi-q4-4070tis-c16", q4, "gizinfer", r4070tis, "gizlang 0.1.0-preview",
+            "NVFP4", "Q8", "DFlash 2", "parallel-16x", 256, 0, 512, 94000, 16,
+            629, 10060, 0, 55, 15462, 20480,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 16 --kv 8",
+            "16x concurrent tiered serving on 16 GB RTX 4070 Ti SUPER (62.9 tok/s/stream, 94.0K KV).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09"),
+
+        // ---- AMD Radeon 8060S Strix Halo (RDNA 3.5 UMA, gfx1151) — Qwen4-35B-A3B ----
+        runEx("seed-gi-q4-strix-solo", q4, "gizinfer", strix, "gizlang 0.1.0-preview",
+            "NVFP4", "Q8", "DFlash 2", "solo-prose", 256, 0, 512, 32768, 1,
+            2488, 2488, 26189, 391, 24576, 28672,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 8 --context 8192 --kv 8",
+            "Native HIP wave32 register-WMMA + HIP graphs on AMD Strix Halo UMA (no-draft AR: 75.7 tok/s; bit-exact DFlash 2: 245.5–248.8 tok/s).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09", "", 0, 0, 1, SEED_TS),
+        run("seed-gi-q4-strix-c8", q4, "gizinfer", strix, "gizlang 0.1.0-preview",
+            "NVFP4", "Q8", "DFlash 2", "parallel-8x", 256, 0, 512, 32768, 8,
+            722, 5779, 0, 413, 24576, 28672,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 8 --context 8192 --kv 8",
+            "8x concurrent native HIP serving on AMD Strix Halo (72.2 tok/s per stream; AR C=8: 248.0 tok/s).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09"),
+        run("seed-gi-q4-strix-prefill-2k", q4, "gizinfer", strix, "gizlang 0.1.0-preview",
+            "NVFP4", "Q8", "none", "prefill-2k", 2048, 0, 64, 32768, 1,
+            757, 757, 30206, 678, 24576, 28672,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --drafts 0",
+            "2,048-token prefill on AMD Radeon 8060S (3,020.6 tok/s replayed, 678 ms, multi-axis GemmSchedule + ur=96 WMMA MoE).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09"),
+
+        // ---- RTX 4060 Laptop (8 GB VRAM, Ada sm_89) — Qwen4-35B-A3B ----
+        run("seed-gi-q4-4060m-solo", q4, "gizinfer", r4060m, "gizlang 0.1.0-preview",
+            "NVFP4", "Q4", "DFlash 2", "solo-prose", 256, 0, 256, 5120, 1,
+            1145, 1145, 14473, 708, 5530, 15050,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000",
+            "20.8 GB MoE on 8 GB laptop GPU (~6.15 GiB free beside desktop) with pack_mma + LFU (40–47/257 experts in VRAM) + DFlash 2 (114.5 tok/s; AR 58.6 tok/s; 1K prefill 1,447.3 tok/s).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-09"),
+
+        // ---- RTX 5090 (32 GB) — Qwen3.8-27B Dense ----
+        run("seed-gi-q38-5090-solo-code", "qwen3.8-27b", "gizinfer", r5090, "gizlang 0.1.0-preview",
+            "NVFP4", "NV4", "DFlash 2", "solo-code", 512, 0, 512, 742000, 1,
+            4790, 4790, 0, 32, 31602, 10240,
+            "giz serve gizai/Qwen3.8-27B-Gizlang-NV4 --port 8000 --slots 16 --kv 4",
+            "Dense 27B with 742K NVFP4 KV cache positions on 1x RTX 5090 (Code Refactor 479.0 tok/s, JSON 408.3 tok/s, Chat 331.4 tok/s).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-08"),
+        run("seed-gi-q38-5090-c8", "qwen3.8-27b", "gizinfer", r5090, "gizlang 0.1.0-preview",
+            "NVFP4", "NV4", "DFlash 2", "parallel-8x", 512, 0, 512, 742000, 8,
+            1092, 8733, 0, 48, 31602, 10240,
+            "giz serve gizai/Qwen3.8-27B-Gizlang-NV4 --port 8000 --slots 16 --kv 4",
+            "8x concurrent dense 27B serving with 742K NVFP4 KV pool (31,602 MiB VRAM).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-08"),
+
+        // ---- NVIDIA H100 NVL (94 GB) & AMD Strix Halo — gpt-oss-20b & gpt-oss-120b ----
+        run("seed-gi-gptoss20-h100-c64", "gpt-oss-20b", "gizinfer", h100, "gizlang 0.1.0-preview (970cb44ac)",
+            "MX4", "F16", "n-gram", "parallel-64x", 1024, 0, 256, 32768, 64,
+            710, 45426, 161260, 64, 18432, 8192,
+            "giz serve openai/gpt-oss-20b --port 8000 --slots 64",
+            "Native OCP MXFP4 on 1x H100 NVL (B=1 297.4 tok/s, B=32 2,936.9 tok/s, B=64 4,542.6 tok/s, PP=1024 16,126 tok/s).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10"),
+        run("seed-gi-gptoss20-strix-prefill", "gpt-oss-20b", "gizinfer", strix, "gizlang 0.1.0-preview (970cb44ac)",
+            "MX4", "F16", "none", "prefill-1k", 1024, 0, 256, 32768, 1,
+            785, 785, 37740, 271, 12288, 14336,
+            "giz serve openai/gpt-oss-20b --port 8000 --slots 8",
+            "Native OCP MXFP4 on AMD Radeon 8060S Strix Halo (PP=1024 3,774 tok/s, B=1 78.5 tok/s ~92% peak UMA BW, B=8 320.0 tok/s).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10"),
+        runEx("seed-gi-gptoss120-h100-c64", "gpt-oss-120b", "gizinfer", h100, "gizlang 0.1.0-preview (970cb44ac)",
+            "MX4", "F16", "n-gram", "parallel-64x", 1024, 0, 256, 32768, 64,
+            345, 22094, 86230, 119, 69632, 16384,
+            "giz serve openai/gpt-oss-120b --port 8000 --slots 64",
+            "117B MoE 100% resident in 94 GB HBM3e (B=1 249.5 tok/s, B=32 1,559.8 tok/s, B=64 2,209.4 tok/s, PP=1024 8,623 tok/s, rel=0.0006 exact).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10", "", 0, 0, 1, SEED_TS),
+        run("seed-gi-gptoss120-h100-solo", "gpt-oss-120b", "gizinfer", h100, "gizlang 0.1.0-preview (970cb44ac)",
+            "MX4", "F16", "n-gram", "solo-prose", 1024, 0, 256, 32768, 1,
+            2495, 2495, 86230, 119, 69632, 16384,
+            "giz serve openai/gpt-oss-120b --port 8000 --slots 16",
+            "Single-stream 117B MoE on 1x H100 NVL (249.5 tok/s with lookup drafts; 202.0 tok/s pure 1-tok CUDA Graph).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10"),
+        run("seed-vl-gptoss120-h100-curated", "gpt-oss-120b", "vllm", h100, "published 2026-12",
+            "MX4", "BF16", "none", "solo-prose", 1024, 0, 256, 32768, 1,
+            1350, 1350, 0, 180, 74000, 32768,
+            "vllm serve openai/gpt-oss-120b",
+            "Curated published reference range for 1x H100 120B (~120–150 tok/s single-stream decode).",
+            "Published H100 Reference", "curated", q4InfUrl, "2026-12-10"),
+
+        // ---- RTX 5090 (32 GB + 249 GiB DDR5) — DeepSeek-V4.1-Flash (552B MoE 40L Tiered Q2/NV4) ----
+        run("seed-gi-dsv41-5090-solo", "deepseek-v4.1-flash", "gizinfer", r5090, "gizlang 0.1.0-preview (4d7c96f36)",
+            "NV4+Q2", "BF16", "DSpark (n=5)", "solo-prose", 128, 0, 256, 16384, 1,
+            1718, 1718, 33189, 39, 29594, 122880,
+            "giz serve deepseek-ai/DeepSeek-V4.1-Flash --port 8000",
+            "Full 40-layer 552B MoE on 1x RTX 5090 (28.9 GiB VRAM + 120 GB pinned DDR5, 67% LFU hit rate): 48.0 tok/s AR (91.8% PCIe Gen5 peak), 171.8 eff tok/s w/ DSpark n=5, 3,318.9 tok/s PP=128.",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10"),
+        run("seed-gi-dsv41-5090-c32", "deepseek-v4.1-flash", "gizinfer", r5090, "gizlang 0.1.0-preview (4d7c96f36)",
+            "NV4+Q2", "BF16", "none", "parallel-32x", 128, 0, 256, 16384, 32,
+            384, 12286, 33189, 39, 29594, 122880,
+            "giz serve deepseek-ai/DeepSeek-V4.1-Flash --port 8000 --slots 32",
+            "32x concurrent 552B MoE on 1x RTX 5090 via single-pass PCIe Gen5 ur=32 pack_mma (26.05 ms/step, 1,228.6 tok/s).",
+            "GizAI Hardware Lab", "internal", q4InfUrl, "2026-12-10")
+    ];
+}

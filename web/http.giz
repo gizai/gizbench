@@ -1,0 +1,698 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Standalone GizBench HTTP server router:
+// - Public SSR web pages: /, /advisor, /cli, /submit, /runs/{id}, /runs/{id}/flag, /moderate
+// - OIDC auth routes: /auth/login, /auth/callback, /auth/logout
+// - Embedded compressed static assets: /assets/style.css, /assets/theme.js, /assets/app.js
+// - Canonical REST API (/api/v1/*) + backward-compatible aliases (/api/benchmarks*, /api/inference/benchmarks)
+// - Open Data NDJSON export: /api/v1/export.jsonl and /health probe
+import * as Http from "gizlang/http";
+import {Request, Response, Header, header, Budget, Limiter, Asset} from "gizlang/http";
+import * as JsonMod from "gizlang/json";
+import {Json} from "gizlang/json";
+import * as Security from "gizlang/security";
+import * as Text from "gizlang/text";
+import * as Data from "@giz/model/data";
+import {BenchRun, workloads} from "./schema.giz";
+import * as Store from "./store.giz";
+import * as Advisor from "./advisor.giz";
+import * as Auth from "./auth.giz";
+import {AuthConfig, User} from "./auth.giz";
+import * as View from "./view.ghtml";
+import {text as STYLE_CSS} from "./style.css";
+
+const MAX_BODY_BYTES: i64 = 65536;
+
+const THEME_JS = "(function(){try{var s=localStorage.getItem('gb-theme');var t=(s==='dark'||s==='light')?s:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.setAttribute('data-theme',t);}catch(e){}})();\n";
+
+const APP_JS = "(function(){\n" +
+    "function syncBtn(t){var b=document.querySelector('[data-theme-toggle]');if(b){b.textContent=(t==='dark')?'Light':'Dark';}}\n" +
+    "var cur=document.documentElement.getAttribute('data-theme')||'light';syncBtn(cur);\n" +
+    "document.addEventListener('click',function(ev){\n" +
+    "  var tbtn=ev.target.closest('[data-theme-toggle]');\n" +
+    "  if(tbtn){var next=(document.documentElement.getAttribute('data-theme')==='dark')?'light':'dark';document.documentElement.setAttribute('data-theme',next);try{localStorage.setItem('gb-theme',next);}catch(e){}syncBtn(next);return;}\n" +
+    "  var cbtn=ev.target.closest('[data-copy=\"code\"]');\n" +
+    "  if(cbtn){var box=cbtn.closest('.ui-code');var code=box&&box.querySelector('code');if(code&&navigator.clipboard){navigator.clipboard.writeText(code.textContent||'').then(function(){var old=cbtn.textContent;cbtn.textContent='Copied';setTimeout(function(){cbtn.textContent=old;},1400);}).catch(function(){});}}\n" +
+    "});\n" +
+    "document.addEventListener('change',function(ev){\n" +
+    "  var el=ev.target;if(el&&el.hasAttribute('data-send')&&el.form){el.form.submit();}\n" +
+    "});\n" +
+    "})();\n";
+
+export type AppContext = {
+    db: Data.Db;
+    auth: AuthConfig;
+    limiter: Limiter;
+    cssAsset: Asset;
+    themeJsAsset: Asset;
+    appJsAsset: Asset;
+};
+
+/** Creates a ready-to-serve GizBench AppContext with pre-compressed embedded assets and rate limiter. */
+export function createContext(db: Data.Db, auth: AuthConfig): AppContext {
+    return {
+        db,
+        auth,
+        limiter: Http.limiter(300, 3600000, []),
+        cssAsset: Http.assetAt("/assets/style.css", "text/css; charset=utf-8", utf8(STYLE_CSS)),
+        themeJsAsset: Http.assetAt("/assets/theme.js", "application/javascript; charset=utf-8", utf8(THEME_JS)),
+        appJsAsset: Http.assetAt("/assets/app.js", "application/javascript; charset=utf-8", utf8(APP_JS))
+    };
+}
+
+function corsHeaders(extra: Vec<Header>): Vec<Header> {
+    let out = extra;
+    out.push(Header("access-control-allow-origin", "*"));
+    out.push(Header("access-control-allow-methods", "GET, POST, OPTIONS"));
+    out.push(Header("access-control-allow-headers", "content-type, authorization"));
+    out.push(Header("access-control-max-age", "86400"));
+    return out;
+}
+
+function corsJson(status: i64, body: string): Response {
+    return Response(status, corsHeaders([
+        Header("content-type", "application/json; charset=utf-8"),
+        Header("cache-control", "no-store")
+    ]), utf8(body));
+}
+
+function errJson(status: i64, msg: string): Response {
+    return corsJson(status, JsonMod.encode(Json.object(["error"], [Json.string(msg)])));
+}
+
+function htmlPage(status: i64, markup: bytes): Response {
+    return Response(status, [
+        Header("content-type", "text/html; charset=utf-8"),
+        Header("cache-control", "no-store"),
+        Header("x-content-type-options", "nosniff"),
+        Header("referrer-policy", "strict-origin-when-cross-origin")
+    ], b"<!doctype html>\n" + markup);
+}
+
+function clientHash(request: Request): string {
+    const ip = header(request.headers, "x-forwarded-for") ?? Http.peerAddress(request);
+    const ua = header(request.headers, "user-agent") ?? "";
+    return Security.digest(utf8(`${ip}|${ua}`)).byteSlice(0, 24);
+}
+
+function throttleSubmit(ctx: AppContext, request: Request): bool {
+    const who = clientHash(request);
+    const budgets = [
+        Budget(`bench:sub:${who}`, 0, 60, 3600000),
+        Budget("bench:sub:all", 0, 300, 600000)
+    ];
+    return ctx.limiter.spendAll(budgets, sys.time());
+}
+
+function throttleFlag(ctx: AppContext, request: Request): bool {
+    const who = clientHash(request);
+    const budgets = [
+        Budget(`bench:flg:${who}`, 0, 30, 3600000),
+        Budget("bench:flg:all", 0, 150, 600000)
+    ];
+    return ctx.limiter.spendAll(budgets, sys.time());
+}
+
+function parseF64Or(raw: string, fallback: f64): f64 {
+    const t = raw.trim();
+    if (t === "") { return fallback; }
+    const parsed = JsonMod.parse(t).maybe();
+    if (parsed === undefined) { return fallback; }
+    return parsed!.numberOr(fallback);
+}
+
+function parseI64Or(raw: string, fallback: i64): i64 {
+    const t = raw.trim();
+    if (t === "") { return fallback; }
+    return Text.parseI64(t).valueOr(fallback);
+}
+
+function filterFromQuery(q: Http.Params): Advisor.Filter {
+    const viewRaw = q.get("view").trim().toLowerCase();
+    return {
+        q: q.get("q").trim(),
+        model: q.get("model").trim(),
+        engine: q.get("engine").trim(),
+        gpu: q.get("gpu").trim(),
+        gpuCountMin: parseI64Or(q.get("multi"), 0),
+        vramMinGb: parseI64Or(q.get("vram_min"), 0),
+        vramMaxGb: parseI64Or(q.get("vram_max"), 0),
+        os: q.get("os").trim(),
+        backend: q.get("backend").trim(),
+        quant: q.get("quant").trim(),
+        workload: q.get("workload").trim(),
+        source: q.get("source").trim(),
+        verifiedOnly: q.get("verified") === "1" || q.get("verified") === "true",
+        exactOnly: q.get("exact") === "1" || q.get("exact") === "true",
+        sort: q.get("sort").trim().toLowerCase(),
+        view: viewRaw === "matrix" ? "matrix" : "table"
+    };
+}
+
+function formStateFrom(p: Http.Params): View.SubmitFormState {
+    const g = (k: string, d: string): string => {
+        const v = p.get(k).trim();
+        return v !== "" ? v : d;
+    };
+    return {
+        modelName: g("model", ""), modelHfRepo: g("hf_repo", ""), engineName: g("engine", "GizInfer"),
+        engineVersion: g("engine_version", ""), quant: g("quant", "NVFP4"), kvFormat: g("kv_format", "auto"),
+        draftMethod: g("draft_method", "none"), gpuModel: g("gpu", ""), gpuArch: g("gpu_arch", ""),
+        gpuCount: g("gpu_count", "1"), vramPerGpuGb: g("vram_gb", "0"), os: g("os", "Linux"),
+        osVersion: g("os_version", ""), backend: g("backend", "CUDA"), cpuModel: g("cpu_model", ""),
+        hostRamGb: g("host_ram_gb", "0"), topology: g("topology", ""), workload: g("workload", "solo-prose"),
+        suiteVersion: g("suite_version", "suite-v1"),
+        slots: g("slots", "1"), promptTokens: g("prompt_tokens", "0"), cachedTokens: g("cached_tokens", "0"),
+        outputTokens: g("output_tokens", "0"), contextLen: g("context_len", "0"),
+        decodeSolo: g("decode_solo", ""), decodeAgg: g("decode_agg", ""), prefillTps: g("prefill_tps", ""),
+        ttftMs: g("ttft_ms", "0"), watts: g("watts", "0"), exactPass: g("exact_pass", "0"),
+        vramUsedGib: g("vram_used_gib", ""), ramUsedGib: g("ram_used_gib", ""),
+        command: g("command", ""), sourceUrl: g("source_url", ""), submitter: g("submitter", ""), notes: g("notes", "")
+    };
+}
+
+function submitInputFromForm(f: View.SubmitFormState, user: Option<User>): Store.SubmitInput {
+    const vramPerGb = parseF64Or(f.vramPerGpuGb, 0.0);
+    const hostRamGb = parseF64Or(f.hostRamGb, 0.0);
+    const vramUsedGib = parseF64Or(f.vramUsedGib, 0.0);
+    const ramUsedGib = parseF64Or(f.ramUsedGib, 0.0);
+    const subId = user !== undefined ? (user!.email !== "" ? user!.email : user!.sub) : "";
+    const subName = f.submitter !== "" ? f.submitter : (user !== undefined ? user!.name : "");
+    return {
+        modelName: f.modelName, modelHfRepo: f.modelHfRepo, engineName: f.engineName, engineVersion: f.engineVersion,
+        quant: f.quant, kvFormat: f.kvFormat, draftMethod: f.draftMethod,
+        os: f.os, osVersion: f.osVersion, backend: f.backend, gpuVendor: "", gpuModel: f.gpuModel, gpuArch: f.gpuArch,
+        gpuCount: parseI64Or(f.gpuCount, 1), vramPerGpuMib: i64(Math.round(vramPerGb * 1024.0)),
+        cpuModel: f.cpuModel, hostRamMib: i64(Math.round(hostRamGb * 1024.0)), topology: f.topology,
+        workload: f.workload, suiteVersion: f.suiteVersion,
+        promptTokens: parseI64Or(f.promptTokens, 0), cachedTokens: parseI64Or(f.cachedTokens, 0),
+        outputTokens: parseI64Or(f.outputTokens, 0), contextLen: parseI64Or(f.contextLen, 0),
+        slots: parseI64Or(f.slots, 1), decodeSolo: parseF64Or(f.decodeSolo, 0.0),
+        decodeAgg: parseF64Or(f.decodeAgg, 0.0), prefillTps: parseF64Or(f.prefillTps, 0.0),
+        ttftMs: parseI64Or(f.ttftMs, 0), watts: parseI64Or(f.watts, 0), tokPerW: 0.0,
+        exactPass: parseI64Or(f.exactPass, 0),
+        vramUsedMib: i64(Math.round(vramUsedGib * 1024.0)), ramUsedMib: i64(Math.round(ramUsedGib * 1024.0)),
+        command: f.command, notes: f.notes, submitter: subName, submitterId: subId,
+        sourceKind: "community", sourceUrl: f.sourceUrl, measuredDay: "", verified: false
+    };
+}
+
+function submitInputFromJson(j: Json, defaultSource: string, defaultVerified: bool, user: Option<User>): Store.SubmitInput {
+    let solo = j.field("decode_solo_tps").numberOr(j.field("c1_tps").numberOr(0.0));
+    let agg = j.field("decode_agg_tps").numberOr(j.field("peak_tps").numberOr(0.0));
+    const prefill = j.field("prefill_tps").numberOr(0.0);
+    let ttft = j.field("ttft_ms").integerOr(0);
+    let slots = j.field("slots").integerOr(j.field("peak_c").integerOr(1));
+    const results = j.field("results").list();
+    if (results.length > 0) {
+        let bestC1 = solo;
+        let bestPeak = agg;
+        let bestC = slots;
+        let bestTtft = ttft;
+        for (const r of results) {
+            const c = Math.maxI64(1, Math.minI64(1024, r.field("c").integerOr(1)));
+            const a = r.field("agg_tps").numberOr(0.0);
+            const p = r.field("per_tps").numberOr(0.0);
+            const t = r.field("ttft_ms").integerOr(0);
+            if (a < 0.0 || a > 500000.0 || p < 0.0 || p > 25000.0 || t < 0 || t > 600000) {
+                return {
+                    ...submitInputFromForm(View.emptySubmitForm(), user),
+                    gpuModel: j.field("gpu").text(), modelName: j.field("model").text(),
+                    decodeSolo: -1.0, decodeAgg: -1.0
+                };
+            }
+            if (c === 1 && a > bestC1) { bestC1 = a; }
+            if (a > bestPeak) { bestPeak = a; bestC = c; }
+            if (t > 0 && (bestTtft === 0 || t < bestTtft)) { bestTtft = t; }
+        }
+        solo = bestC1; agg = bestPeak; slots = bestC; ttft = bestTtft;
+    }
+    const vramMib = j.field("vram_per_gpu_mib").integerOr(
+        i64(Math.round(j.field("vram_gb").numberOr(0.0) * 1024.0))
+    );
+    const hostRamMib = j.field("host_ram_mib").integerOr(
+        i64(Math.round(j.field("host_ram_gb").numberOr(0.0) * 1024.0))
+    );
+    const vramUsed = j.field("vram_used_mib").integerOr(
+        i64(Math.round(j.field("vram_used_gib").numberOr(0.0) * 1024.0))
+    );
+    const ramUsed = j.field("ram_used_mib").integerOr(
+        i64(Math.round(j.field("ram_used_gib").numberOr(0.0) * 1024.0))
+    );
+    const handle = j.field("submitter").text() !== "" ? j.field("submitter").text() : (j.field("handle").text() !== "" ? j.field("handle").text() : (user !== undefined ? user!.name : ""));
+    const subId = j.field("submitter_id").text() !== "" ? j.field("submitter_id").text() : (user !== undefined ? (user!.email !== "" ? user!.email : user!.sub) : "");
+    const notes = j.field("notes").text() !== "" ? j.field("notes").text() : j.field("note").text();
+    const gpu = j.field("gpu_model").text() !== "" ? j.field("gpu_model").text() : j.field("gpu").text();
+    const srcKind = j.field("source_kind").text() !== "" ? j.field("source_kind").text() : defaultSource;
+    const workload = j.field("workload").text() !== ""
+        ? j.field("workload").text()
+        : (slots >= 32 ? "parallel-32x" : slots >= 16 ? "parallel-16x" : slots >= 8 ? "parallel-8x" : slots >= 4 ? "parallel-4x" : "solo-prose");
+    return {
+        modelName: j.field("model").text(),
+        modelHfRepo: j.field("hf_repo").text(),
+        engineName: j.field("engine").text() !== "" ? j.field("engine").text() : "GizInfer",
+        engineVersion: j.field("engine_version").text(),
+        quant: j.field("quant").text() !== "" ? j.field("quant").text() : (defaultSource === "monitor" ? "NVFP4" : "Unknown"),
+        kvFormat: j.field("kv_format").text() !== "" ? j.field("kv_format").text() : "auto",
+        draftMethod: j.field("draft_method").text() !== "" ? j.field("draft_method").text() : (defaultSource === "monitor" ? "auto" : "none"),
+        os: j.field("os").text(),
+        osVersion: j.field("os_version").text(),
+        backend: j.field("backend").text(),
+        gpuVendor: j.field("gpu_vendor").text(),
+        gpuModel: gpu,
+        gpuArch: j.field("gpu_arch").text(),
+        gpuCount: j.field("gpu_count").integerOr(1),
+        vramPerGpuMib: vramMib,
+        cpuModel: j.field("cpu_model").text(),
+        hostRamMib,
+        topology: j.field("topology").text(),
+        workload,
+        suiteVersion: j.field("suite_version").text(),
+        promptTokens: j.field("prompt_tokens").integerOr(0),
+        cachedTokens: j.field("cached_tokens").integerOr(0),
+        outputTokens: j.field("output_tokens").integerOr(0),
+        contextLen: j.field("context_len").integerOr(0),
+        slots, decodeSolo: solo, decodeAgg: agg, prefillTps: prefill, ttftMs: ttft,
+        watts: j.field("watts").integerOr(0),
+        tokPerW: j.field("tok_per_w").numberOr(0.0),
+        exactPass: j.field("exact_pass").integerOr(0),
+        vramUsedMib: vramUsed, ramUsedMib: ramUsed,
+        command: j.field("command").text(),
+        notes, submitter: handle, submitterId: subId, sourceKind: srcKind,
+        sourceUrl: j.field("source_url").text(),
+        measuredDay: j.field("measured_day").text(),
+        verified: j.field("verified").booleanOr(defaultVerified)
+    };
+}
+
+function handleRunWeb(ctx: AppContext, request: Request, path: string, user: Option<User>, admin: bool, oidcOn: bool): Response {
+    const rest = path.byteSlice(6, path.byteLength); // after "/runs/"
+    const slash = rest.byteIndexOf("/");
+    const id = slash >= 0 ? rest.byteSlice(0, slash) : rest;
+    const op = slash >= 0 ? rest.byteSlice(slash + 1, rest.byteLength) : "";
+    if (id === "") { return Http.text(Http.STATUS_NOT_FOUND, "Benchmark run not found."); }
+
+    if (op === "flag" && request.method === "POST") {
+        if (!throttleFlag(ctx, request)) {
+            return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flag_err=${Http.encode("Too many reports right now. Try again later.")}`);
+        }
+        const form = Http.decodeForm(string(request.body)).valueOr(Http.Params([], []));
+        const reason = form.get("reason").trim() !== "" ? form.get("reason").trim() : "impossible-speed";
+        const detail = form.get("detail").trim();
+        try {
+            Store.flagRun(ctx.db, id, reason, detail, clientHash(request), sys.time());
+            return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flagged=1`);
+        } catch (why) {
+            return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flag_err=${Http.encode(why)}`);
+        }
+    }
+
+    const snap = Advisor.loadSnapshot(ctx.db);
+    let found: Option<BenchRun> = undefined;
+    for (const r of snap.runs) { if (r.id === id) { found = r; break; } }
+    if (found === undefined || (found!.status === "removed" && !admin)) {
+        return Http.text(Http.STATUS_NOT_FOUND, "Benchmark run not found.");
+    }
+    const v = Advisor.hydrate(snap, found!);
+    const q = Http.query(request).valueOr(Http.Params([], []));
+    let banner = "";
+    let bannerKind = "note";
+    if (q.get("submitted") === "1") { banner = "Benchmark run published! It is live on the leaderboard as Unverified until reviewed."; }
+    else if (q.get("submitted") === "flagged") { banner = "Benchmark run recorded and auto-flagged as a statistical outlier for admin verification."; bannerKind = "warning"; }
+    else if (q.get("flagged") === "1") { banner = "Thank you — your report has been logged for moderation review."; }
+    else if (q.get("flag_err") !== "") { banner = q.get("flag_err"); bannerKind = "warning"; }
+    else if (q.get("moderated") !== "") { banner = `Moderation updated (${q.get("moderated")}).`; }
+    const flags = admin ? Advisor.flagsOf(ctx.db, v.run.id) : [];
+    return htmlPage(Http.STATUS_OK, View.detailPage(user, admin, oidcOn, v, flags, banner, bannerKind).markup);
+}
+
+function handleApiRunsPath(ctx: AppContext, request: Request, runId: string, op: string, user: Option<User>, admin: bool): Response {
+    if (runId === "") { return errJson(Http.STATUS_NOT_FOUND, "Run ID missing."); }
+    if (op === "" && request.method === "GET") {
+        const snap = Advisor.loadSnapshot(ctx.db);
+        for (const r of snap.runs) {
+            if (r.id === runId && (r.status !== "removed" || admin)) {
+                return corsJson(Http.STATUS_OK, JsonMod.encode(Advisor.runToJson(Advisor.hydrate(snap, r))));
+            }
+        }
+        return errJson(Http.STATUS_NOT_FOUND, "Benchmark run not found.");
+    }
+    if (op === "flag" && request.method === "POST") {
+        if (!throttleFlag(ctx, request)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many reports. Try again later."); }
+        const parsed = JsonMod.parse(string(request.body)).maybe();
+        if (parsed === undefined) { return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON."); }
+        try {
+            const res = Store.flagRun(
+                ctx.db, runId, parsed!.field("reason").text(), parsed!.field("detail").text(),
+                clientHash(request), sys.time()
+            );
+            return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
+                ["ok", "flag_count", "status"],
+                [Json.boolean(true), Json.number(f64(res.flagCount)), Json.string(res.status)]
+            )));
+        } catch (why) {
+            return errJson(Http.STATUS_BAD_REQUEST, why);
+        }
+    }
+    if (op === "moderate" && request.method === "POST") {
+        if (!admin) { return errJson(Http.STATUS_FORBIDDEN, "Admin access is required."); }
+        const parsed = JsonMod.parse(string(request.body)).maybe();
+        if (parsed === undefined) { return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON."); }
+        const moderator = user !== undefined && user!.email !== "" ? user!.email : "bearer-admin";
+        try {
+            const updated = Store.moderateRun(
+                ctx.db, runId, parsed!.field("action").text(), parsed!.field("note").text(),
+                moderator, sys.time()
+            );
+            return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
+                ["ok", "id", "status", "moderation_note"],
+                [Json.boolean(true), Json.string(updated.id), Json.string(updated.status), Json.string(updated.moderationNote)]
+            )));
+        } catch (why) {
+            return errJson(Http.STATUS_BAD_REQUEST, why);
+        }
+    }
+    return errJson(Http.STATUS_NOT_FOUND, "Unknown run endpoint.");
+}
+
+function handleApi(ctx: AppContext, request: Request, path: string, user: Option<User>, admin: bool): Response {
+    if (request.method === "OPTIONS") {
+        return Response(Http.STATUS_NO_CONTENT, corsHeaders([]), b"");
+    }
+
+    // Open Data NDJSON download: GET /api/v1/export.jsonl
+    if (path === "/api/v1/export.jsonl" && (request.method === "GET" || request.method === "HEAD")) {
+        const dump = Advisor.exportJsonl(ctx.db);
+        return Response(Http.STATUS_OK, corsHeaders([
+            Header("content-type", "application/x-ndjson; charset=utf-8"),
+            Header("content-disposition", "attachment; filename=\"gizbench-runs.jsonl\""),
+            Header("cache-control", "no-store")
+        ]), request.method === "HEAD" ? b"" : utf8(dump));
+    }
+
+    // Summary widget & legacy /monitor ingest: /api/v1/summary, /api/v1/ingest/monitor, /api/inference/benchmarks
+    if (path === "/api/v1/summary" && request.method === "GET") {
+        return corsJson(Http.STATUS_OK, JsonMod.encode(Advisor.inferenceSummaryJson(ctx.db)));
+    }
+    if (path === "/api/inference/benchmarks" && request.method === "GET") {
+        return corsJson(Http.STATUS_OK, JsonMod.encode(Advisor.inferenceSummaryJson(ctx.db)));
+    }
+    if ((path === "/api/v1/ingest/monitor" || path === "/api/inference/benchmarks") && request.method === "POST") {
+        if (!throttleSubmit(ctx, request)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many submissions. Try again later."); }
+        if (request.body.length > MAX_BODY_BYTES) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Payload too large."); }
+        const parsed = JsonMod.parse(string(request.body)).maybe();
+        if (parsed === undefined) { return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON."); }
+        try {
+            const input = submitInputFromJson(parsed!, "monitor", false, user);
+            const res = Store.submit(ctx.db, input, sys.time(), admin);
+            const url = `${ctx.auth.origin}/runs/${res.run.id}`;
+            return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
+                ["ok", "id", "status", "auto_flagged", "duplicate", "total_reports", "url"],
+                [
+                    Json.boolean(true), Json.string(res.run.id), Json.string(res.run.status),
+                    Json.boolean(res.autoFlagged), Json.boolean(res.duplicate),
+                    Json.number(f64(res.totalRuns)), Json.string(url)
+                ]
+            )));
+        } catch (why) {
+            return errJson(Http.STATUS_BAD_REQUEST, why);
+        }
+    }
+
+    // Runs list & community submit: /api/v1/runs or /api/benchmarks
+    if (path === "/api/v1/runs" || path === "/api/benchmarks") {
+        if (request.method === "GET") {
+            const snap = Advisor.loadSnapshot(ctx.db);
+            const q = Http.query(request).valueOr(Http.Params([], []));
+            const f = filterFromQuery(q);
+            const limit = Math.maxI64(1, Math.minI64(500, parseI64Or(q.get("limit"), 200)));
+            const rows = Advisor.filterRuns(snap, f);
+            const sliced = rows.length > limit ? rows.slice(0, limit) : rows;
+            return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
+                ["total", "count", "runs"],
+                [Json.number(f64(rows.length)), Json.number(f64(sliced.length)), Json.array(sliced.map(Advisor.runToJson))]
+            )));
+        }
+        if (request.method === "POST") {
+            if (!throttleSubmit(ctx, request)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many submissions. Try again later."); }
+            if (request.body.length > MAX_BODY_BYTES) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Payload too large."); }
+            const parsed = JsonMod.parse(string(request.body)).maybe();
+            if (parsed === undefined) { return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON."); }
+            try {
+                const input = submitInputFromJson(parsed!, "community", false, user);
+                const res = Store.submit(ctx.db, input, sys.time(), admin);
+                const snap = Advisor.loadSnapshot(ctx.db);
+                return corsJson(Http.STATUS_CREATED, JsonMod.encode(Json.object(
+                    ["ok", "id", "status", "auto_flagged", "url", "run"],
+                    [
+                        Json.boolean(true), Json.string(res.run.id), Json.string(res.run.status),
+                        Json.boolean(res.autoFlagged), Json.string(`${ctx.auth.origin}/runs/${res.run.id}`),
+                        Advisor.runToJson(Advisor.hydrate(snap, res.run))
+                    ]
+                )));
+            } catch (why) {
+                const code = why.includes("already exists") ? Http.STATUS_CONFLICT : Http.STATUS_BAD_REQUEST;
+                return errJson(code, why);
+            }
+        }
+        return errJson(Http.STATUS_METHOD_NOT_ALLOWED, "Method not allowed.");
+    }
+
+    // Catalog meta: /api/v1/meta or /api/benchmarks/meta
+    if ((path === "/api/v1/meta" || path === "/api/benchmarks/meta") && request.method === "GET") {
+        const snap = Advisor.loadSnapshot(ctx.db);
+        const meta = Advisor.catalogMeta(snap);
+        const modelsJson = meta.models.map(m => Json.object(
+            ["slug", "name", "family", "architecture", "params_total_m", "params_active_m", "hf_repo"],
+            [Json.string(m.slug), Json.string(m.name), Json.string(m.family), Json.string(m.architecture),
+                Json.number(f64(m.paramsTotalM)), Json.number(f64(m.paramsActiveM)), Json.string(m.hfRepo)]
+        ));
+        const enginesJson = meta.engines.map(e => Json.object(
+            ["slug", "name", "license", "runtime_stack", "backends", "os_list", "install_cmd"],
+            [Json.string(e.slug), Json.string(e.name), Json.string(e.license), Json.string(e.runtimeStack),
+                Json.string(e.backends), Json.string(e.osList), Json.string(e.installCmd)]
+        ));
+        const wlJson = workloads().map(w => Json.object(
+            ["id", "label", "summary"],
+            [Json.string(w.id), Json.string(w.label), Json.string(w.summary)]
+        ));
+        return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
+            ["total_runs", "verified_runs", "exact_runs", "community_runs", "models", "engines", "workloads"],
+            [
+                Json.number(f64(meta.totalRuns)), Json.number(f64(meta.verifiedRuns)), Json.number(f64(meta.exactRuns)),
+                Json.number(f64(meta.communityRuns)), Json.array(modelsJson), Json.array(enginesJson), Json.array(wlJson)
+            ]
+        )));
+    }
+
+    // Engine Advisor API: /api/v1/advisor or /api/benchmarks/advisor
+    if ((path === "/api/v1/advisor" || path === "/api/benchmarks/advisor") && request.method === "GET") {
+        const snap = Advisor.loadSnapshot(ctx.db);
+        const q = Http.query(request).valueOr(Http.Params([], []));
+        const cards = Advisor.advise(
+            snap, q.get("model").trim(), q.get("gpu").trim(), parseI64Or(q.get("vram"), 0),
+            q.get("os").trim(), q.get("backend").trim()
+        );
+        return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
+            ["count", "recommendations"],
+            [Json.number(f64(cards.length)), Json.array(cards.map(Advisor.advisorCardToJson))]
+        )));
+    }
+
+    // Verified admin/CI batch ingest: /api/v1/ingest or /api/benchmarks/ingest
+    if (path === "/api/v1/ingest" || path === "/api/benchmarks/ingest") {
+        if (request.method !== "POST") { return errJson(Http.STATUS_METHOD_NOT_ALLOWED, "Method not allowed."); }
+        if (!Auth.isAdminBearer(ctx.auth, request)) {
+            return errJson(Http.STATUS_FORBIDDEN, "Admin Bearer token required for verified ingestion.");
+        }
+        if (request.body.length > 262144) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Payload too large."); }
+        const parsed = JsonMod.parse(string(request.body)).maybe();
+        if (parsed === undefined) { return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON."); }
+        const batch = parsed!.field("runs").list();
+        const list = batch.length > 0 ? batch : [parsed!];
+        let ids: Vec<Json> = [];
+        for (const item of list) {
+            try {
+                const input = submitInputFromJson(item, "internal", true, user);
+                const res = Store.submit(ctx.db, input, sys.time(), true);
+                ids.push(Json.string(res.run.id));
+            } catch (why) {
+                return errJson(Http.STATUS_BAD_REQUEST, why);
+            }
+        }
+        return corsJson(Http.STATUS_CREATED, JsonMod.encode(Json.object(
+            ["ok", "ingested", "ids"],
+            [Json.boolean(true), Json.number(f64(ids.length)), Json.array(ids)]
+        )));
+    }
+
+    // Per-run API routes: /api/v1/runs/{id}[/flag|/moderate] and /api/benchmarks/runs/{id}[/flag|/moderate]
+    if (path.startsWith("/api/v1/runs/")) {
+        const rest = path.byteSlice(13, path.byteLength);
+        const slash = rest.byteIndexOf("/");
+        const runId = slash >= 0 ? rest.byteSlice(0, slash) : rest;
+        const op = slash >= 0 ? rest.byteSlice(slash + 1, rest.byteLength) : "";
+        return handleApiRunsPath(ctx, request, runId, op, user, admin);
+    }
+    if (path.startsWith("/api/benchmarks/runs/")) {
+        const rest = path.byteSlice(21, path.byteLength);
+        const slash = rest.byteIndexOf("/");
+        const runId = slash >= 0 ? rest.byteSlice(0, slash) : rest;
+        const op = slash >= 0 ? rest.byteSlice(slash + 1, rest.byteLength) : "";
+        return handleApiRunsPath(ctx, request, runId, op, user, admin);
+    }
+
+    return errJson(Http.STATUS_NOT_FOUND, "Unknown GizBench API endpoint.");
+}
+
+/** Main HTTP request handler for the standalone GizBench web server. */
+export function handleRequest(ctx: AppContext, request: Request): Response {
+    const path = Http.pathOf(request);
+
+    // Health check probe.
+    if (path === "/health") {
+        const snap = Advisor.loadSnapshot(ctx.db);
+        const meta = Advisor.catalogMeta(snap);
+        return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
+            ["ok", "service", "runs", "verified"],
+            [Json.boolean(true), Json.string("gizbench"), Json.number(f64(meta.totalRuns)), Json.number(f64(meta.verifiedRuns))]
+        )));
+    }
+
+    // Static assets (embedded, pre-compressed with gzip/brotli).
+    if (path === "/assets/style.css") {
+        return Http.assetReply(request, ctx.cssAsset, [
+            Header("content-type", ctx.cssAsset.contentType),
+            Header("cache-control", "public, max-age=3600")
+        ]);
+    }
+    if (path === "/assets/theme.js") {
+        return Http.assetReply(request, ctx.themeJsAsset, [
+            Header("content-type", ctx.themeJsAsset.contentType),
+            Header("cache-control", "public, max-age=3600")
+        ]);
+    }
+    if (path === "/assets/app.js") {
+        return Http.assetReply(request, ctx.appJsAsset, [
+            Header("content-type", ctx.appJsAsset.contentType),
+            Header("cache-control", "public, max-age=3600")
+        ]);
+    }
+
+    // OIDC Auth routes.
+    if (path === "/auth/login") { return Auth.handleLogin(ctx.auth, request); }
+    if (path === "/auth/callback") { return Auth.handleCallback(ctx.auth, request); }
+    if (path === "/auth/logout") { return Auth.handleLogout(ctx.auth, request); }
+
+    const user = Auth.currentUser(ctx.auth, request);
+    const admin = Auth.isAdmin(ctx.auth, request, user);
+    const oidcOn = Auth.oidcEnabled(ctx.auth);
+
+    // REST API routes.
+    if (path.startsWith("/api/")) {
+        return handleApi(ctx, request, path, user, admin);
+    }
+
+    // Web UI routes.
+    if (path === "/" || path === "/benchmarks") {
+        const snap = Advisor.loadSnapshot(ctx.db);
+        const meta = Advisor.catalogMeta(snap);
+        const q = Http.query(request).valueOr(Http.Params([], []));
+        const f = filterFromQuery(q);
+        const rows = Advisor.filterRuns(snap, f);
+        const matrix = Advisor.buildMatrix(rows, f.sort);
+        const notice = q.get("auth_notice").trim();
+        return htmlPage(Http.STATUS_OK, View.leaderboardPage(user, admin, oidcOn, meta, f, rows, matrix, notice).markup);
+    }
+
+    if (path === "/advisor" || path === "/benchmarks/advisor") {
+        const snap = Advisor.loadSnapshot(ctx.db);
+        const meta = Advisor.catalogMeta(snap);
+        const q = Http.query(request).valueOr(Http.Params([], []));
+        const model = q.get("model").trim() !== "" ? q.get("model").trim() : "qwen4-35b-a3b";
+        const gpu = q.get("gpu").trim();
+        const vram = parseI64Or(q.get("vram"), 0);
+        const os = q.get("os").trim();
+        const backend = q.get("backend").trim();
+        const cards = Advisor.advise(snap, model, gpu, vram, os, backend);
+        return htmlPage(Http.STATUS_OK, View.advisorPage(user, admin, oidcOn, meta, model, gpu, vram, os, backend, cards).markup);
+    }
+
+    if (path === "/cli") {
+        const snap = Advisor.loadSnapshot(ctx.db);
+        const meta = Advisor.catalogMeta(snap);
+        return htmlPage(Http.STATUS_OK, View.cliPage(user, admin, oidcOn, ctx.auth.origin, meta).markup);
+    }
+
+    if (path === "/submit" || path === "/benchmarks/submit") {
+        const snap = Advisor.loadSnapshot(ctx.db);
+        const meta = Advisor.catalogMeta(snap);
+        const defaultSub = user !== undefined ? user!.name : "";
+        if (request.method === "GET" || request.method === "HEAD") {
+            return htmlPage(Http.STATUS_OK, View.submitPage(user, admin, oidcOn, meta, View.emptySubmitForm(defaultSub), "").markup);
+        }
+        if (request.method !== "POST") { return Http.text(Http.STATUS_METHOD_NOT_ALLOWED, "Method not allowed."); }
+        if (!throttleSubmit(ctx, request)) {
+            return htmlPage(Http.STATUS_TOO_MANY_REQUESTS, View.submitPage(user, admin, oidcOn, meta, View.emptySubmitForm(defaultSub), "Too many submissions right now. Please try again later.").markup);
+        }
+        const params = Http.decodeForm(string(request.body)).valueOr(Http.Params([], []));
+        const form = formStateFrom(params);
+        try {
+            const res = Store.submit(ctx.db, submitInputFromForm(form, user), sys.time(), admin);
+            const qFlag = res.autoFlagged ? "submitted=flagged" : "submitted=1";
+            return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${res.run.id}?${qFlag}`);
+        } catch (why) {
+            return htmlPage(Http.STATUS_BAD_REQUEST, View.submitPage(user, admin, oidcOn, meta, form, why).markup);
+        }
+    }
+
+    if (path === "/moderate" || path === "/benchmarks/moderate") {
+        if (!admin) {
+            if (user === undefined && oidcOn) {
+                return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/moderate");
+            }
+            return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required to moderate benchmarks.");
+        }
+        if (request.method === "POST") {
+            const f = Http.decodeForm(string(request.body)).valueOr(Http.Params([], []));
+            const runId = f.get("run_id").trim();
+            const action = f.get("action").trim();
+            const note = f.get("note").trim();
+            const returnTo = f.get("return_to").trim();
+            const safeBack = returnTo !== "" && Http.localPath(returnTo) ? returnTo : "/moderate";
+            const moderator = user !== undefined && user!.email !== "" ? user!.email : "admin";
+            try {
+                Store.moderateRun(ctx.db, runId, action, note, moderator, sys.time());
+                const sep = safeBack.includes("?") ? "&" : "?";
+                return Http.redirect(Http.STATUS_SEE_OTHER, `${safeBack}${sep}moderated=${Http.encode(action)}`);
+            } catch (why) {
+                return Http.text(Http.STATUS_BAD_REQUEST, why);
+            }
+        }
+        const snap = Advisor.loadSnapshot(ctx.db);
+        const meta = Advisor.catalogMeta(snap);
+        const q = Http.query(request).valueOr(Http.Params([], []));
+        const tabRaw = q.get("state").trim().toLowerCase();
+        const tab = (tabRaw === "unverified" || tabRaw === "removed" || tabRaw === "all") ? tabRaw : "flagged";
+        const modMsg = q.get("moderated").trim();
+        const banner = modMsg !== "" ? `Moderation action applied: ${modMsg}.` : "";
+        let items: Vec<View.ModItem> = [];
+        for (const r of snap.runs) {
+            const matchTab = tab === "all" || r.status === tab || (tab === "flagged" && r.flagCount > 0 && r.status !== "removed");
+            if (!matchTab) { continue; }
+            items.push({ view: Advisor.hydrate(snap, r), flags: Advisor.flagsOf(ctx.db, r.id) });
+        }
+        items.sort((a, b) => a.view.run.updated > b.view.run.updated);
+        return htmlPage(Http.STATUS_OK, View.moderatePage(user, admin, oidcOn, meta, tab, items, banner).markup);
+    }
+
+    if (path.startsWith("/runs/")) {
+        return handleRunWeb(ctx, request, path, user, admin, oidcOn);
+    }
+    if (path.startsWith("/benchmarks/runs/")) {
+        return Http.redirect(Http.STATUS_MOVED_PERMANENTLY, `/runs/${path.byteSlice(17, path.byteLength)}`);
+    }
+
+    return Http.text(Http.STATUS_NOT_FOUND, "Page not found.");
+}

@@ -1,0 +1,260 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Standard OAuth 2.0 / OIDC (PKCE S256) authentication and signed session cookies for GizBench.
+// Uses @giz/app/auth/oauth and gizlang/security with zero private dependencies.
+import * as Http from "gizlang/http";
+import {Request, Response, Header} from "gizlang/http";
+import * as Crypto from "gizlang/crypto";
+import * as Security from "gizlang/security";
+import {Json} from "gizlang/json";
+import * as OAuth from "@giz/app/auth/oauth";
+
+const SESSION_PURPOSE = "gizbench session";
+const SESSION_LIFE_SECONDS: i64 = 604800; // 7 days
+const OAUTH_FLOW_LIFE_SECONDS: i64 = 600; // 10 minutes
+const LOCAL_FLOW_COOKIE = "gizbench_oauth";
+const LOCAL_SESSION_COOKIE = "gizbench_s";
+const HOST_SESSION_COOKIE = "__Host-bench";
+
+export type AuthConfig = {
+    origin: string;
+    secure: bool;
+    secret: bytes;
+    oidcIssuer: string;
+    oidcAuthorize: string;
+    oidcToken: string;
+    oidcClientId: string;
+    oidcClientSecret: string;
+    admins: Vec<string>;
+    ingestToken: string;
+};
+
+export type User = {
+    sub: string;
+    email: string;
+    name: string;
+    admin: bool;
+};
+
+/** Loads OIDC, session secret, admin allowlist, and ingest token configuration from environment variables. */
+export function loadConfig(defaultOrigin: string): AuthConfig {
+    const rawOrigin = (sys.environment("GIZBENCH_ORIGIN") ?? defaultOrigin).trim();
+    const origin = rawOrigin.endsWith("/") && rawOrigin.byteLength > 1
+        ? rawOrigin.byteSlice(0, rawOrigin.byteLength - 1)
+        : rawOrigin;
+    const secure = origin.startsWith("https://");
+    const envSecret = (sys.environment("GIZBENCH_SECRET") ?? "").trim();
+    const secret = envSecret !== ""
+        ? Crypto.sha256(utf8(envSecret))
+        : (sys.randomBytes(32).valueOr(Crypto.sha256(utf8(`gizbench-ephemeral-${sys.time()}`))));
+    const issuerRaw = (sys.environment("GIZBENCH_OIDC_ISSUER") ?? "").trim();
+    const issuer = issuerRaw.endsWith("/") && issuerRaw.byteLength > 1
+        ? issuerRaw.byteSlice(0, issuerRaw.byteLength - 1)
+        : issuerRaw;
+    const authorize = (sys.environment("GIZBENCH_OIDC_AUTHORIZE") ?? (issuer !== "" ? `${issuer}/oauth/authorize` : "")).trim();
+    const token = (sys.environment("GIZBENCH_OIDC_TOKEN") ?? (issuer !== "" ? `${issuer}/oauth/token` : "")).trim();
+    const clientId = (sys.environment("GIZBENCH_OIDC_CLIENT_ID") ?? "").trim();
+    const clientSecret = (sys.environment("GIZBENCH_OIDC_CLIENT_SECRET") ?? "").trim();
+    const adminsRaw = (sys.environment("GIZBENCH_ADMINS") ?? "").trim();
+    let admins: Vec<string> = [];
+    if (adminsRaw !== "") {
+        for (const item of adminsRaw.split(",")) {
+            const e = item.trim().toLowerCase();
+            if (e !== "" && !admins.includes(e)) { admins.push(e); }
+        }
+    }
+    const ingestToken = (sys.environment("GIZBENCH_INGEST_TOKEN") ?? "").trim();
+    return {
+        origin, secure, secret,
+        oidcIssuer: issuer, oidcAuthorize: authorize, oidcToken: token,
+        oidcClientId: clientId, oidcClientSecret: clientSecret,
+        admins, ingestToken
+    };
+}
+
+export function oidcEnabled(cfg: AuthConfig): bool {
+    return cfg.oidcIssuer !== "" && cfg.oidcAuthorize !== "" && cfg.oidcToken !== "" && cfg.oidcClientId !== "";
+}
+
+export function sessionCookieName(cfg: AuthConfig): string {
+    return cfg.secure ? HOST_SESSION_COOKIE : LOCAL_SESSION_COOKIE;
+}
+
+export function flowCookieName(cfg: AuthConfig): string {
+    return cfg.secure ? OAuth.COOKIE : LOCAL_FLOW_COOKIE;
+}
+
+export function isAdminEmail(cfg: AuthConfig, email: string): bool {
+    const clean = email.trim().toLowerCase();
+    if (clean === "") { return false; }
+    return cfg.admins.includes(clean);
+}
+
+/** Signs a user session cookie payload with HMAC-SHA256 via gizlang/security. */
+export function signSession(cfg: AuthConfig, sub: string, email: string, name: string, now: i64): string {
+    const exp = now + SESSION_LIFE_SECONDS * 1000;
+    const claims: Json = {
+        kind: "object",
+        keys: ["sub", "email", "name", "exp"],
+        values: [
+            Json.string(sub),
+            Json.string(email.trim().toLowerCase()),
+            Json.string(name.trim()),
+            Json.number(f64(exp))
+        ]
+    };
+    return Security.signedClaims(Security.purposeKey(cfg.secret, SESSION_PURPOSE), claims);
+}
+
+export function setSessionCookieHeader(cfg: AuthConfig, token: string): string {
+    try {
+        return Http.setCookie(sessionCookieName(cfg), token, SESSION_LIFE_SECONDS, cfg.secure);
+    } catch {
+        return `${sessionCookieName(cfg)}=${token}; Path=/; HttpOnly; SameSite=Lax`;
+    }
+}
+
+export function clearSessionCookieHeader(cfg: AuthConfig): string {
+    try {
+        return Http.setCookie(sessionCookieName(cfg), "", 0, cfg.secure);
+    } catch {
+        return `${sessionCookieName(cfg)}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+    }
+}
+
+function setFlowCookieHeader(cfg: AuthConfig, cookieVal: string): string {
+    if (cfg.secure) { return OAuth.setCookie(cookieVal); }
+    try {
+        return Http.setCookie(LOCAL_FLOW_COOKIE, cookieVal, OAUTH_FLOW_LIFE_SECONDS, false);
+    } catch {
+        return `${LOCAL_FLOW_COOKIE}=${cookieVal}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600`;
+    }
+}
+
+function clearFlowCookieHeader(cfg: AuthConfig): string {
+    try {
+        return Http.setCookie(flowCookieName(cfg), "", 0, cfg.secure);
+    } catch {
+        return `${flowCookieName(cfg)}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+    }
+}
+
+/** Verifies the signed session cookie on `request`, returning the authenticated User or undefined. */
+export function currentUser(cfg: AuthConfig, request: Request): Option<User> {
+    const raw = Http.cookie(request, sessionCookieName(cfg));
+    if (raw === undefined || raw! === "") { return undefined; }
+    const verified = Security.verifiedClaims(Security.purposeKey(cfg.secret, SESSION_PURPOSE), raw!);
+    if (verified === undefined) { return undefined; }
+    const c = verified!;
+    const exp = c.field("exp").integerOr(0);
+    if (exp <= 0 || exp <= sys.time()) { return undefined; }
+    const sub = c.field("sub").text().trim();
+    const email = c.field("email").text().trim().toLowerCase();
+    const name = c.field("name").text().trim();
+    if (sub === "" && email === "") { return undefined; }
+    return {
+        sub,
+        email,
+        name: name !== "" ? name : email,
+        admin: isAdminEmail(cfg, email)
+    };
+}
+
+/** Constant-time verification of the admin / CI Bearer ingest token (`GIZBENCH_INGEST_TOKEN`). */
+export function isAdminBearer(cfg: AuthConfig, request: Request): bool {
+    if (cfg.ingestToken === "") { return false; }
+    const tok = Http.bearer(request);
+    if (tok === "") { return false; }
+    return Crypto.equal(utf8(tok), utf8(cfg.ingestToken));
+}
+
+export function isAdmin(cfg: AuthConfig, request: Request, user: Option<User>): bool {
+    return (user !== undefined && user!.admin) || isAdminBearer(cfg, request);
+}
+
+function provider(cfg: AuthConfig): OAuth.Provider {
+    return OAuth.oidc("oidc", cfg.oidcIssuer, cfg.oidcAuthorize, cfg.oidcToken, cfg.oidcClientId, cfg.oidcClientSecret);
+}
+
+function safeNext(raw: string): string {
+    const t = raw.trim();
+    return t !== "" && Http.localPath(t) ? t : "/";
+}
+
+/** Initiates OIDC Authorization Code + PKCE S256 sign-in (`GET /auth/login`). */
+export function handleLogin(cfg: AuthConfig, request: Request): Response {
+    const q = Http.query(request).valueOr(Http.Params([], []));
+    const next = safeNext(q.get("next"));
+    if (!oidcEnabled(cfg)) {
+        return Http.redirect(Http.STATUS_SEE_OTHER, `/?auth_notice=${Http.encode("OIDC SSO is not configured on this instance. Set GIZBENCH_OIDC_ISSUER and GIZBENCH_OIDC_CLIENT_ID to enable sign-in.")}`);
+    }
+    const callback = `${cfg.origin}/auth/callback`;
+    try {
+        const started = OAuth.start(cfg.secret, provider(cfg), callback, next);
+        return Response(Http.STATUS_SEE_OTHER, [
+            Header("location", started.url),
+            Header("set-cookie", setFlowCookieHeader(cfg, started.cookie)),
+            Header("cache-control", "no-store")
+        ], b"");
+    } catch (e) {
+        return Http.redirect(Http.STATUS_SEE_OTHER, `/?auth_notice=${Http.encode(`Could not start sign-in: ${e.message}`)}`);
+    }
+}
+
+/** Completes OIDC callback (`GET /auth/callback`), exchanges PKCE code, sets signed session cookie. */
+export function handleCallback(cfg: AuthConfig, request: Request): Response {
+    const clearFlow = Header("set-cookie", clearFlowCookieHeader(cfg));
+    if (!oidcEnabled(cfg)) {
+        return Response(Http.STATUS_SEE_OTHER, [
+            Header("location", "/"), clearFlow, Header("cache-control", "no-store")
+        ], b"");
+    }
+    const q = Http.query(request).valueOr(Http.Params([], []));
+    const errParam = q.get("error").trim();
+    if (errParam !== "") {
+        return Response(Http.STATUS_SEE_OTHER, [
+            Header("location", `/?auth_notice=${Http.encode(`Sign-in declined: ${errParam}`)}`),
+            clearFlow, Header("cache-control", "no-store")
+        ], b"");
+    }
+    const code = q.get("code").trim();
+    const state = q.get("state").trim();
+    const flowCookie = Http.cookie(request, flowCookieName(cfg)) ?? "";
+    if (code === "" || state === "" || flowCookie === "") {
+        return Response(Http.STATUS_SEE_OTHER, [
+            Header("location", `/?auth_notice=${Http.encode("Sign-in session expired or missing. Please try again.")}`),
+            clearFlow, Header("cache-control", "no-store")
+        ], b"");
+    }
+    const callback = `${cfg.origin}/auth/callback`;
+    const allowLocal = !cfg.secure;
+    try {
+        const flow = OAuth.flowOf(cfg.secret, flowCookie, "oidc", state);
+        const identity = OAuth.exchange(provider(cfg), callback, code, flow, allowLocal);
+        const token = signSession(cfg, identity.subject, identity.email, identity.name, sys.time());
+        const target = safeNext(flow.next);
+        return Response(Http.STATUS_SEE_OTHER, [
+            Header("location", target),
+            clearFlow,
+            Header("set-cookie", setSessionCookieHeader(cfg, token)),
+            Header("cache-control", "no-store")
+        ], b"");
+    } catch (e) {
+        return Response(Http.STATUS_SEE_OTHER, [
+            Header("location", `/?auth_notice=${Http.encode(`Sign-in verification failed: ${e.message}`)}`),
+            clearFlow, Header("cache-control", "no-store")
+        ], b"");
+    }
+}
+
+/** Clears the GizBench session cookie (`POST` or `GET /auth/logout`). */
+export function handleLogout(cfg: AuthConfig, request: Request): Response {
+    const q = Http.query(request).valueOr(Http.Params([], []));
+    const next = safeNext(q.get("next"));
+    return Response(Http.STATUS_SEE_OTHER, [
+        Header("location", next),
+        Header("set-cookie", clearSessionCookieHeader(cfg)),
+        Header("cache-control", "no-store")
+    ], b"");
+}

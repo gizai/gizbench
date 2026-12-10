@@ -1,0 +1,459 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Cross-platform hardware and GPU power probe for GizBench.
+// Detects OS, CPU, host RAM, and GPU specs/power/temp via standard system tools
+// (nvidia-smi, rocm-smi/sysfs, sysctl/system_profiler, powershell/wmic) with graceful CPU fallback.
+import {spawnOptions} from "gizlang/system";
+import * as Task from "gizlang/task";
+import * as Text from "gizlang/text";
+import * as JsonMod from "gizlang/json";
+import {Json} from "gizlang/json";
+
+export type HardwareProfile = {
+    os: string;
+    osVersion: string;
+    arch: string;
+    cpuModel: string;
+    cpuCores: i64;
+    hostRamMib: i64;
+    gpuVendor: string;
+    gpuModel: string;
+    gpuArch: string;
+    gpuCount: i64;
+    vramPerGpuMib: i64;
+    vramTotalMib: i64;
+    backend: string;
+    driverVersion: string;
+    watts: i64;
+    tempC: i64;
+    topology: string;
+};
+
+export type PowerSample = {
+    watts: f64;
+    tempC: i64;
+    vramUsedMib: i64;
+};
+
+function runCmd(program: string, args: Vec<string>, timeoutMs: i64 = 4000): { ok: bool; out: string; } {
+    const r = sys.ranBounded(program, args, spawnOptions(), undefined, { milliseconds: timeoutMs, outputBytes: 131072 });
+    return { ok: r.code === 0, out: r.out.trim() };
+}
+
+function parseF64(raw: string): f64 {
+    const t = raw.trim();
+    if (t === "" || t === "N/A" || t === "[N/A]" || t === "[Not Supported]") { return 0.0; }
+    const p = JsonMod.parse(t).maybe();
+    if (p === undefined) { return 0.0; }
+    return p!.numberOr(0.0);
+}
+
+function parseI64(raw: string): i64 {
+    const t = raw.trim();
+    if (t === "") { return 0; }
+    const direct = Text.parseI64(t).valueOr(-999999999);
+    if (direct !== -999999999) { return direct; }
+    const f = parseF64(t);
+    return f > 0.0 ? i64(Math.round(f)) : 0;
+}
+
+function computeCapToArch(cap: string): string {
+    const t = cap.trim();
+    if (t === "" || t === "N/A" || t === "[N/A]") { return ""; }
+    const parts = t.split(".");
+    if (parts.length === 2) {
+        return `sm_${parts[0].trim()}${parts[1].trim()}`;
+    }
+    return t;
+}
+
+function readLinuxOsVersion(): string {
+    if (!sys.exists("/etc/os-release")) { return ""; }
+    const text = string(sys.readFile("/etc/os-release").valueOr(b""));
+    for (const line of text.split("\n")) {
+        if (line.startsWith("PRETTY_NAME=")) {
+            let v = line.slice(12, line.length).trim();
+            if (v.startsWith("\"") && v.endsWith("\"") && v.length >= 2) {
+                v = v.slice(1, v.length - 1);
+            }
+            return v;
+        }
+    }
+    return "";
+}
+
+function readLinuxCpuModel(): string {
+    if (!sys.exists("/proc/cpuinfo")) { return ""; }
+    const text = string(sys.readFile("/proc/cpuinfo").valueOr(b""));
+    for (const line of text.split("\n")) {
+        if (line.startsWith("model name") || line.startsWith("Model")) {
+            const colon = line.indexOf(":");
+            if (colon >= 0) {
+                const val = line.slice(colon + 1, line.length).trim();
+                if (val !== "") { return val; }
+            }
+        }
+    }
+    return "";
+}
+
+function readLinuxMemMib(): i64 {
+    if (!sys.exists("/proc/meminfo")) { return 0; }
+    const text = string(sys.readFile("/proc/meminfo").valueOr(b""));
+    for (const line of text.split("\n")) {
+        if (line.startsWith("MemTotal:")) {
+            const rest = line.slice(9, line.length).trim();
+            const parts = rest.split(" ");
+            if (parts.length > 0) {
+                const kb = parseI64(parts[0]);
+                if (kb > 0) { return kb / 1024; }
+            }
+        }
+    }
+    return 0;
+}
+
+type GpuProbe = {
+    found: bool;
+    vendor: string;
+    model: string;
+    arch: string;
+    count: i64;
+    vramPerGpuMib: i64;
+    backend: string;
+    driverVersion: string;
+    watts: i64;
+    tempC: i64;
+    topology: string;
+};
+
+function emptyGpuProbe(): GpuProbe {
+    return {
+        found: false, vendor: "", model: "", arch: "", count: 0,
+        vramPerGpuMib: 0, backend: "", driverVersion: "", watts: 0, tempC: 0, topology: ""
+    };
+}
+
+function probeNvidia(): GpuProbe {
+    const r = runCmd("nvidia-smi", [
+        "--query-gpu=name,memory.total,power.draw,temperature.gpu,compute_cap,driver_version",
+        "--format=csv,noheader,nounits"
+    ]);
+    if (!r.ok || r.out === "") { return emptyGpuProbe(); }
+    const lines = r.out.split("\n").map(s => s.trim()).filter(s => s !== "");
+    if (lines.length === 0) { return emptyGpuProbe(); }
+    let model = "";
+    let vramPer: i64 = 0;
+    let totalWatts = 0.0;
+    let maxTemp: i64 = 0;
+    let arch = "";
+    let driver = "";
+    let count: i64 = 0;
+    for (const line of lines) {
+        const cols = line.split(",").map(s => s.trim());
+        if (cols.length < 2) { continue; }
+        count += 1;
+        if (model === "") { model = cols[0]; }
+        const mem = parseI64(cols[1]);
+        if (mem > vramPer) { vramPer = mem; }
+        if (cols.length >= 3) { totalWatts += parseF64(cols[2]); }
+        if (cols.length >= 4) {
+            const t = parseI64(cols[3]);
+            if (t > maxTemp) { maxTemp = t; }
+        }
+        if (cols.length >= 5 && arch === "") { arch = computeCapToArch(cols[4]); }
+        if (cols.length >= 6 && driver === "") { driver = cols[5]; }
+    }
+    if (count === 0) { return emptyGpuProbe(); }
+    const topo = count > 1 ? `${count}× NVIDIA CUDA GPUs` : "NVIDIA CUDA GPU";
+    return {
+        found: true, vendor: "NVIDIA", model, arch, count, vramPerGpuMib: vramPer,
+        backend: "CUDA", driverVersion: driver, watts: i64(Math.round(totalWatts)),
+        tempC: maxTemp, topology: topo
+    };
+}
+
+function readSysfsI64(path: string): i64 {
+    if (!sys.exists(path)) { return 0; }
+    try { return parseI64(string(sys.readFile(path)).trim()); } catch { return 0; }
+}
+
+function probeAmdSysfs(): GpuProbe {
+    let count: i64 = 0;
+    let vramMib: i64 = 0;
+    let totalWatts: i64 = 0;
+    for (const idx of range(0, 8)) {
+        const base = `/sys/class/drm/card${idx}/device`;
+        if (!sys.exists(`${base}/vendor`)) { continue; }
+        let vendorHex = "";
+        try { vendorHex = string(sys.readFile(`${base}/vendor`)).trim().toLowerCase(); } catch {}
+        if (vendorHex !== "0x1002") { continue; }
+        count += 1;
+        const vramBytes = readSysfsI64(`${base}/mem_info_vram_total`);
+        if (vramBytes > 0) {
+            const mib = vramBytes / (1024 * 1024);
+            if (mib > vramMib) { vramMib = mib; }
+        }
+        // Check hwmon0..hwmon5 for power1_average (microwatts).
+        for (const hw of range(0, 6)) {
+            const uw = readSysfsI64(`${base}/hwmon/hwmon${hw}/power1_average`);
+            if (uw > 0) { totalWatts += uw / 1000000; break; }
+        }
+    }
+    if (count === 0) { return emptyGpuProbe(); }
+    return {
+        found: true, vendor: "AMD", model: "AMD Radeon GPU", arch: "", count, vramPerGpuMib: vramMib,
+        backend: "ROCm/HIP", driverVersion: "", watts: totalWatts, tempC: 0,
+        topology: count > 1 ? `${count}× AMD ROCm/HIP GPUs` : "AMD ROCm/HIP GPU"
+    };
+}
+
+function probeAmd(): GpuProbe {
+    const r = runCmd("rocm-smi", ["--showproductname", "--showmeminfo", "vram", "--showpower", "--showtemp", "--csv"]);
+    if (r.ok && r.out !== "") {
+        const lines = r.out.split("\n").map(s => s.trim()).filter(s => s !== "" && !s.startsWith("device,") && !s.startsWith("==="));
+        let count: i64 = 0;
+        let model = "";
+        let vramMib: i64 = 0;
+        let watts = 0.0;
+        let tempC: i64 = 0;
+        for (const line of lines) {
+            if (!line.includes(",")) { continue; }
+            const cols = line.split(",").map(s => s.trim());
+            if (cols.length < 2) { continue; }
+            count += 1;
+            for (const c of cols) {
+                const lo = c.toLowerCase();
+                if (model === "" && (lo.includes("radeon") || lo.includes("instinct") || lo.includes("amd") || lo.includes("mi"))) {
+                    model = c;
+                }
+            }
+            if (cols.length >= 3) {
+                const v = parseI64(cols[2]);
+                if (v > 1048576) { vramMib = Math.maxI64(vramMib, v / (1024 * 1024)); }
+                else if (v > 0) { vramMib = Math.maxI64(vramMib, v); }
+            }
+            if (cols.length >= 4) { watts += parseF64(cols[3]); }
+            if (cols.length >= 5) { tempC = Math.maxI64(tempC, parseI64(cols[4])); }
+        }
+        if (count > 0) {
+            const sysfs = probeAmdSysfs();
+            if (vramMib === 0 && sysfs.vramPerGpuMib > 0) { vramMib = sysfs.vramPerGpuMib; }
+            return {
+                found: true, vendor: "AMD", model: model !== "" ? model : "AMD Radeon GPU", arch: "",
+                count, vramPerGpuMib: vramMib, backend: "ROCm/HIP", driverVersion: "",
+                watts: i64(Math.round(watts)), tempC,
+                topology: count > 1 ? `${count}× AMD ROCm/HIP GPUs` : "AMD ROCm/HIP GPU"
+            };
+        }
+    }
+    return probeAmdSysfs();
+}
+
+function probeMacGpu(cpuModel: string, hostRamMib: i64): GpuProbe {
+    const r = runCmd("system_profiler", ["SPDisplaysDataType"]);
+    if (!r.ok || r.out === "") { return emptyGpuProbe(); }
+    let model = "";
+    let metal = false;
+    for (const rawLine of r.out.split("\n")) {
+        const line = rawLine.trim();
+        if (line.startsWith("Chipset Model:")) {
+            model = line.slice(14, line.length).trim();
+        } else if (line.startsWith("Metal Support:") || line.startsWith("Metal:")) {
+            metal = true;
+        }
+    }
+    if (model === "" && cpuModel.toLowerCase().includes("apple")) {
+        model = cpuModel;
+        metal = true;
+    }
+    if (model === "") { return emptyGpuProbe(); }
+    const isApple = model.toLowerCase().includes("apple") || model.toLowerCase().includes("m1") || model.toLowerCase().includes("m2") || model.toLowerCase().includes("m3") || model.toLowerCase().includes("m4") || model.toLowerCase().includes("m5");
+    return {
+        found: true,
+        vendor: isApple ? "Apple" : "GPU",
+        model,
+        arch: isApple ? "apple-silicon" : "",
+        count: 1,
+        vramPerGpuMib: isApple ? hostRamMib : 0,
+        backend: metal || isApple ? "Metal" : "CPU",
+        driverVersion: "",
+        watts: 0,
+        tempC: 0,
+        topology: isApple ? "Apple Silicon Unified Memory (Metal)" : "macOS GPU"
+    };
+}
+
+function probeWindowsGpu(): GpuProbe {
+    const r = runCmd("powershell", [
+        "-NoProfile", "-Command",
+        "Get-CimInstance Win32_VideoController | Select-Object -Property Name,AdapterRAM | ConvertTo-Json -Compress"
+    ], 5000);
+    if (!r.ok || r.out === "") { return emptyGpuProbe(); }
+    const parsed = JsonMod.parse(r.out).maybe();
+    if (parsed === undefined) { return emptyGpuProbe(); }
+    const items = parsed!.isArray() ? parsed!.list() : [parsed!];
+    for (const item of items) {
+        const name = item.field("Name").text().trim();
+        if (name === "" || name.toLowerCase().includes("basic display")) { continue; }
+        const ramBytes = item.field("AdapterRAM").integerOr(0);
+        const vramMib = ramBytes > 0 ? ramBytes / (1024 * 1024) : 0;
+        const lo = name.toLowerCase();
+        const vendor = lo.includes("nvidia") ? "NVIDIA" : (lo.includes("amd") || lo.includes("radeon") ? "AMD" : (lo.includes("intel") ? "Intel" : "GPU"));
+        const backend = vendor === "NVIDIA" ? "CUDA" : (vendor === "AMD" ? "ROCm/HIP" : "Vulkan");
+        return {
+            found: true, vendor, model: name, arch: "", count: 1, vramPerGpuMib: vramMib,
+            backend, driverVersion: "", watts: 0, tempC: 0, topology: "Windows GPU"
+        };
+    }
+    return emptyGpuProbe();
+}
+
+/** Samples live GPU power draw (W), temperature (°C), and used VRAM (MiB) if available. */
+export function samplePower(): PowerSample {
+    const nv = runCmd("nvidia-smi", [
+        "--query-gpu=power.draw,temperature.gpu,memory.used",
+        "--format=csv,noheader,nounits"
+    ], 2500);
+    if (nv.ok && nv.out !== "") {
+        let watts = 0.0;
+        let maxTemp: i64 = 0;
+        let vramUsed: i64 = 0;
+        for (const rawLine of nv.out.split("\n")) {
+            const cols = rawLine.trim().split(",").map(s => s.trim());
+            if (cols.length >= 3) {
+                watts += parseF64(cols[0]);
+                const t = parseI64(cols[1]);
+                if (t > maxTemp) { maxTemp = t; }
+                vramUsed += parseI64(cols[2]);
+            }
+        }
+        return { watts, tempC: maxTemp, vramUsedMib: vramUsed };
+    }
+    // Linux AMD sysfs power fallback.
+    let amdWatts = 0.0;
+    let amdVram: i64 = 0;
+    for (const idx of range(0, 8)) {
+        const base = `/sys/class/drm/card${idx}/device`;
+        if (!sys.exists(`${base}/vendor`)) { continue; }
+        let vendorHex = "";
+        try { vendorHex = string(sys.readFile(`${base}/vendor`)).trim().toLowerCase(); } catch {}
+        if (vendorHex !== "0x1002") { continue; }
+        const usedBytes = readSysfsI64(`${base}/mem_info_vram_used`);
+        if (usedBytes > 0) { amdVram += usedBytes / (1024 * 1024); }
+        for (const hw of range(0, 6)) {
+            const uw = readSysfsI64(`${base}/hwmon/hwmon${hw}/power1_average`);
+            if (uw > 0) { amdWatts += f64(uw) / 1000000.0; break; }
+        }
+    }
+    return { watts: amdWatts, tempC: 0, vramUsedMib: amdVram };
+}
+
+/** Detects complete local host OS, CPU, RAM, and GPU hardware profile. */
+export function probeHardware(): HardwareProfile {
+    const isWin = (sys.environment("OS") ?? "").toLowerCase().includes("windows");
+    let os = "Linux";
+    let osVersion = "";
+    let arch = "";
+    let cpuModel = "";
+    let hostRamMib: i64 = 0;
+    const cpuCores = Math.maxI64(1, Task.cores());
+
+    if (isWin) {
+        os = "Windows";
+        arch = (sys.environment("PROCESSOR_ARCHITECTURE") ?? "x86_64").trim();
+        const ver = runCmd("powershell", ["-NoProfile", "-Command", "(Get-CimInstance Win32_OperatingSystem).Caption"]);
+        if (ver.ok) { osVersion = ver.out; }
+        const cpu = runCmd("powershell", ["-NoProfile", "-Command", "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name"]);
+        if (cpu.ok) { cpuModel = cpu.out; }
+        const mem = runCmd("powershell", ["-NoProfile", "-Command", "[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)"]);
+        if (mem.ok) { hostRamMib = parseI64(mem.out); }
+    } else {
+        const uOs = runCmd("uname", ["-s"]);
+        const uArch = runCmd("uname", ["-m"]);
+        arch = uArch.ok && uArch.out !== "" ? uArch.out : "x86_64";
+        if (uOs.ok && uOs.out.toLowerCase().includes("darwin")) {
+            os = "macOS";
+            const sv = runCmd("sw_vers", ["-productVersion"]);
+            osVersion = sv.ok && sv.out !== "" ? `macOS ${sv.out}` : "macOS";
+            const cm = runCmd("sysctl", ["-n", "machdep.cpu.brand_string"]);
+            if (cm.ok) { cpuModel = cm.out; }
+            const hm = runCmd("sysctl", ["-n", "hw.memsize"]);
+            if (hm.ok) { hostRamMib = parseI64(hm.out) / (1024 * 1024); }
+        } else {
+            os = "Linux";
+            osVersion = readLinuxOsVersion();
+            if (osVersion === "") {
+                const rel = runCmd("uname", ["-r"]);
+                osVersion = rel.ok ? `Linux ${rel.out}` : "Linux";
+            }
+            cpuModel = readLinuxCpuModel();
+            hostRamMib = readLinuxMemMib();
+        }
+    }
+    if (cpuModel === "") { cpuModel = `${arch} CPU (${cpuCores} cores)`; }
+
+    let gpu = probeNvidia();
+    if (!gpu.found && os === "Linux") { gpu = probeAmd(); }
+    if (!gpu.found && os === "macOS") { gpu = probeMacGpu(cpuModel, hostRamMib); }
+    if (!gpu.found && os === "Windows") { gpu = probeWindowsGpu(); }
+
+    if (gpu.found) {
+        return {
+            os, osVersion, arch, cpuModel, cpuCores, hostRamMib,
+            gpuVendor: gpu.vendor, gpuModel: gpu.model, gpuArch: gpu.arch,
+            gpuCount: gpu.count, vramPerGpuMib: gpu.vramPerGpuMib,
+            vramTotalMib: gpu.vramPerGpuMib * gpu.count,
+            backend: gpu.backend, driverVersion: gpu.driverVersion,
+            watts: gpu.watts, tempC: gpu.tempC, topology: gpu.topology
+        };
+    }
+
+    // Graceful CPU fallback.
+    return {
+        os, osVersion, arch, cpuModel, cpuCores, hostRamMib,
+        gpuVendor: "CPU", gpuModel: cpuModel, gpuArch: arch,
+        gpuCount: 1, vramPerGpuMib: 0, vramTotalMib: 0,
+        backend: "CPU", driverVersion: "", watts: 0, tempC: 0,
+        topology: `CPU-only (${cpuCores} cores)`
+    };
+}
+
+/** Encodes a HardwareProfile as structured JSON. */
+export function hardwareToJson(hw: HardwareProfile): Json {
+    return Json.object(
+        [
+            "os", "os_version", "arch", "cpu_model", "cpu_cores", "host_ram_mib",
+            "gpu_vendor", "gpu_model", "gpu_arch", "gpu_count",
+            "vram_per_gpu_mib", "vram_total_mib", "backend", "driver_version",
+            "watts", "temp_c", "topology"
+        ],
+        [
+            Json.string(hw.os), Json.string(hw.osVersion), Json.string(hw.arch),
+            Json.string(hw.cpuModel), Json.number(f64(hw.cpuCores)), Json.number(f64(hw.hostRamMib)),
+            Json.string(hw.gpuVendor), Json.string(hw.gpuModel), Json.string(hw.gpuArch),
+            Json.number(f64(hw.gpuCount)), Json.number(f64(hw.vramPerGpuMib)), Json.number(f64(hw.vramTotalMib)),
+            Json.string(hw.backend), Json.string(hw.driverVersion),
+            Json.number(f64(hw.watts)), Json.number(f64(hw.tempC)), Json.string(hw.topology)
+        ]
+    );
+}
+
+/** Formats a HardwareProfile as a human-readable terminal summary. */
+export function formatHardwareText(hw: HardwareProfile): string {
+    const vramGb = hw.vramPerGpuMib > 0 ? `${(hw.vramPerGpuMib + 512) / 1024} GB` : "N/A";
+    const ramGb = hw.hostRamMib > 0 ? `${(hw.hostRamMib + 512) / 1024} GB` : "unknown";
+    let lines: Vec<string> = [
+        `OS:          ${hw.os}${hw.osVersion !== "" ? ` (${hw.osVersion})` : ""} [${hw.arch}]`,
+        `CPU:         ${hw.cpuModel} (${hw.cpuCores} cores)`,
+        `Host RAM:    ${ramGb} (${hw.hostRamMib} MiB)`,
+        `GPU:         ${hw.gpuCount}× ${hw.gpuModel}${hw.gpuArch !== "" ? ` (${hw.gpuArch})` : ""}`,
+        `Backend:     ${hw.backend} (Vendor: ${hw.gpuVendor})`,
+        `VRAM:        ${hw.gpuCount > 1 ? `${hw.gpuCount}× ${vramGb}` : vramGb} (${hw.vramTotalMib} MiB total)`
+    ];
+    if (hw.driverVersion !== "") { lines.push(`Driver:      ${hw.driverVersion}`); }
+    if (hw.watts > 0 || hw.tempC > 0) { lines.push(`Power/Temp:  ${hw.watts} W / ${hw.tempC} °C`); }
+    if (hw.topology !== "") { lines.push(`Topology:    ${hw.topology}`); }
+    return lines.join("\n");
+}

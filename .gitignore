@@ -1,0 +1,8 @@
+build/
+*.db
+*.db-wal
+*.db-shm
+.giz/
+gizbench
+*.png
+gizbench

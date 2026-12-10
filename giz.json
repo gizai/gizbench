@@ -1,0 +1,9 @@
+{
+  "name": "gizbench",
+  "version": "0.1.0",
+  "kind": "source",
+  "license": "Apache-2.0",
+  "description": "Open-source cross-engine LLM inference benchmark runner, hardware probe, correctness verifier, and public leaderboard",
+  "entry": "main.giz",
+  "permissions": ["fs", "net", "process"]
+}

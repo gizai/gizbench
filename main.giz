@@ -1,0 +1,272 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// GizBench — single-binary open-source LLM inference benchmark CLI & public leaderboard server.
+// Subcommands:
+//   gizbench serve  [--port 8810] [--listen 127.0.0.1] [--db bench.db] [--import PATH] [--origin URL]
+//   gizbench run    --url http://127.0.0.1:8000 [--model ID] [--engine NAME] [--quant Q] [--kv K]
+//                   [--suite quick|full] [--concs "4,8,16,32"] [--submit] [--endpoint URL] [--token TOKEN]
+//                   [--out report.json] [--md]
+//   gizbench submit <report.json> [--endpoint https://bench.gizstack.com] [--token TOKEN]
+//   gizbench probe  [--json]
+import * as Data from "@giz/model/data";
+import {Listener} from "gizlang/system";
+import * as Http from "gizlang/http";
+import * as JsonMod from "gizlang/json";
+import * as Text from "gizlang/text";
+import * as Probe from "./cli/probe.giz";
+import * as Runner from "./cli/runner.giz";
+import * as Report from "./cli/report.giz";
+import * as Store from "./web/store.giz";
+import * as Auth from "./web/auth.giz";
+import * as WebHttp from "./web/http.giz";
+
+const VERSION = "0.1.0";
+const DEFAULT_ENDPOINT = "https://bench.gizstack.com";
+
+function printHelp(): void {
+    console.log(
+        `gizbench ${VERSION} — Open-Source Cross-Engine LLM Inference Benchmark Platform\n\n` +
+        "Usage:\n" +
+        "  gizbench serve  [--port 8810] [--listen 127.0.0.1] [--db bench.db] [--import PATH] [--origin URL]\n" +
+        "  gizbench run    --url http://127.0.0.1:8000 [options]\n" +
+        "  gizbench submit <report.json> [--endpoint https://bench.gizstack.com] [--token TOKEN]\n" +
+        "  gizbench probe  [--json]\n" +
+        "  gizbench help\n\n" +
+        "Run options:\n" +
+        "  --url URL            Target OpenAI-compatible server base URL (required)\n" +
+        "  --model ID           Model identifier (auto-detected via /v1/models if omitted)\n" +
+        "  --engine NAME        Engine name (GizInfer, llama.cpp, vLLM, SGLang, Basalt, MLX, Ollama…)\n" +
+        "  --engine-version V   Engine version or git commit\n" +
+        "  --quant Q            Quantization label (NVFP4, MX4, FP8, Q4_K_M, MLX-4bit…)\n" +
+        "  --kv K               KV cache format (F16, FP8, Q8, Q4, NV4)\n" +
+        "  --draft D            Speculative / draft method (DFlash 2, MTP, n-gram, none)\n" +
+        "  --suite quick|full   Benchmark suite profile (default: quick)\n" +
+        "  --concs \"4,8,16,32\"  Comma-separated concurrency levels\n" +
+        "  --api-key KEY        Optional Bearer API key for the target LLM server\n" +
+        "  --submitter HANDLE   Submitter handle or lab name\n" +
+        "  --command CMD        Reproducible launch command recorded in report\n" +
+        "  --notes TEXT         Methodology notes recorded in report\n" +
+        "  --out FILE           Write canonical schema_version=1 JSON report to FILE\n" +
+        "  --md                 Print Markdown benchmark report table to stdout\n" +
+        "  --submit             POST benchmark runs to --endpoint/api/v1/runs\n" +
+        "  --endpoint URL       GizBench server URL (default: https://bench.gizstack.com)\n" +
+        "  --token TOKEN        Optional Bearer token for --submit\n"
+    );
+}
+
+function parseConcs(raw: string): Vec<i64> {
+    let out: Vec<i64> = [];
+    for (const part of raw.split(",")) {
+        const n = Text.parseI64(part.trim()).valueOr(0);
+        if (n > 1 && n <= 256 && !out.includes(n)) { out.push(n); }
+    }
+    return out;
+}
+
+function cmdProbe(args: Vec<string>): void {
+    const asJson = args.includes("--json");
+    const hw = Probe.probeHardware();
+    if (asJson) {
+        console.log(JsonMod.stringifyIndented(Probe.hardwareToJson(hw), 2));
+    } else {
+        console.log(Probe.formatHardwareText(hw));
+    }
+}
+
+function cmdServe(args: Vec<string>): void {
+    let port: i64 = Text.parseI64((sys.environment("GIZBENCH_PORT") ?? "8810").trim()).valueOr(8810);
+    let listen = (sys.environment("GIZBENCH_LISTEN") ?? "127.0.0.1").trim();
+    let dbPath = (sys.environment("GIZBENCH_DB") ?? "bench.db").trim();
+    let importPath = (sys.environment("GIZBENCH_IMPORT_FILE") ?? sys.environment("GIZBENCH_IMPORT") ?? "").trim();
+    let originArg = "";
+
+    let i: i64 = 0;
+    while (i < args.length) {
+        const a = args[i];
+        if (a === "--port" && i + 1 < args.length) { port = Text.parseI64(args[i + 1]).valueOr(port); i += 2; }
+        else if (a === "--listen" && i + 1 < args.length) { listen = args[i + 1]; i += 2; }
+        else if (a === "--db" && i + 1 < args.length) { dbPath = args[i + 1]; i += 2; }
+        else if (a === "--import" && i + 1 < args.length) { importPath = args[i + 1]; i += 2; }
+        else if (a === "--origin" && i + 1 < args.length) { originArg = args[i + 1]; i += 2; }
+        else if (a === "-h" || a === "--help") { printHelp(); return; }
+        else { sys.fail(`Unknown serve flag: ${a}`); return; }
+    }
+
+    let db: Data.Db;
+    try { db = Store.openDatabase(dbPath); } catch (e) { sys.fail(e); return; }
+    let imported: i64 = 0;
+    try { imported = Store.bootstrap(db, importPath); } catch (e) { sys.fail(e); return; }
+
+    const defaultOrigin = originArg !== "" ? originArg : `http://${listen === "0.0.0.0" ? "127.0.0.1" : listen}:${port}`;
+    const authCfg = Auth.loadConfig(defaultOrigin);
+    const ctx = WebHttp.createContext(db, authCfg);
+
+    let listener: Listener;
+    try { listener = sys.listen(listen, port); } catch (e) {
+        sys.fail(`Could not listen on ${listen}:${port}: ${e.message()}`);
+        return;
+    }
+    console.log(`GizBench ${VERSION} listening on http://${listen}:${port} (db=${dbPath}, origin=${authCfg.origin}${imported > 0 ? `, imported=${imported}` : ""})`);
+    try {
+        Http.serve(listener, (request: Http.Request): Http.Response => WebHttp.handleRequest(ctx, request));
+    } catch (e) {
+        sys.fail(`Server stopped with error: ${e.message()}`);
+    }
+}
+
+function printReceipts(receipts: Vec<Report.SubmitReceipt>): bool {
+    let allOk = true;
+    for (const r of receipts) {
+        if (r.ok) {
+            const flagStr = r.autoFlagged ? " (auto-flagged for review)" : "";
+            console.log(`Submitted ${r.workload}: ${r.id} [${r.status}]${flagStr} -> ${r.url}`);
+        } else {
+            allOk = false;
+            sys.printError(`Failed submitting ${r.workload}: ${r.error}`);
+        }
+    }
+    return allOk;
+}
+
+function cmdRun(args: Vec<string>): void {
+    let url = "";
+    let model = "";
+    let engine = "";
+    let engineVersion = "";
+    let quant = "";
+    let kvFormat = "auto";
+    let draftMethod = "none";
+    let suite = "quick";
+    let concs: Vec<i64> = [];
+    let apiKey = (sys.environment("OPENAI_API_KEY") ?? "").trim();
+    let submitter = "";
+    let command = "";
+    let notes = "";
+    let outPath = "";
+    let showMd = false;
+    let doSubmit = false;
+    let endpoint = (sys.environment("GIZBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim();
+    let token = (sys.environment("GIZBENCH_TOKEN") ?? "").trim();
+
+    let i: i64 = 0;
+    while (i < args.length) {
+        const a = args[i];
+        if (a === "--url" && i + 1 < args.length) { url = args[i + 1]; i += 2; }
+        else if (a === "--model" && i + 1 < args.length) { model = args[i + 1]; i += 2; }
+        else if (a === "--engine" && i + 1 < args.length) { engine = args[i + 1]; i += 2; }
+        else if (a === "--engine-version" && i + 1 < args.length) { engineVersion = args[i + 1]; i += 2; }
+        else if (a === "--quant" && i + 1 < args.length) { quant = args[i + 1]; i += 2; }
+        else if (a === "--kv" && i + 1 < args.length) { kvFormat = args[i + 1]; i += 2; }
+        else if (a === "--draft" && i + 1 < args.length) { draftMethod = args[i + 1]; i += 2; }
+        else if (a === "--suite" && i + 1 < args.length) { suite = args[i + 1]; i += 2; }
+        else if (a === "--concs" && i + 1 < args.length) { concs = parseConcs(args[i + 1]); i += 2; }
+        else if (a === "--api-key" && i + 1 < args.length) { apiKey = args[i + 1]; i += 2; }
+        else if (a === "--submitter" && i + 1 < args.length) { submitter = args[i + 1]; i += 2; }
+        else if (a === "--command" && i + 1 < args.length) { command = args[i + 1]; i += 2; }
+        else if (a === "--notes" && i + 1 < args.length) { notes = args[i + 1]; i += 2; }
+        else if (a === "--out" && i + 1 < args.length) { outPath = args[i + 1]; i += 2; }
+        else if (a === "--endpoint" && i + 1 < args.length) { endpoint = args[i + 1]; i += 2; }
+        else if (a === "--token" && i + 1 < args.length) { token = args[i + 1]; i += 2; }
+        else if (a === "--md") { showMd = true; i += 1; }
+        else if (a === "--submit") { doSubmit = true; i += 1; }
+        else if (a === "-h" || a === "--help") { printHelp(); return; }
+        else { sys.fail(`Unknown run flag: ${a}`); return; }
+    }
+
+    if (url.trim() === "") {
+        sys.fail("Missing required --url http://127.0.0.1:8000 argument. Run `gizbench help` for usage.");
+        return;
+    }
+
+    let report: Runner.BenchReport;
+    try {
+        report = Runner.runSuite({
+            url, model, engine, engineVersion, quant, kvFormat, draftMethod,
+            suite, concs, apiKey, submitter, command, notes, quiet: false
+        });
+    } catch (e) {
+        sys.fail(`Benchmark failed: ${e}`);
+        return;
+    }
+
+    const encoded = Report.encodeReport(report);
+    if (outPath !== "") {
+        try {
+            sys.replaceFile(outPath, utf8(`${encoded}\n`));
+            sys.printError(`Wrote canonical JSON report to ${outPath}`);
+        } catch (e) {
+            sys.fail(`Could not write ${outPath}: ${e.message()}`);
+            return;
+        }
+    }
+
+    if (showMd) {
+        console.log(Report.renderMarkdown(report));
+    } else if (outPath === "") {
+        console.log(encoded);
+    } else {
+        console.log(Report.renderMarkdown(report));
+    }
+
+    if (doSubmit) {
+        try {
+            const receipts = Report.submitReport(report, endpoint, token);
+            if (!printReceipts(receipts)) { sys.exit(1); }
+        } catch (e) {
+            sys.fail(`Submission failed: ${e}`);
+        }
+    }
+}
+
+function cmdSubmit(args: Vec<string>): void {
+    let reportPath = "";
+    let endpoint = (sys.environment("GIZBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim();
+    let token = (sys.environment("GIZBENCH_TOKEN") ?? "").trim();
+
+    let i: i64 = 0;
+    while (i < args.length) {
+        const a = args[i];
+        if (a === "--endpoint" && i + 1 < args.length) { endpoint = args[i + 1]; i += 2; }
+        else if (a === "--token" && i + 1 < args.length) { token = args[i + 1]; i += 2; }
+        else if (a === "-h" || a === "--help") { printHelp(); return; }
+        else if (!a.startsWith("-") && reportPath === "") { reportPath = a; i += 1; }
+        else { sys.fail(`Unknown submit argument: ${a}`); return; }
+    }
+
+    if (reportPath === "") {
+        sys.fail("Usage: gizbench submit <report.json> [--endpoint https://bench.gizstack.com] [--token TOKEN]");
+        return;
+    }
+    if (!sys.exists(reportPath)) {
+        sys.fail(`Report file not found: ${reportPath}`);
+        return;
+    }
+    let raw = "";
+    try { raw = string(sys.readFile(reportPath)); } catch (e) { sys.fail(`Could not read ${reportPath}: ${e.message()}`); return; }
+    let report: Runner.BenchReport;
+    try { report = Report.parseReport(raw); } catch (e) { sys.fail(e); return; }
+    try {
+        const receipts = Report.submitReport(report, endpoint, token);
+        if (!printReceipts(receipts)) { sys.exit(1); }
+    } catch (e) {
+        sys.fail(`Submission failed: ${e}`);
+    }
+}
+
+function main(): void {
+    const args = sys.arguments();
+    if (args.length === 0) {
+        printHelp();
+        return;
+    }
+    const cmd = args[0];
+    const rest = args.slice(1, args.length);
+    if (cmd === "serve") { cmdServe(rest); }
+    else if (cmd === "run") { cmdRun(rest); }
+    else if (cmd === "submit") { cmdSubmit(rest); }
+    else if (cmd === "probe") { cmdProbe(rest); }
+    else if (cmd === "help" || cmd === "-h" || cmd === "--help") { printHelp(); }
+    else if (cmd === "--version" || cmd === "-V") { console.log(`gizbench ${VERSION}`); }
+    else { sys.fail(`Unknown command "${cmd}". Run \`gizbench help\` for usage.`); }
+}

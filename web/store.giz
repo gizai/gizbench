@@ -1,0 +1,685 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// GizBench persistence store: schema install, verified seeding, lossless JSON/JSONL import,
+// NDJSON open-data export, canonical normalization, physical sanity checks, deduplication,
+// outlier auto-flagging, community flagging, and admin moderation.
+import * as Model from "@giz/model/model";
+import * as Data from "@giz/model/data";
+import * as Query from "@giz/model/query";
+import * as JsonMod from "gizlang/json";
+import {Json} from "gizlang/json";
+import * as Security from "gizlang/security";
+import {
+    BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
+    validFlagReason, validSourceKind, validStatus
+} from "./schema.giz";
+import {seedModels, seedEngines, seedHardware, seedRuns} from "./seed.giz";
+
+export type SubmitInput = {
+    modelName: string;
+    modelHfRepo: string;
+    engineName: string;
+    engineVersion: string;
+    quant: string;
+    kvFormat: string;
+    draftMethod: string;
+    os: string;
+    osVersion: string;
+    backend: string;
+    gpuVendor: string;
+    gpuModel: string;
+    gpuArch: string;
+    gpuCount: i64;
+    vramPerGpuMib: i64;
+    cpuModel: string;
+    hostRamMib: i64;
+    topology: string;
+    workload: string;
+    suiteVersion: string;
+    promptTokens: i64;
+    cachedTokens: i64;
+    outputTokens: i64;
+    contextLen: i64;
+    slots: i64;
+    decodeSolo: f64;
+    decodeAgg: f64;
+    prefillTps: f64;
+    ttftMs: i64;
+    watts: i64;
+    tokPerW: f64;
+    exactPass: i64;
+    vramUsedMib: i64;
+    ramUsedMib: i64;
+    command: string;
+    notes: string;
+    submitter: string;
+    submitterId: string;
+    sourceKind: string;
+    sourceUrl: string;
+    measuredDay: string;
+    verified: bool;
+};
+
+export type SubmitResult = {
+    run: BenchRun;
+    duplicate: bool;
+    autoFlagged: bool;
+    totalRuns: i64;
+};
+
+/** Opens (or creates) a SQLite database at `dbPath` and installs all GizBench tables. */
+export function openDatabase(dbPath: string): Data.Db throws string {
+    try {
+        const db = Data.open(dbPath);
+        db.install([
+            Model.shape<BenchModel>(),
+            Model.shape<BenchEngine>(),
+            Model.shape<BenchHardware>(),
+            Model.shape<BenchRun>(),
+            Model.shape<BenchFlag>()
+        ]);
+        return db;
+    } catch (e) {
+        throw `failed to open benchmark database at ${dbPath}: ${e.message}`;
+    }
+}
+
+export function cleanText(raw: string, maxLen: i64): string {
+    let out = "";
+    for (const ch of raw.trim()) {
+        if (out.length >= maxLen) { break; }
+        if (ch === "<" || ch === ">" || ch === "\n" || ch === "\r" || ch === "\t") { out += " "; }
+        else { out += ch; }
+    }
+    return out.trim();
+}
+
+export function cleanCommand(raw: string, maxLen: i64): string {
+    let out = "";
+    for (const ch of raw.trim()) {
+        if (out.length >= maxLen) { break; }
+        if (ch === "\r" || ch === "\t" || ch === "\n") { out += " "; }
+        else { out += ch; }
+    }
+    return out.trim();
+}
+
+export function slugify(raw: string): string {
+    let out = "";
+    let prevDash = true;
+    for (const ch of raw.trim().toLowerCase()) {
+        const bs = utf8(ch);
+        const b = bs.length > 0 ? bs[0] : 0u;
+        const isAlnum = bs.length === 1 && ((b >= 97u && b <= 122u) || (b >= 48u && b <= 57u) || b === 46u);
+        if (isAlnum) {
+            out += ch;
+            prevDash = false;
+        } else if (!prevDash && out.byteLength > 0) {
+            out += "-";
+            prevDash = true;
+        }
+        if (out.byteLength >= 72) { break; }
+    }
+    while (out.endsWith("-") || out.endsWith(".")) { out = out.byteSlice(0, out.byteLength - 1); }
+    return out;
+}
+
+export function isoDay(ms: i64): string {
+    const secs = ms / 1000;
+    const days = secs / 86400;
+    const z = days + 719468;
+    const era = (z >= 0 ? z : z - 146096) / 146097;
+    const doe = z - era * 146097;
+    const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    const doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const mp = (5 * doy + 2) / 153;
+    const d = doy - (153 * mp + 2) / 5 + 1;
+    const m = mp + (mp < 10 ? 3 : -9);
+    if (m <= 2) { y += 1; }
+    const mm = m < 10 ? `0${m}` : `${m}`;
+    const dd = d < 10 ? `0${d}` : `${d}`;
+    return `${y}-${mm}-${dd}`;
+}
+
+export function canonicalOs(raw: string): string {
+    const lo = raw.trim().toLowerCase();
+    if (lo.includes("linux") || lo.includes("ubuntu") || lo.includes("debian") || lo.includes("arch") || lo.includes("fedora") || lo.includes("rhel")) { return "Linux"; }
+    if (lo.includes("win")) { return "Windows"; }
+    if (lo.includes("mac") || lo.includes("darwin") || lo.includes("osx")) { return "macOS"; }
+    return raw.trim() === "" ? "Linux" : cleanText(raw, 24);
+}
+
+export function canonicalBackend(raw: string, gpuModel: string): string {
+    const lo = raw.trim().toLowerCase();
+    if (lo.includes("cuda") || lo.includes("cublas") || lo.includes("tensorrt")) { return "CUDA"; }
+    if (lo.includes("hip") || lo.includes("rocm")) { return "ROCm/HIP"; }
+    if (lo.includes("metal") || lo.includes("mlx")) { return "Metal"; }
+    if (lo.includes("vulkan") || lo.includes("vk")) { return "Vulkan"; }
+    if (lo === "cpu") { return "CPU"; }
+    const g = gpuModel.toLowerCase();
+    if (g.includes("nvidia") || g.includes("rtx") || g.includes("gtx") || g.includes("h100") || g.includes("h200") || g.includes("a100") || g.includes("b200")) { return "CUDA"; }
+    if (g.includes("amd") || g.includes("radeon") || g.includes("mi300") || g.includes("mi355") || g.includes("strix")) { return "ROCm/HIP"; }
+    if (g.includes("apple") || g.includes("m1") || g.includes("m2") || g.includes("m3") || g.includes("m4") || g.includes("m5")) { return "Metal"; }
+    return raw.trim() === "" ? "CPU" : cleanText(raw, 16);
+}
+
+export function canonicalVendor(rawVendor: string, gpuModel: string, backend: string): string {
+    const v = rawVendor.trim().toLowerCase();
+    if (v.includes("nvidia")) { return "NVIDIA"; }
+    if (v.includes("amd") || v.includes("ati")) { return "AMD"; }
+    if (v.includes("apple")) { return "Apple"; }
+    if (v.includes("intel")) { return "Intel"; }
+    if (v === "cpu") { return "CPU"; }
+    const g = gpuModel.toLowerCase();
+    if (g.includes("nvidia") || g.includes("rtx") || g.includes("gtx") || g.includes("h100") || g.includes("h200") || g.includes("a100") || g.includes("b200") || g.includes("l40")) { return "NVIDIA"; }
+    if (g.includes("amd") || g.includes("radeon") || g.includes("mi250") || g.includes("mi300") || g.includes("mi355") || g.includes("strix")) { return "AMD"; }
+    if (g.includes("apple") || g.includes("m1") || g.includes("m2") || g.includes("m3") || g.includes("m4") || g.includes("m5")) { return "Apple"; }
+    if (g.includes("intel") || g.includes("arc")) { return "Intel"; }
+    if (backend === "CUDA") { return "NVIDIA"; }
+    if (backend === "ROCm/HIP") { return "AMD"; }
+    if (backend === "Metal") { return "Apple"; }
+    return "CPU";
+}
+
+export function canonicalEngineSlug(raw: string): string {
+    const lo = raw.trim().toLowerCase();
+    if (lo === "" || lo === "gizinfer" || lo === "gizlang" || lo === "giz" || lo === "@giz/llm" || lo.includes("gizinfer")) { return "gizinfer"; }
+    if (lo.includes("basalt")) { return "basalt"; }
+    if (lo.includes("llama.cpp") || lo.includes("llamacpp") || lo.includes("llama-server")) { return "llama.cpp"; }
+    if (lo.includes("vllm")) { return "vllm"; }
+    if (lo.includes("sglang")) { return "sglang"; }
+    if (lo.includes("strata")) { return "strata"; }
+    if (lo.includes("mlx")) { return "mlx"; }
+    if (lo.includes("ollama")) { return "ollama"; }
+    if (lo.includes("exllama") || lo.includes("tabbyapi")) { return "exllamav2"; }
+    if (lo.includes("tensorrt") || lo.includes("trt-llm") || lo.includes("trtllm")) { return "tensorrt-llm"; }
+    const s = slugify(raw);
+    return s === "" ? "custom" : s;
+}
+
+export function canonicalModelSlug(raw: string): string {
+    const clean = cleanText(raw, 120);
+    const lo = clean.toLowerCase();
+    if (lo.includes("qwen4-35b-a3b") || lo.includes("qwen4_35b_a3b")) { return "qwen4-35b-a3b"; }
+    if (lo.includes("qwen3.8-27b") || lo.includes("qwen3_8_27b")) { return "qwen3.8-27b"; }
+    if (lo.includes("gpt-oss-120b") || lo.includes("gpt_oss_120b")) { return "gpt-oss-120b"; }
+    if (lo.includes("gpt-oss-20b") || lo.includes("gpt_oss_20b")) { return "gpt-oss-20b"; }
+    if (lo.includes("deepseek-v4.1-flash") || lo.includes("deepseek_v41_flash")) { return "deepseek-v4.1-flash"; }
+    if (lo.includes("qwen3.5-9b")) { return "qwen3.5-9b"; }
+    if (lo.includes("qwen3.5-0.8b")) { return "qwen3.5-0.8b"; }
+    if (lo.includes("inkling-2-mini")) { return "inkling-2-mini"; }
+    const slash = clean.lastIndexOf("/");
+    const tail = slash >= 0 ? clean.slice(slash + 1, clean.length) : clean;
+    const s = slugify(tail);
+    return s === "" ? "custom-model" : s;
+}
+
+export function canonicalHardwareSlug(gpuModel: string, gpuCount: i64, vramPerGpuMib: i64, os: string, backend: string): string {
+    const lo = gpuModel.toLowerCase();
+    const g = Math.maxI64(1, gpuCount);
+    const osTag = slugify(os);
+    const beTag = backend === "ROCm/HIP" ? "hip" : slugify(backend);
+    if (g === 1 && osTag === "linux" && beTag === "cuda") {
+        if (lo.includes("5090") && !lo.includes("laptop")) { return "nvidia-rtx-5090-1x-32g-linux-cuda"; }
+        if (lo.includes("4090") && !lo.includes("laptop")) { return "nvidia-rtx-4090-1x-24g-linux-cuda"; }
+        if (lo.includes("4070 ti super")) { return "nvidia-rtx-4070-ti-super-1x-16g-linux-cuda"; }
+        if (lo.includes("4060") && lo.includes("laptop")) { return "nvidia-rtx-4060-laptop-1x-8g-linux-cuda"; }
+        if (lo.includes("h100 nvl")) { return "nvidia-h100-nvl-1x-94g-linux-cuda"; }
+    }
+    if (g === 1 && osTag === "linux" && beTag === "hip" && (lo.includes("8060s") || lo.includes("strix halo"))) {
+        return "amd-radeon-8060s-strix-halo-1x-uma-linux-hip";
+    }
+    if (g === 2 && osTag === "linux" && beTag === "cuda" && lo.includes("3090")) {
+        return "nvidia-rtx-3090-2x-48g-linux-cuda";
+    }
+    if (g === 1 && osTag === "macos" && beTag === "metal" && lo.includes("m4 pro") && vramPerGpuMib >= 45000 && vramPerGpuMib <= 52000) {
+        return "apple-m4-pro-1x-48g-macos-metal";
+    }
+    const gb = vramPerGpuMib > 0 ? Math.maxI64(1, (vramPerGpuMib + 512) / 1024) : 0;
+    const vramTag = gb > 0 ? `${gb}g` : "cpu";
+    return `${slugify(gpuModel)}-${g}x-${vramTag}-${osTag}-${beTag}`;
+}
+
+export function inferFamily(modelName: string): string {
+    const lo = modelName.toLowerCase();
+    if (lo.includes("qwen")) { return "Qwen"; }
+    if (lo.includes("deepseek")) { return "DeepSeek"; }
+    if (lo.includes("gpt-oss") || lo.includes("gpt_oss")) { return "GPT-OSS"; }
+    if (lo.includes("llama")) { return "Llama"; }
+    if (lo.includes("gemma")) { return "Gemma"; }
+    if (lo.includes("mistral") || lo.includes("mixtral")) { return "Mistral"; }
+    if (lo.includes("inkling")) { return "Inkling"; }
+    if (lo.includes("glm")) { return "GLM"; }
+    if (lo.includes("phi")) { return "Phi"; }
+    return "Other";
+}
+
+function toX10(v: f64): i64 {
+    if (!(v > 0.0)) { return 0; }
+    return i64(Math.round(v * 10.0));
+}
+
+function validFloat(v: f64, maxVal: f64): bool {
+    return v >= 0.0 && v <= maxVal;
+}
+
+function dedupFingerprint(
+    sourceKind: string, engineSlug: string, engineVersion: string, modelSlug: string,
+    hardwareSlug: string, quant: string, kvFormat: string, draftMethod: string, workload: string,
+    slots: i64, soloX10: i64, aggX10: i64, prefillX10: i64, ttftMs: i64
+): string {
+    const raw = `${sourceKind}|${engineSlug}|${engineVersion.toLowerCase()}|${modelSlug}|${hardwareSlug}|${quant.toLowerCase()}|${kvFormat.toLowerCase()}|${draftMethod.toLowerCase()}|${workload}|${slots}|${soloX10}|${aggX10}|${prefillX10}|${ttftMs}`;
+    return Security.digest(utf8(raw)).byteSlice(0, 32);
+}
+
+/** Seeds verified datasets and optionally imports a JSON/JSONL runs dump file idempotently. */
+export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws string {
+    try {
+        db.insertAll<BenchModel>(seedModels(), Query.Existing.keep());
+        db.insertAll<BenchEngine>(seedEngines(), Query.Existing.keep());
+        db.insertAll<BenchHardware>(seedHardware(), Query.Existing.keep());
+        db.insertAll<BenchRun>(seedRuns(), Query.Existing.keep());
+    } catch (e) {
+        throw `benchmark seed failed: ${e.message}`;
+    }
+    if (importPath.trim() !== "") {
+        return importRunsFile(db, importPath.trim());
+    }
+    return 0;
+}
+
+function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
+    // Handles BOTH rich exported format ({id, model_slug, model, gpu_model, ...})
+    // AND legacy flat /monitor format ({ts, day, gpu, model, c1_tps, peak_tps, ...}).
+    const existingIdRaw = cleanText(r.field("id").text(), 96);
+    const gpu = cleanText(r.field("gpu_model").text() !== "" ? r.field("gpu_model").text() : r.field("gpu").text(), 96);
+    const modelRaw = cleanText(r.field("model").text(), 120);
+    if (gpu === "" || modelRaw === "") { return 0; }
+
+    const os = canonicalOs(r.field("os").text());
+    const backend = canonicalBackend(r.field("backend").text(), gpu);
+    const vendor = canonicalVendor(r.field("gpu_vendor").text(), gpu, backend);
+    const gpuArch = cleanText(r.field("gpu_arch").text(), 32);
+    const gpuCount = Math.maxI64(1, Math.minI64(16, r.field("gpu_count").integerOr(1)));
+    const vramPerMib = r.field("vram_per_gpu_mib").integerOr(
+        r.field("vram_gb").numberOr(0.0) > 0.0 ? i64(Math.round(r.field("vram_gb").numberOr(0.0) * 1024.0)) : 0
+    );
+    const vramTotalMib = r.field("vram_total_mib").integerOr(vramPerMib * gpuCount);
+    const modelSlug = cleanText(r.field("model_slug").text(), 72) !== ""
+        ? cleanText(r.field("model_slug").text(), 72)
+        : canonicalModelSlug(modelRaw);
+    const engineName = cleanText(r.field("engine").text() !== "" ? r.field("engine").text() : "GizInfer", 60);
+    const engineSlug = cleanText(r.field("engine_slug").text(), 72) !== ""
+        ? cleanText(r.field("engine_slug").text(), 72)
+        : canonicalEngineSlug(engineName);
+    const hwSlug = cleanText(r.field("hardware_slug").text(), 80) !== ""
+        ? cleanText(r.field("hardware_slug").text(), 80)
+        : canonicalHardwareSlug(gpu, gpuCount, vramPerMib, os, backend);
+
+    const ts = r.field("created").integerOr(r.field("ts").integerOr(sys.time()));
+    const dayRaw = cleanText(r.field("measured_day").text() !== "" ? r.field("measured_day").text() : r.field("day").text(), 16);
+    const day = dayRaw !== "" ? dayRaw : isoDay(ts);
+    const notes = cleanText(r.field("notes").text() !== "" ? r.field("notes").text() : r.field("note").text(), 600);
+    const slots = Math.maxI64(1, Math.minI64(1024, r.field("slots").integerOr(r.field("peak_c").integerOr(1))));
+    const soloVal = r.field("decode_solo_tps").numberOr(r.field("c1_tps").numberOr(0.0));
+    const aggVal = r.field("decode_agg_tps").numberOr(r.field("peak_tps").numberOr(0.0));
+    const preVal = r.field("prefill_tps").numberOr(0.0);
+    const soloX10 = soloVal > 0.0 ? toX10(soloVal) : (slots === 1 ? toX10(aggVal) : toX10(aggVal / f64(slots)));
+    const aggX10 = aggVal > 0.0 ? toX10(aggVal) : soloX10;
+    const prefillX10 = toX10(preVal);
+    const ttftMs = Math.maxI64(0, r.field("ttft_ms").integerOr(0));
+    const watts = Math.maxI64(0, r.field("watts").integerOr(0));
+    let tokPerWX10 = toX10(r.field("tok_per_w").numberOr(0.0));
+    if (tokPerWX10 === 0 && watts > 0 && aggX10 > 0) {
+        tokPerWX10 = i64(Math.round(f64(aggX10) / f64(watts)));
+    }
+    const exactPass = r.field("exact_pass").integerOr(0);
+
+    const id = existingIdRaw !== ""
+        ? existingIdRaw
+        : `legacy-${Security.digest(utf8(`${idx}|${ts}|${day}|${gpu}|${modelRaw}|${soloX10}|${aggX10}|${slots}|${ttftMs}|${notes}`)).byteSlice(0, 16)}`;
+
+    const workloadRaw = cleanText(r.field("workload").text(), 32);
+    const workload = workloadRaw !== ""
+        ? workloadRaw
+        : (slots >= 32 ? "parallel-32x" : slots >= 16 ? "parallel-16x" : slots >= 8 ? "parallel-8x" : slots >= 4 ? "parallel-4x" : "solo-prose");
+
+    const srcRaw = cleanText(r.field("source_kind").text(), 24);
+    const sourceKind = validSourceKind(srcRaw) ? srcRaw : "monitor";
+    const statusRaw = cleanText(r.field("status").text(), 24);
+    const status = validStatus(statusRaw) ? statusRaw : "unverified";
+    const engineVersion = cleanText(r.field("engine_version").text() !== "" ? r.field("engine_version").text() : "gizlang (legacy /monitor)", 64);
+    const quant = cleanText(r.field("quant").text() !== "" ? r.field("quant").text() : "NVFP4", 32);
+    const kvFormat = cleanText(r.field("kv_format").text() !== "" ? r.field("kv_format").text() : "auto", 32);
+    const draftMethod = cleanText(r.field("draft_method").text() !== "" ? r.field("draft_method").text() : "auto", 48);
+    const suiteVersion = cleanText(r.field("suite_version").text(), 32);
+    const hfRepo = cleanText(r.field("hf_repo").text() !== "" ? r.field("hf_repo").text() : (modelRaw.includes("/") ? modelRaw : ""), 140);
+    const command = cleanCommand(r.field("command").text() !== "" ? r.field("command").text() : `giz serve ${modelRaw}`, 400);
+    const modNote = cleanText(r.field("moderation_note").text(), 300);
+
+    try {
+        const exists = db.from<BenchRun>().filter((it) => it.id === id).first();
+        if (exists !== undefined) { return 0; }
+        db.insertAll<BenchModel>([{
+            slug: modelSlug, name: modelRaw, family: cleanText(r.field("model_family").text(), 32) !== "" ? cleanText(r.field("model_family").text(), 32) : inferFamily(modelRaw),
+            architecture: "Unknown", paramsTotalM: 0, paramsActiveM: 0, hfRepo,
+            contextMax: r.field("context_len").integerOr(0), notes: "Imported benchmark model.", created: ts, updated: ts
+        }], Query.Existing.keep());
+        db.insertAll<BenchEngine>([{
+            slug: engineSlug, name: engineName, license: "Unknown", website: "",
+            runtimeStack: "Imported engine", backends: backend, osList: os,
+            pros: "", cons: "", installCmd: "", created: ts, updated: ts
+        }], Query.Existing.keep());
+        db.insertAll<BenchHardware>([{
+            slug: hwSlug, os, osVersion: cleanText(r.field("os_version").text(), 48), backend,
+            gpuVendor: vendor, gpuModel: gpu, gpuArch, gpuCount, vramPerGpuMib: vramPerMib, vramTotalMib,
+            cpuModel: cleanText(r.field("cpu_model").text(), 80), hostRamMib: r.field("host_ram_mib").integerOr(0),
+            topology: cleanText(r.field("topology").text(), 120), created: ts, updated: ts
+        }], Query.Existing.keep());
+        db.insert<BenchRun>({
+            id, modelSlug, engineSlug, hardwareSlug: hwSlug, engineVersion, quant, kvFormat, draftMethod,
+            workload, suiteVersion,
+            promptTokens: r.field("prompt_tokens").integerOr(0),
+            cachedTokens: r.field("cached_tokens").integerOr(0),
+            outputTokens: r.field("output_tokens").integerOr(0),
+            contextLen: r.field("context_len").integerOr(0),
+            slots, decodeSoloX10: soloX10, decodeAggX10: aggX10, prefillX10, ttftMs,
+            watts, tokPerWX10, exactPass,
+            vramUsedMib: r.field("vram_used_mib").integerOr(0),
+            ramUsedMib: r.field("ram_used_mib").integerOr(0),
+            command, notes: notes === "" ? "Imported benchmark run." : notes,
+            submitter: cleanText(r.field("submitter").text(), 60),
+            submitterId: cleanText(r.field("submitter_id").text(), 120),
+            sourceKind, sourceUrl: cleanText(r.field("source_url").text(), 240),
+            status, flagCount: r.field("flag_count").integerOr(0),
+            moderationNote: modNote, moderatedBy: status === "verified" ? "import" : "",
+            moderatedAt: status === "verified" ? ts : 0,
+            dedupHash: `import:${id}`, measuredDay: day, created: ts, updated: ts
+        });
+        return 1;
+    } catch (e) {
+        throw `failed importing run #${idx} (${id}): ${e.message}`;
+    }
+}
+
+/** Idempotently imports runs from a JSON dump (`{runs:[...]}`, `[...]`) or JSONL/NDJSON file, preserving original IDs, status, notes, hardware, and timestamps. */
+export function importRunsFile(db: Data.Db, path: string): i64 throws string {
+    if (path === "" || !sys.exists(path)) { return 0; }
+    let rawText = "";
+    try { rawText = string(sys.readFile(path)); } catch (e) { throw `could not read import file ${path}: ${e.message()}`; }
+    const trimmed = rawText.trim();
+    if (trimmed === "") { return 0; }
+    let imported: i64 = 0;
+
+    // Try full JSON parse first ({runs: [...]} or [...]).
+    const whole: Option<Json> = JsonMod.parse(trimmed).maybe();
+    if (whole !== undefined) {
+        const doc = whole!;
+        let list: Vec<Json> = [];
+        if (doc.isArray()) {
+            list = doc.list();
+        } else if (doc.isObject()) {
+            const runs = doc.field("runs").list();
+            list = runs.length > 0 ? runs : [doc];
+        }
+        for (const i of range(0, list.length)) {
+            imported += importOneRunRecord(db, list[i], i);
+        }
+        return imported;
+    }
+
+    // Fallback: JSONL / NDJSON (one JSON object per line).
+    const lines = trimmed.split("\n");
+    for (const i of range(0, lines.length)) {
+        const line = lines[i].trim();
+        if (line === "") { continue; }
+        const parsed: Option<Json> = JsonMod.parse(line).maybe();
+        if (parsed !== undefined && parsed!.isObject()) {
+            imported += importOneRunRecord(db, parsed!, i);
+        }
+    }
+    return imported;
+}
+
+function validateMetrics(raw: SubmitInput): { solo: f64; agg: f64; sourceUrl: string; } throws string {
+    if (raw.gpuCount < 1 || raw.gpuCount > 16) { throw "GPU count must be between 1 and 16."; }
+    if (raw.vramPerGpuMib < 0 || raw.vramPerGpuMib > 1048576) { throw "VRAM per GPU out of valid range."; }
+    if (raw.hostRamMib < 0 || raw.hostRamMib > 16777216) { throw "Host RAM out of valid range."; }
+    if (raw.slots < 1 || raw.slots > 1024) { throw "Concurrency slots must be between 1 and 1,024."; }
+    if (raw.contextLen < 0 || raw.contextLen > 10000000) { throw "Context length out of valid range."; }
+    if (raw.promptTokens < 0 || raw.promptTokens > 10000000 || raw.outputTokens < 0 || raw.outputTokens > 1000000 || raw.cachedTokens < 0 || raw.cachedTokens > 10000000) {
+        throw "Token counts out of valid range.";
+    }
+    if (!validFloat(raw.decodeSolo, 25000.0)) { throw "Solo decode tok/s must be between 0 and 25,000."; }
+    if (!validFloat(raw.decodeAgg, 500000.0)) { throw "Aggregate decode tok/s must be between 0 and 500,000."; }
+    if (!validFloat(raw.prefillTps, 2000000.0)) { throw "Prefill tok/s must be between 0 and 2,000,000."; }
+    if (raw.ttftMs < 0 || raw.ttftMs > 600000) { throw "TTFT must be between 0 and 600,000 ms."; }
+    if (raw.watts < 0 || raw.watts > 20000) { throw "Power draw (watts) must be between 0 and 20,000 W."; }
+    if (!validFloat(raw.tokPerW, 10000.0)) { throw "tok/s/W out of valid range."; }
+    if (raw.vramUsedMib < 0 || raw.vramUsedMib > 8388608 || raw.ramUsedMib < 0 || raw.ramUsedMib > 16777216) {
+        throw "Memory usage out of valid range.";
+    }
+    let solo = raw.decodeSolo;
+    let agg = raw.decodeAgg;
+    if (raw.slots === 1 && solo > 0.0 && agg === 0.0) { agg = solo; }
+    if (raw.slots === 1 && agg > 0.0 && solo === 0.0) { solo = agg; }
+    if (raw.slots > 1 && agg > 0.0 && solo === 0.0) { solo = agg / f64(raw.slots); }
+    if (solo <= 0.0 && agg <= 0.0 && raw.prefillTps <= 0.0) {
+        throw "At least one positive throughput metric (decode or prefill tok/s) is required.";
+    }
+    if (raw.slots === 1 && solo > 0.0 && agg > solo * 1.25) {
+        throw "Inconsistent metrics: when slots=1, aggregate tok/s cannot exceed solo tok/s.";
+    }
+    if (raw.slots > 1 && solo > 0.0 && agg > solo * f64(raw.slots) * 1.25) {
+        throw "Inconsistent metrics: aggregate tok/s exceeds slots × solo tok/s.";
+    }
+    const sourceUrl = cleanText(raw.sourceUrl, 240);
+    if (sourceUrl !== "" && !sourceUrl.startsWith("https://") && !sourceUrl.startsWith("http://")) {
+        throw "Evidence URL must start with https:// or http://.";
+    }
+    return { solo, agg, sourceUrl };
+}
+
+function isStatisticalOutlier(
+    db: Data.Db, modelSlug: string, hwSlug: string, workload: string,
+    soloX10: i64, aggX10: i64, prefillX10: i64
+): bool throws string {
+    let peers: Vec<BenchRun> = [];
+    try {
+        peers = db.from<BenchRun>()
+            .filter((it) => it.modelSlug === modelSlug && it.hardwareSlug === hwSlug && it.status === "verified")
+            .rows();
+    } catch (e) { throw `Could not check baselines: ${e.message}`; }
+    let maxSolo: i64 = 0;
+    let maxAgg: i64 = 0;
+    let maxPre: i64 = 0;
+    for (const p of peers) {
+        if (p.workload === workload) {
+            if (p.decodeSoloX10 > maxSolo) { maxSolo = p.decodeSoloX10; }
+            if (p.decodeAggX10 > maxAgg) { maxAgg = p.decodeAggX10; }
+            if (p.prefillX10 > maxPre) { maxPre = p.prefillX10; }
+        }
+    }
+    const soloOutlier = maxSolo > 0 && soloX10 > maxSolo * 3;
+    const aggOutlier = maxAgg > 0 && aggX10 > maxAgg * 3;
+    const preOutlier = maxPre > 0 && prefillX10 > maxPre * 3;
+    const extremeSolo = soloX10 > 50000 && !modelSlug.includes("0.8b") && !modelSlug.includes("1b");
+    return soloOutlier || aggOutlier || preOutlier || extremeSolo;
+}
+
+/** Validates, deduplicates, checks physical outliers, and persists a benchmark submission. */
+export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bool): SubmitResult throws string {
+    const modelName = cleanText(raw.modelName, 120);
+    const engineName = cleanText(raw.engineName === "" ? "GizInfer" : raw.engineName, 60);
+    const gpuModel = cleanText(raw.gpuModel, 96);
+    if (modelName === "" || gpuModel === "" || engineName === "") {
+        throw "Model, engine, and GPU model are required.";
+    }
+    const checked = validateMetrics(raw);
+    const os = canonicalOs(raw.os);
+    const backend = canonicalBackend(raw.backend, gpuModel);
+    const vendor = canonicalVendor(raw.gpuVendor, gpuModel, backend);
+    const modelSlug = canonicalModelSlug(modelName);
+    const engineSlug = canonicalEngineSlug(engineName);
+    const hwSlug = canonicalHardwareSlug(gpuModel, raw.gpuCount, raw.vramPerGpuMib, os, backend);
+    const quant = cleanText(raw.quant === "" ? "Unknown" : raw.quant, 32);
+    const kvFormat = cleanText(raw.kvFormat === "" ? "auto" : raw.kvFormat, 32);
+    const draftMethod = cleanText(raw.draftMethod === "" ? "none" : raw.draftMethod, 48);
+    const engineVersion = cleanText(raw.engineVersion, 64);
+    const workload = cleanText(raw.workload === "" ? (raw.slots > 1 ? `parallel-${raw.slots}x` : "solo-prose") : raw.workload, 32);
+    const suiteVersion = cleanText(raw.suiteVersion, 32);
+    const srcKind = trustedAdmin && validSourceKind(raw.sourceKind)
+        ? raw.sourceKind
+        : (raw.sourceKind === "monitor" || raw.sourceKind === "cli" ? raw.sourceKind : "community");
+    const soloX10 = toX10(checked.solo);
+    const aggX10 = toX10(checked.agg);
+    const prefillX10 = toX10(raw.prefillTps);
+    let tokPerWX10 = toX10(raw.tokPerW);
+    if (tokPerWX10 === 0 && raw.watts > 0 && aggX10 > 0) {
+        tokPerWX10 = i64(Math.round(f64(aggX10) / f64(raw.watts)));
+    }
+    const exactPass: i64 = raw.exactPass > 0 ? 1 : (raw.exactPass < 0 ? -1 : 0);
+
+    const dedup = dedupFingerprint(
+        srcKind, engineSlug, engineVersion, modelSlug, hwSlug, quant, kvFormat, draftMethod, workload,
+        raw.slots, soloX10, aggX10, prefillX10, raw.ttftMs
+    );
+
+    let existing: Option<BenchRun> = undefined;
+    try {
+        existing = db.from<BenchRun>().filter((it) => it.dedupHash === dedup && it.status !== "removed").first();
+    } catch (e) { throw `Could not check duplicate benchmark: ${e.message}`; }
+    if (existing !== undefined) {
+        if (srcKind === "monitor") {
+            let total: i64 = 1;
+            try { total = db.from<BenchRun>().filter((it) => it.status !== "removed").count(); } catch {}
+            return { run: existing!, duplicate: true, autoFlagged: existing!.status === "flagged", totalRuns: total };
+        }
+        throw "An identical benchmark submission already exists.";
+    }
+
+    let status = trustedAdmin && raw.verified ? "verified" : "unverified";
+    let modNote = "";
+    let autoFlagged = false;
+    if (!trustedAdmin && isStatisticalOutlier(db, modelSlug, hwSlug, workload, soloX10, aggX10, prefillX10)) {
+        status = "flagged";
+        modNote = "Auto-flagged outlier (>3x verified baseline or extreme decode speed) pending admin review.";
+        autoFlagged = true;
+    }
+
+    const hfRepo = cleanText(raw.modelHfRepo !== "" ? raw.modelHfRepo : (modelName.includes("/") ? modelName : ""), 140);
+    const id = `run-${Data.newKey()}`;
+    const day = cleanText(raw.measuredDay, 16) !== "" ? cleanText(raw.measuredDay, 16) : isoDay(now);
+    const rec: BenchRun = {
+        id, modelSlug, engineSlug, hardwareSlug: hwSlug, engineVersion, quant, kvFormat, draftMethod,
+        workload, suiteVersion, promptTokens: raw.promptTokens, cachedTokens: raw.cachedTokens,
+        outputTokens: raw.outputTokens, contextLen: raw.contextLen, slots: raw.slots,
+        decodeSoloX10: soloX10, decodeAggX10: aggX10, prefillX10, ttftMs: raw.ttftMs,
+        watts: raw.watts, tokPerWX10, exactPass,
+        vramUsedMib: raw.vramUsedMib, ramUsedMib: raw.ramUsedMib,
+        command: cleanCommand(raw.command, 400),
+        notes: cleanText(raw.notes, 600),
+        submitter: cleanText(raw.submitter, 60),
+        submitterId: cleanText(raw.submitterId, 120),
+        sourceKind: srcKind, sourceUrl: checked.sourceUrl, status, flagCount: 0,
+        moderationNote: modNote, moderatedBy: trustedAdmin && raw.verified ? "admin" : "",
+        moderatedAt: trustedAdmin && raw.verified ? now : 0,
+        dedupHash: dedup, measuredDay: day, created: now, updated: now
+    };
+    try {
+        db.insertAll<BenchModel>([{
+            slug: modelSlug, name: modelName, family: inferFamily(modelName), architecture: "Community",
+            paramsTotalM: 0, paramsActiveM: 0, hfRepo, contextMax: raw.contextLen, notes: "",
+            created: now, updated: now
+        }], Query.Existing.keep());
+        db.insertAll<BenchEngine>([{
+            slug: engineSlug, name: engineName, license: "Unknown", website: "",
+            runtimeStack: "Community submitted engine", backends: backend, osList: os,
+            pros: "", cons: "", installCmd: "", created: now, updated: now
+        }], Query.Existing.keep());
+        db.insertAll<BenchHardware>([{
+            slug: hwSlug, os, osVersion: cleanText(raw.osVersion, 48), backend, gpuVendor: vendor,
+            gpuModel, gpuArch: cleanText(raw.gpuArch, 32), gpuCount: raw.gpuCount,
+            vramPerGpuMib: raw.vramPerGpuMib, vramTotalMib: raw.vramPerGpuMib * raw.gpuCount,
+            cpuModel: cleanText(raw.cpuModel, 80), hostRamMib: raw.hostRamMib,
+            topology: cleanText(raw.topology, 120), created: now, updated: now
+        }], Query.Existing.keep());
+        db.insert<BenchRun>(rec);
+        const total = db.from<BenchRun>().filter((it) => it.status !== "removed").count();
+        return { run: rec, duplicate: false, autoFlagged, totalRuns: total };
+    } catch (e) {
+        throw `Could not save benchmark: ${e.message}`;
+    }
+}
+
+/** Records a community flag against a suspicious run; 2+ distinct flags auto-flag an unverified run. */
+export function flagRun(
+    db: Data.Db, runId: string, reason: string, detail: string, reporterHash: string, now: i64
+): { flagCount: i64; status: string; } throws string {
+    const cleanReason = validFlagReason(reason) ? reason : "impossible-speed";
+    const cleanDetail = cleanText(detail, 400);
+    let found: Option<BenchRun> = undefined;
+    let already: Option<BenchFlag> = undefined;
+    try {
+        found = db.from<BenchRun>().filter((it) => it.id === runId).first();
+        already = db.from<BenchFlag>()
+            .filter((it) => it.runId === runId && it.reporterHash === reporterHash && it.resolved === false)
+            .first();
+    } catch (e) { throw `Could not look up benchmark run: ${e.message}`; }
+    if (found === undefined || found!.status === "removed") {
+        throw "Benchmark run not found.";
+    }
+    if (already !== undefined) {
+        throw "You have already reported this benchmark run.";
+    }
+    const newCount = found!.flagCount + 1;
+    let nextStatus = found!.status;
+    let nextNote = found!.moderationNote;
+    if (nextStatus === "unverified" && newCount >= 2) {
+        nextStatus = "flagged";
+        nextNote = nextNote === "" ? "Auto-flagged after multiple user reports." : nextNote;
+    }
+    try {
+        db.insert<BenchFlag>({
+            id: `flg-${Data.newKey()}`, runId, reason: cleanReason, detail: cleanDetail,
+            reporterHash, resolved: false, created: now
+        });
+        db.from<BenchRun>().filter((it) => it.id === runId).update(() => ({
+            flagCount: newCount, status: nextStatus, moderationNote: nextNote, updated: now
+        }));
+        return { flagCount: newCount, status: nextStatus };
+    } catch (e) {
+        throw `Could not record report: ${e.message}`;
+    }
+}
+
+/** Admin moderation action: verify, unverify, flag, remove (takedown), or restore a run. */
+export function moderateRun(
+    db: Data.Db, runId: string, action: string, note: string, moderator: string, now: i64
+): BenchRun throws string {
+    let nextStatus = "";
+    if (action === "verify") { nextStatus = "verified"; }
+    else if (action === "unverify" || action === "restore") { nextStatus = "unverified"; }
+    else if (action === "flag") { nextStatus = "flagged"; }
+    else if (action === "remove") { nextStatus = "removed"; }
+    else { throw "Invalid moderation action (expected verify, unverify, flag, remove, or restore)."; }
+    const cleanNote = cleanText(note, 300);
+    let found: Option<BenchRun> = undefined;
+    try {
+        found = db.from<BenchRun>().filter((it) => it.id === runId).first();
+    } catch (e) { throw `Could not load benchmark run: ${e.message}`; }
+    if (found === undefined) { throw "Benchmark run not found."; }
+    try {
+        db.from<BenchRun>().filter((it) => it.id === runId).update(() => ({
+            status: nextStatus, moderationNote: cleanNote, moderatedBy: moderator, moderatedAt: now, updated: now
+        }));
+        if (nextStatus === "verified" || nextStatus === "removed") {
+            db.from<BenchFlag>().filter((it) => it.runId === runId && it.resolved === false).update(() => ({ resolved: true }));
+        }
+        return db.from<BenchRun>().filter((it) => it.id === runId).first()!;
+    } catch (e) {
+        throw `Moderation failed: ${e.message}`;
+    }
+}

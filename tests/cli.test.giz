@@ -1,0 +1,112 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Unit and integration tests for GizBench CLI: suite-v1 correctness gates, hardware probe,
+// OpenAI SSE streaming runner against an embedded local mock server, and report encoding.
+import {expect, test} from "gizlang/test";
+import * as Http from "gizlang/http";
+import {Request, Response, Header} from "gizlang/http";
+import * as Task from "gizlang/task";
+import * as Suite from "../workloads/suite_v1.giz";
+import * as Probe from "../cli/probe.giz";
+import * as Runner from "../cli/runner.giz";
+import * as Report from "../cli/report.giz";
+
+test("suite-v1 correctness verifiers pass valid outputs and reject gibberish", () => {
+    const gates = Suite.correctnessGates(false);
+    expect(gates.length).toBe(3);
+
+    expect(Suite.verifyGate(gates[0], "482").passed).toBe(true);
+    expect(Suite.verifyGate(gates[0], "!!!!!!!!").passed).toBe(false);
+
+    const goodJson = `{"engine":"gizinfer","status":"ok","count":42}`;
+    expect(Suite.verifyGate(gates[1], goodJson).passed).toBe(true);
+    expect(Suite.verifyGate(gates[1], "not json at all").passed).toBe(false);
+
+    expect(Suite.verifyGate(gates[2], "The code is ALPHA-QUARTZ-88.").passed).toBe(true);
+    expect(Suite.verifyGate(gates[2], "I do not know.").passed).toBe(false);
+});
+
+test("hardware probe returns structured host profile", () => {
+    const hw = Probe.probeHardware();
+    expect(hw.os !== "").toBe(true);
+    expect(hw.backend !== "").toBe(true);
+    expect(hw.gpuModel !== "").toBe(true);
+    const txt = Probe.formatHardwareText(hw);
+    expect(txt.includes("OS:")).toBe(true);
+    const j = Probe.hardwareToJson(hw);
+    expect(j.field("os").text()).toBe(hw.os);
+});
+
+test("CLI runner measures TTFT/toks and passes gates against a local OpenAI SSE mock server", () => {
+    const listener = sys.listen("127.0.0.1", 0);
+    const port = listener.port();
+    const serverTask = Task.spawn((): i64 => {
+        try {
+            Http.serve(listener, (req: Request): Response => {
+                const path = Http.pathOf(req);
+                if (path === "/v1/models") {
+                    return Http.json(200, utf8(`{"object":"list","data":[{"id":"mock-qwen4-nv4"}]}`));
+                }
+                if (path === "/v1/chat/completions") {
+                    const bodyText = string(req.body);
+                    let reply = "A deterministic streaming test answer for local LLM benchmark validation.";
+                    if (bodyText.includes("17 * 23")) { reply = "482"; }
+                    else if (bodyText.includes("strict JSON") || bodyText.includes("JSON object")) {
+                        reply = `{"engine":"mock","status":"ok","count":42}`;
+                    } else if (bodyText.includes("ALPHA-QUARTZ-88")) {
+                        reply = "ALPHA-QUARTZ-88";
+                    }
+                    const sse = [
+                        `data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":${JSON.stringify(reply)}}}]}`,
+                        `data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":32,"completion_tokens":48,"total_tokens":80}}`,
+                        `data: [DONE]`,
+                        ""
+                    ].join("\n\n");
+                    return {
+                        status: 200,
+                        headers: [Header("content-type", "text/event-stream")],
+                        body: utf8(sse)
+                    };
+                }
+                return Http.text(404, "not found");
+            });
+        } catch {}
+        return 0;
+    });
+
+    try {
+        const report = Runner.runSuite({
+            url: `http://127.0.0.1:${port}`,
+            model: "",
+            engine: "mock-engine",
+            engineVersion: "1.0.0",
+            quant: "NVFP4",
+            kvFormat: "fp8",
+            draftMethod: "none",
+            suite: "quick",
+            concs: [],
+            apiKey: "",
+            submitter: "ci-test",
+            command: "mock-server",
+            notes: "mock sse test",
+            quiet: true
+        });
+        expect(report.suiteVersion).toBe(Suite.SUITE_VERSION);
+        expect(report.model).toBe("mock-qwen4-nv4");
+        expect(report.exactPass).toBe(1);
+        expect(report.runs.length >= 3).toBe(true);
+        expect(report.runs[0].decodeSoloTps > 0.0).toBe(true);
+
+        const encoded = Report.encodeReport(report);
+        const parsed = Report.parseReport(encoded);
+        expect(parsed.model).toBe("mock-qwen4-nv4");
+        expect(parsed.runs.length).toBe(report.runs.length);
+        const md = Report.renderMarkdown(report);
+        expect(md.includes("GizBench")).toBe(true);
+        expect(md.includes("mock-qwen4-nv4")).toBe(true);
+    } finally {
+        listener.dispose();
+        void(serverTask);
+    }
+});

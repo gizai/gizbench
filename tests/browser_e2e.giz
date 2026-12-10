@@ -1,0 +1,104 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Real Chrome CDP E2E verification for standalone GizBench web UI (desktop 1440px light/dark + mobile 390px).
+// Usage: GIZLANG_LOCAL=1 GIZLANG_BROWSER=/usr/bin/google-chrome giz run tests/browser_e2e.giz
+import * as Http from "gizlang/http";
+import * as Task from "gizlang/task";
+import {Json} from "gizlang/json";
+import * as Cdp from "@giz/tools/browser/cdp";
+import {Browser} from "@giz/tools/browser/cdp";
+import * as Store from "../web/store.giz";
+import * as Auth from "../web/auth.giz";
+import * as WebHttp from "../web/http.giz";
+
+const HOST = "gizbench.localhost";
+
+function verifyDesktop(b: mut Browser): void throws string {
+    for (const path of ["/", "/?view=matrix", "/advisor?model=qwen4-35b-a3b", "/submit", "/cli"]) {
+        b.goto(`http://${HOST}${path}`);
+        b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
+        b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
+        const h1 = b.eval("document.querySelector('h1').textContent.trim()").valueOr(Json.string("")).text();
+        console.log(`desktop ok ${path} -> "${h1}"`);
+    }
+
+    // Verify interactive dark/light theme toggle
+    b.goto(`http://${HOST}/`);
+    b.until("!!document.querySelector('[data-theme-toggle]')", 20000);
+    b.tap("[data-theme-toggle]");
+    b.require("document.documentElement.getAttribute('data-theme') === 'dark' || document.documentElement.getAttribute('data-theme') === 'light'");
+
+    // Verify 35976fdf2 RTX 5090 run and Matrix cells render cleanly
+    b.goto(`http://${HOST}/?model=qwen4-35b-a3b&sort=agg`);
+    b.until("document.querySelectorAll('table tbody tr').length >= 5", 20000);
+    b.require("document.body.innerText.includes('9,170')");
+
+    // Verify run detail page
+    const href = b.eval("document.querySelector('a[href^=\"/runs/\"]').getAttribute('href')").valueOr(Json.string("")).text();
+    if (!href.startsWith("/runs/")) { throw `missing /runs/ link: ${href}`; }
+    b.goto(`http://${HOST}${href}`);
+    b.until("!!document.querySelector('h1')", 20000);
+    b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
+    console.log(`detail ok ${href}`);
+}
+
+function verifyMobile(b: mut Browser): void throws string {
+    for (const path of ["/", "/advisor?model=qwen4-35b-a3b", "/cli"]) {
+        b.goto(`http://${HOST}${path}`);
+        b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
+        b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
+        console.log(`mobile 390px ok ${path}`);
+    }
+}
+
+function main(): i64 {
+    const tmp = `/tmp/gizbench-e2e-${sys.time()}`;
+    sys.makeDirectories(tmp);
+    const dbPath = `${tmp}/bench.db`;
+    const db = Store.openDatabase(dbPath);
+    Store.bootstrap(db, "");
+    const listener = sys.listen("127.0.0.1", 0);
+    const port = listener.port();
+    const origin = `http://${HOST}`;
+    const cfg: Auth.AuthConfig = {
+        origin,
+        secure: false,
+        secret: utf8("e2e-test-secret-key-0123456789abcdef"),
+        oidcIssuer: "https://gizstack.com",
+        oidcAuthorize: "https://gizstack.com/oauth/authorize",
+        oidcToken: "https://gizstack.com/oauth/token",
+        oidcClientId: "gizbench",
+        oidcClientSecret: "secret",
+        admins: ["admin@example.com"],
+        ingestToken: "token"
+    };
+    const ctx = WebHttp.createContext(db, cfg);
+    const serverTask = Task.spawn((): i64 => {
+        try { Http.serve(listener, (req: Http.Request): Http.Response => WebHttp.handleRequest(ctx, req)); } catch {}
+        return 0;
+    });
+
+    const rules = `MAP ${HOST} 127.0.0.1:${port}`;
+    let failure = "";
+    let desk = Cdp.launch(`${tmp}/chrome-desk`, rules, Cdp.Screen(1440, 900, 1, false));
+    try { verifyDesktop(desk); } catch (e) { failure = `desktop: ${e}`; }
+    desk.dispose();
+
+    if (failure === "") {
+        let mob = Cdp.launch(`${tmp}/chrome-mob`, rules, Cdp.phone());
+        try { verifyMobile(mob); } catch (e) { failure = `mobile: ${e}`; }
+        mob.dispose();
+    }
+
+    listener.dispose();
+    try { void(sys.removeTree(tmp)); } catch {}
+    void(serverTask);
+
+    if (failure !== "") {
+        sys.fail(`GIZBENCH E2E FAILED: ${failure}`);
+        return 1;
+    }
+    console.log("ALL GIZBENCH CHROME CDP E2E CHECKS PASSED");
+    return 0;
+}

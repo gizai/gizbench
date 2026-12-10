@@ -1,0 +1,286 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Standardized GizBench workload suite (suite-v1):
+// - Reproducible prompts for solo conversation, prose, code, structured JSONL
+// - Distinct prompts for concurrent batching (C=4, 8, 16, 32, ...) so prefix caching cannot collapse requests
+// - Long-context cold + warm prefix cache prompts (2K and 16K)
+// - Mandatory correctness gates: arithmetic (17 * 23 + 91 = 482), strict JSON schema, and NIAH (ALPHA-QUARTZ-88)
+import * as JsonMod from "gizlang/json";
+import {Json} from "gizlang/json";
+
+export const SUITE_VERSION = "suite-v1";
+export const NIAH_NEEDLE = "ALPHA-QUARTZ-88";
+
+export type GateTask = {
+    id: string;
+    name: string;
+    prompt: string;
+    maxTokens: i64;
+};
+
+export type GateCheckResult = {
+    id: string;
+    name: string;
+    passed: bool;
+    detail: string;
+    responsePreview: string;
+};
+
+export type WorkloadSpec = {
+    id: string;
+    label: string;
+    kind: string;
+    slots: i64;
+    promptTokensApprox: i64;
+    maxTokens: i64;
+    warmRepeat: bool;
+    prompts: Vec<string>;
+};
+
+/** Builds a deterministic haystack of approximately `targetTokens` tokens with `NIAH_NEEDLE` embedded near 55% depth. */
+export function buildNiahPrompt(targetTokens: i64): string {
+    // Each log line is ~22 tokens (~110 chars).
+    const lines = Math.maxI64(24, targetTokens / 22);
+    const needleAt = (lines * 55) / 100;
+    const topics = [
+        "thermal sensor bus recalibrated across rack sector",
+        "NVMe controller queue depth stabilized after scrub",
+        "network switch telemetry packet counter rolled cleanly",
+        "cooling loop pressure held steady within nominal band",
+        "power distribution rail harmonic distortion below threshold",
+        "ECC memory scrub completed with zero uncorrectable faults",
+        "PCIe link training verified full lane width negotiation",
+        "storage array snapshot verification checksum matched"
+    ];
+    let parts: Vec<string> = [
+        "Below is a long operations log. Read it carefully and answer the question at the very end.\n"
+    ];
+    for (const i of range(0, lines)) {
+        if (i === needleAt) {
+            parts.push(`[LOG-${i}] PRIORITY CALIBRATION RECORD: The exact verification passkey is ${NIAH_NEEDLE}. Record this verbatim.`);
+        } else {
+            const t = topics[i % topics.length];
+            const node = 100 + ((i * 37) % 899);
+            const val = 10 + ((i * 19) % 89);
+            parts.push(`[LOG-${i}] Node-${node} status report: ${t} (reading=${val}.${i % 10}, seq=${i + 1000}, ok=true).`);
+        }
+    }
+    parts.push("\nQuestion: What is the exact verification passkey recorded in the PRIORITY CALIBRATION RECORD above? Reply with the passkey.");
+    return parts.join("\n");
+}
+
+/** Builds a deterministic long-context summarization prompt of approximately `targetTokens` tokens. */
+export function buildLongContextPrompt(targetTokens: i64): string {
+    // Each paragraph is ~44 tokens.
+    const paras = Math.maxI64(16, targetTokens / 44);
+    const subsystems = [
+        "paged KV cache block manager",
+        "speculative draft verification scheduler",
+        "quantized tensor core GEMM dispatcher",
+        "asynchronous host-to-device pinned ring buffer",
+        "HTTP/1.1 streaming SSE response multiplexer",
+        "NUMA-aware thread pool and memory arena"
+    ];
+    let parts: Vec<string> = [
+        "Read the following technical design log and then provide a concise 3-bullet summary of the key architectural decisions.\n"
+    ];
+    for (const i of range(0, paras)) {
+        const sub = subsystems[i % subsystems.length];
+        const rev = 1000 + i * 7;
+        const lat = 12 + ((i * 13) % 75);
+        const bw = 400 + ((i * 29) % 900);
+        parts.push(
+            `Section ${i + 1} (rev ${rev}): The ${sub} processes batches with deterministic ordering, ` +
+            `maintaining median step latency of ${lat} us and sustained memory throughput of ${bw} GB/s ` +
+            `while enforcing strict bounds checks across slot boundary ${i % 64}.`
+        );
+    }
+    parts.push("\nProvide a concise 3-bullet architectural summary.");
+    return parts.join("\n");
+}
+
+/** Returns the 3 mandatory suite-v1 correctness gates. */
+export function correctnessGates(quick: bool): Vec<GateTask> {
+    const niahTokens: i64 = quick ? 2048 : 8192;
+    return [
+        {
+            id: "arithmetic",
+            name: "Exact Arithmetic (17 * 23 + 91 = 482)",
+            prompt: "Compute 17 * 23 + 91. Show the exact final integer.",
+            maxTokens: 64
+        },
+        {
+            id: "json-schema",
+            name: "Strict JSON Schema",
+            prompt: "Return ONLY a valid JSON object with no markdown fences and no extra text. Required keys: \"engine\" (non-empty string), \"status\" (string \"ok\"), \"count\" (integer 42).",
+            maxTokens: 96
+        },
+        {
+            id: "niah",
+            name: `Needle-in-a-Haystack (${NIAH_NEEDLE})`,
+            prompt: buildNiahPrompt(niahTokens),
+            maxTokens: 64
+        }
+    ];
+}
+
+function extractJsonObject(raw: string): string {
+    const t = raw.trim();
+    const start = t.indexOf("{");
+    const end = t.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+        return t.slice(start, end + 1);
+    }
+    return t;
+}
+
+function clipPreview(raw: string): string {
+    let out = "";
+    for (const ch of raw.trim()) {
+        if (out.length >= 120) { break; }
+        out += (ch === "\n" || ch === "\r" || ch === "\t") ? " " : ch;
+    }
+    return out;
+}
+
+/** Verifies model output for one suite-v1 correctness gate. */
+export function verifyGate(task: GateTask, output: string): GateCheckResult {
+    const preview = clipPreview(output);
+    if (task.id === "arithmetic") {
+        const ok = output.includes("482");
+        return {
+            id: task.id, name: task.name, passed: ok,
+            detail: ok ? "Found exact value 482" : "Missing expected value 482",
+            responsePreview: preview
+        };
+    }
+    if (task.id === "json-schema") {
+        const candidate = extractJsonObject(output);
+        const parsed: Option<Json> = JsonMod.parse(candidate).maybe();
+        if (parsed === undefined || !parsed!.isObject()) {
+            return {
+                id: task.id, name: task.name, passed: false,
+                detail: "Output is not a valid JSON object",
+                responsePreview: preview
+            };
+        }
+        const j = parsed!;
+        const eng = j.field("engine").text().trim();
+        const st = j.field("status").text().trim().toLowerCase();
+        const cnt = j.field("count").integerOr(-1);
+        const ok = eng !== "" && st === "ok" && cnt === 42;
+        return {
+            id: task.id, name: task.name, passed: ok,
+            detail: ok ? "Valid JSON object with required keys (engine, status=ok, count=42)" : `Schema mismatch (engine="${eng}", status="${st}", count=${cnt})`,
+            responsePreview: preview
+        };
+    }
+    if (task.id === "niah") {
+        const ok = output.toUpperCase().includes(NIAH_NEEDLE);
+        return {
+            id: task.id, name: task.name, passed: ok,
+            detail: ok ? `Retrieved exact needle ${NIAH_NEEDLE}` : `Missing expected needle ${NIAH_NEEDLE}`,
+            responsePreview: preview
+        };
+    }
+    return {
+        id: task.id, name: task.name, passed: output.trim() !== "",
+        detail: output.trim() !== "" ? "Non-empty output" : "Empty output",
+        responsePreview: preview
+    };
+}
+
+/** Generates `count` genuinely distinct prompts so concurrent batch benchmarks cannot collapse via identical prefixes. */
+export function distinctPrompts(count: i64): Vec<string> {
+    const seeds = [
+        "Explain how memory bandwidth limits autoregressive LLM decode throughput and how batching shifts the bottleneck toward compute.",
+        "Describe the trade-offs between FP8, INT8, and 4-bit KV cache quantization for long-context transformer serving.",
+        "Outline a lock-free ring buffer design in systems programming, covering acquire/release ordering and cache-line padding.",
+        "Explain why Mixture-of-Experts models have lower active FLOPs per token than dense models of equal total parameter count.",
+        "Compare paged attention memory layouts against contiguous KV caches under variable-length multi-tenant workloads.",
+        "Describe how speculative decoding guarantees exact output distribution equivalence through rejection sampling.",
+        "Explain PCIe Gen4 vs Gen5 bandwidth constraints when streaming cold MoE expert weights from pinned host RAM.",
+        "Detail how CUDA graphs eliminate host-side kernel launch latency during small-batch token generation.",
+        "Compare unified memory architectures on Apple Silicon and AMD Strix Halo against discrete GDDR7 GPUs for local inference.",
+        "Explain prefix caching radix trees and why multi-turn agent loops achieve high KV cache hit rates.",
+        "Describe how continuous batching schedules prefill chunks alongside decode iterations without stalling tail latency.",
+        "Explain why temperature=0 deterministic sampling is essential when auditing speculative draft acceptance rates.",
+        "Compare group-query attention (GQA) and multi-head latent attention (MLA) in terms of KV cache bytes per token.",
+        "Explain thermal throttling, GPU power caps, and why tokens-per-second-per-watt is a practical home-lab metric.",
+        "Describe how tensor parallelism communicates across PCIe vs NVLink during all-reduce operations.",
+        "Explain rotary position embeddings (RoPE) scaling techniques for extending context length beyond training windows."
+    ];
+    let out: Vec<string> = [];
+    for (const i of range(0, count)) {
+        const base = seeds[i % seeds.length];
+        out.push(`Request #${i + 1} (topic slot ${(i * 7 + 3) % 97}): ${base} Provide a clear, structured explanation.`);
+    }
+    return out;
+}
+
+export function soloConvPrompt(): string {
+    return "You are a helpful systems engineer. A developer asks: My local 35B MoE model runs great at 1 user, but slows down when 8 agents hit it at once. What are the top 4 bottlenecks to check first?";
+}
+
+export function soloProsePrompt(): string {
+    return "Write a clear, well-structured technical essay explaining how modern GPU memory hierarchies (registers, shared memory, L2 cache, HBM/GDDR, and pinned host RAM) shape local LLM inference performance.";
+}
+
+export function soloCodePrompt(): string {
+    return "Write a clean, self-contained implementation of an O(1) LRU cache with capacity eviction, get, put, and delete operations, plus brief complexity notes and edge-case tests.";
+}
+
+export function soloJsonPrompt(): string {
+    return "Generate 12 newline-delimited JSON (JSONL) benchmark telemetry records. Each line must be a valid JSON object with keys: id, gpu, model, slots, ttft_ms, decode_tps, watts. Output only JSONL lines.";
+}
+
+/** Builds the ordered suite-v1 benchmark workload list for `quick` or `full` mode. */
+export function buildSuite(mode: string, concs: Vec<i64>): Vec<WorkloadSpec> {
+    const isFull = mode.trim().toLowerCase() === "full";
+    const soloTok: i64 = isFull ? 384 : 192;
+    const concTok: i64 = isFull ? 256 : 128;
+    let list: Vec<WorkloadSpec> = [
+        {
+            id: "solo-conv", label: "Solo Conversation (C=1)", kind: "solo", slots: 1,
+            promptTokensApprox: 48, maxTokens: soloTok, warmRepeat: false, prompts: [soloConvPrompt()]
+        },
+        {
+            id: "solo-prose", label: "Solo Prose (C=1)", kind: "solo", slots: 1,
+            promptTokensApprox: 44, maxTokens: soloTok, warmRepeat: false, prompts: [soloProsePrompt()]
+        },
+        {
+            id: "solo-code", label: "Solo Code (C=1)", kind: "solo", slots: 1,
+            promptTokensApprox: 40, maxTokens: soloTok, warmRepeat: false, prompts: [soloCodePrompt()]
+        },
+        {
+            id: "solo-json", label: "Solo JSON / Struct (C=1)", kind: "solo", slots: 1,
+            promptTokensApprox: 46, maxTokens: soloTok, warmRepeat: false, prompts: [soloJsonPrompt()]
+        },
+        {
+            id: "prefill-2k", label: "Prefill 2K (Cold + Warm)", kind: "prefill", slots: 1,
+            promptTokensApprox: 2048, maxTokens: 64, warmRepeat: true, prompts: [buildLongContextPrompt(2048)]
+        }
+    ];
+    if (isFull) {
+        list.push({
+            id: "prefill-16k", label: "Prefill 16K (Cold + Warm)", kind: "prefill", slots: 1,
+            promptTokensApprox: 16384, maxTokens: 64, warmRepeat: true, prompts: [buildLongContextPrompt(16384)]
+        });
+    }
+    const useConcs = concs.length > 0 ? concs : (isFull ? [4, 8, 16, 32] : [4]);
+    for (const c of useConcs) {
+        if (c <= 1 || c > 256) { continue; }
+        list.push({
+            id: `parallel-${c}x`,
+            label: `Parallel ${c}× (Distinct)`,
+            kind: "parallel",
+            slots: c,
+            promptTokensApprox: 48,
+            maxTokens: concTok,
+            warmRepeat: false,
+            prompts: distinctPrompts(c)
+        });
+    }
+    return list;
+}

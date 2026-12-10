@@ -1,0 +1,266 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// GizBench relational schema (GizModel @Table definitions + canonical enums/constants).
+import {Table, Key, Index, Column} from "@giz/model/model";
+
+/** Canonical LLM model metadata tracked across inference engines. */
+@Table("bench_models")
+export type BenchModel = {
+    @Key
+    slug: string;
+    name: string;
+    family: string;
+    architecture: string;
+    /** Total parameter count in millions (e.g. 35000 for 35B, 800 for 0.8B). */
+    @Column("params_total_m")
+    paramsTotalM: i64;
+    /** Active parameter count per token in millions (equals total for dense models). */
+    @Column("params_active_m")
+    paramsActiveM: i64;
+    @Column("hf_repo")
+    hfRepo: string;
+    @Column("context_max")
+    contextMax: i64;
+    notes: string;
+    created: i64;
+    updated: i64;
+};
+
+/** Canonical inference engine catalog with runtime trade-offs (pros/cons shown by the Advisor). */
+@Table("bench_engines")
+export type BenchEngine = {
+    @Key
+    slug: string;
+    name: string;
+    license: string;
+    website: string;
+    @Column("runtime_stack")
+    runtimeStack: string;
+    /** Comma-separated supported backends (CUDA, ROCm/HIP, Metal, Vulkan, CPU). */
+    backends: string;
+    /** Comma-separated supported OS targets (Linux, Windows, macOS). */
+    @Column("os_list")
+    osList: string;
+    /** Newline-separated strengths shown side-by-side in the Engine Advisor. */
+    pros: string;
+    /** Newline-separated trade-offs/limitations shown honestly in the Engine Advisor. */
+    cons: string;
+    @Column("install_cmd")
+    installCmd: string;
+    created: i64;
+    updated: i64;
+};
+
+/** Canonical hardware and OS environment profile for apples-to-apples comparisons. */
+@Table("bench_hardware")
+export type BenchHardware = {
+    @Key
+    slug: string;
+    @Index("os")
+    os: string;
+    @Column("os_version")
+    osVersion: string;
+    @Index("backend")
+    backend: string;
+    @Index("vendor")
+    @Column("gpu_vendor")
+    gpuVendor: string;
+    @Column("gpu_model")
+    gpuModel: string;
+    @Column("gpu_arch")
+    gpuArch: string;
+    @Column("gpu_count")
+    gpuCount: i64;
+    @Column("vram_per_gpu_mib")
+    vramPerGpuMib: i64;
+    @Column("vram_total_mib")
+    vramTotalMib: i64;
+    @Column("cpu_model")
+    cpuModel: string;
+    @Column("host_ram_mib")
+    hostRamMib: i64;
+    /** Interconnect / memory layout (PCIe Gen5 x16, NVLink, Unified Memory, Tiered LFU + Pinned RAM). */
+    topology: string;
+    created: i64;
+    updated: i64;
+};
+
+/** One standardized benchmark run linking model, engine, hardware, metrics, power/exactness, provenance, and moderation state.
+ * Throughput metrics are stored in fixed-point tenths of tok/s (x10) for exact sorting across SQLite and SQL backends. */
+@Table("bench_runs")
+export type BenchRun = {
+    @Key
+    id: string;
+    @Index("model")
+    @Column("model_slug")
+    modelSlug: string;
+    @Index("engine")
+    @Column("engine_slug")
+    engineSlug: string;
+    @Index("hardware")
+    @Column("hardware_slug")
+    hardwareSlug: string;
+    @Column("engine_version")
+    engineVersion: string;
+    quant: string;
+    @Column("kv_format")
+    kvFormat: string;
+    @Column("draft_method")
+    draftMethod: string;
+    @Index("workload")
+    workload: string;
+    @Column("suite_version")
+    suiteVersion: string;
+    @Column("prompt_tokens")
+    promptTokens: i64;
+    @Column("cached_tokens")
+    cachedTokens: i64;
+    @Column("output_tokens")
+    outputTokens: i64;
+    @Column("context_len")
+    contextLen: i64;
+    slots: i64;
+    /** Single-stream or per-user decode tok/s * 10 (0 if not measured in this workload). */
+    @Column("decode_solo_x10")
+    decodeSoloX10: i64;
+    /** Aggregate decode tok/s * 10 across all active slots (equals solo when slots=1). */
+    @Column("decode_agg_x10")
+    decodeAggX10: i64;
+    /** Prompt prefill tok/s * 10 (0 if not measured). */
+    @Column("prefill_x10")
+    prefillX10: i64;
+    @Column("ttft_ms")
+    ttftMs: i64;
+    /** Measured GPU power draw in watts (0 if unknown). */
+    watts: i64;
+    /** Efficiency in tenths of tok/s/W (0 if unknown). */
+    @Column("tok_per_w_x10")
+    tokPerWX10: i64;
+    /** Correctness gate state: 1 = verified exact/pass, 0 = unverified/unknown, -1 = failed. */
+    @Column("exact_pass")
+    exactPass: i64;
+    @Column("vram_used_mib")
+    vramUsedMib: i64;
+    @Column("ram_used_mib")
+    ramUsedMib: i64;
+    command: string;
+    notes: string;
+    submitter: string;
+    /** OIDC sub or email of authenticated submitter (empty for anonymous submissions). */
+    @Column("submitter_id")
+    submitterId: string;
+    /** Provenance: "internal", "monitor", "curated", or "community". */
+    @Index("source")
+    @Column("source_kind")
+    sourceKind: string;
+    @Column("source_url")
+    sourceUrl: string;
+    /** Verification & moderation state: "verified", "unverified", "flagged", or "removed". */
+    @Index("status")
+    status: string;
+    @Column("flag_count")
+    flagCount: i64;
+    @Column("moderation_note")
+    moderationNote: string;
+    @Column("moderated_by")
+    moderatedBy: string;
+    @Column("moderated_at")
+    moderatedAt: i64;
+    @Index("dedup")
+    @Column("dedup_hash")
+    dedupHash: string;
+    @Column("measured_day")
+    measuredDay: string;
+    created: i64;
+    updated: i64;
+};
+
+/** User report / flag against a suspicious or invalid benchmark run for moderation review. */
+@Table("bench_flags")
+export type BenchFlag = {
+    @Key
+    id: string;
+    @Index("run_id")
+    @Column("run_id")
+    runId: string;
+    reason: string;
+    detail: string;
+    @Column("reporter_hash")
+    reporterHash: string;
+    resolved: bool;
+    created: i64;
+};
+
+/** Standard workload identifiers and human-readable labels. */
+export type WorkloadInfo = { id: string; label: string; summary: string; };
+
+export function workloads(): Vec<WorkloadInfo> {
+    return [
+        { id: "solo-conv", label: "Solo Conv (C=1)", summary: "Single-stream multi-turn assistant conversation." },
+        { id: "solo-prose", label: "Solo Prose (C=1)", summary: "Single-stream open-ended conversation or prose generation." },
+        { id: "solo-code", label: "Solo Code (C=1)", summary: "Single-stream code generation, refactoring, or file editing." },
+        { id: "solo-json", label: "Solo JSON / Struct (C=1)", summary: "Single-stream structured JSON / JSONL schema output." },
+        { id: "solo-ar", label: "Solo No-Draft AR (C=1)", summary: "Pure autoregressive decode baseline without speculative drafting." },
+        { id: "prefill-1k", label: "Prefill 1K", summary: "Prompt processing speed on ~1,024-token inputs." },
+        { id: "prefill-2k", label: "Prefill 2K", summary: "Prompt processing speed on ~2,048-token inputs." },
+        { id: "prefill-16k", label: "Prefill 8K–26K", summary: "Medium/long-context prompt processing throughput." },
+        { id: "prefill-40k", label: "Prefill 40K+", summary: "Long-context prompt processing (40K–167K tokens)." },
+        { id: "parallel-4x", label: "Parallel 4×", summary: "4 concurrent streams running simultaneously." },
+        { id: "parallel-8x", label: "Parallel 8×", summary: "8 concurrent streams running simultaneously." },
+        { id: "parallel-16x", label: "Parallel 16×", summary: "16 concurrent streams running simultaneously." },
+        { id: "parallel-32x", label: "Parallel 32×", summary: "32 concurrent agent/batch streams running simultaneously." },
+        { id: "parallel-64x", label: "Parallel 64×", summary: "64 concurrent high-density serving streams." },
+        { id: "prefix-cache", label: "Prefix Cache Hit", summary: "Warm KV prefix cache retrieval and TTFT measurement." },
+        { id: "custom", label: "Custom Workload", summary: "User-defined prompt/output or mixed benchmark suite." }
+    ];
+}
+
+export function workloadLabel(id: string): string {
+    for (const w of workloads()) { if (w.id === id) { return w.label; } }
+    return id === "" ? "Custom" : id;
+}
+
+export function flagReasons(): Vec<{ id: string; label: string; }> {
+    return [
+        { id: "impossible-speed", label: "Impossible or fabricated tok/s" },
+        { id: "wrong-hardware", label: "Mismatched GPU / VRAM / backend specs" },
+        { id: "wrong-model", label: "Wrong model, quantization, or workload" },
+        { id: "duplicate", label: "Duplicate of an existing run" },
+        { id: "missing-evidence", label: "Missing reproducible command or evidence" },
+        { id: "spam", label: "Spam or abusive content" }
+    ];
+}
+
+export function validFlagReason(id: string): bool {
+    for (const r of flagReasons()) { if (r.id === id) { return true; } }
+    return false;
+}
+
+export function validSourceKind(s: string): bool {
+    return s === "internal" || s === "monitor" || s === "curated" || s === "community";
+}
+
+export function validStatus(s: string): bool {
+    return s === "verified" || s === "unverified" || s === "flagged" || s === "removed";
+}
+
+export function sourceLabel(kind: string): string {
+    if (kind === "internal") { return "Official Lab"; }
+    if (kind === "monitor") { return "GizInfer /monitor"; }
+    if (kind === "curated") { return "Curated Report"; }
+    return "Community";
+}
+
+export function statusLabel(status: string): string {
+    if (status === "verified") { return "Verified"; }
+    if (status === "flagged") { return "Flagged"; }
+    if (status === "removed") { return "Removed"; }
+    return "Unverified";
+}
+
+export function exactLabel(exactPass: i64): string {
+    if (exactPass > 0) { return "Exact Pass"; }
+    if (exactPass < 0) { return "Gate Failed"; }
+    return "Not Checked";
+}

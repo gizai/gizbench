@@ -1,0 +1,222 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Unit and integration tests for GizBench database, anti-abuse, migration, OIDC sessions, and HTTP API.
+import {expect, test} from "gizlang/test";
+import * as Http from "gizlang/http";
+import {Request, Header} from "gizlang/http";
+import * as JsonMod from "gizlang/json";
+import * as Store from "../web/store.giz";
+import * as Advisor from "../web/advisor.giz";
+import * as Auth from "../web/auth.giz";
+import * as WebHttp from "../web/http.giz";
+
+function freshContext(tag: string, importFile: string = ""): { ctx: WebHttp.AppContext; dbPath: string; } {
+    const dbPath = `/tmp/gizbench-test-${tag}-${sys.time()}.db`;
+    const db = Store.openDatabase(dbPath);
+    Store.bootstrap(db, importFile);
+    const cfg: Auth.AuthConfig = {
+        origin: "http://127.0.0.1:18810",
+        secure: false,
+        secret: utf8("test-secret-key-for-gizbench-unit-tests-0123456789"),
+        oidcIssuer: "https://gizstack.com",
+        oidcAuthorize: "https://gizstack.com/oauth/authorize",
+        oidcToken: "https://gizstack.com/oauth/token",
+        oidcClientId: "gizbench",
+        oidcClientSecret: "secret-123",
+        admins: ["admin@example.com"],
+        ingestToken: "lab-ingest-token-xyz"
+    };
+    return { ctx: WebHttp.createContext(db, cfg), dbPath };
+}
+
+function cleanupDb(path: string): void {
+    for (const p of [path, `${path}-wal`, `${path}-shm`]) {
+        try { if (sys.exists(p)) { void(sys.removeTree(p)); } } catch {}
+    }
+}
+
+test("bootstrap seeds latest 35976fdf2 RTX 5090 runs and community runs idempotently", () => {
+    const { ctx, dbPath } = freshContext("seed");
+    try {
+        const snap = Advisor.loadSnapshot(ctx.db);
+        const meta = Advisor.catalogMeta(snap);
+        expect(meta.verifiedRuns >= 45).toBe(true);
+        expect(meta.models.length >= 8).toBe(true);
+        expect(meta.engines.length >= 9).toBe(true);
+
+        // Verify 35976fdf2 peak JSONL run (9,170 live / 9,317.6 peak, 273W, 34.1 tok/s/W) is present.
+        const res = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&sort=agg", [], b""));
+        expect(res.status).toBe(200);
+        const doc = JsonMod.parseBytes(res.body)!;
+        expect(doc.field("count").integer() > 0).toBe(true);
+        const first = doc.field("runs").list()[0];
+        expect(first.field("decode_agg_tps").numberOr(0.0) >= 9170.0).toBe(true);
+
+        // Verify Open Data NDJSON export works and contains valid JSON lines.
+        const exp = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/export.jsonl", [], b""));
+        expect(exp.status).toBe(200);
+        const lines = string(exp.body).trim().split("\n");
+        expect(lines.length >= 45).toBe(true);
+        expect(JsonMod.parseBytes(utf8(lines[0]))!.field("id").text() !== "").toBe(true);
+
+        // Re-running bootstrap is idempotent.
+        Store.bootstrap(ctx.db, "");
+        const meta2 = Advisor.catalogMeta(Advisor.loadSnapshot(ctx.db));
+        expect(meta2.totalRuns).toBe(meta.totalRuns);
+    } finally {
+        cleanupDb(dbPath);
+    }
+});
+
+test("lossless import preserves legacy community runs and /monitor ingest works", () => {
+    const importPath = `/tmp/gizbench-import-${sys.time()}.json`;
+    const sample = JSON.stringify({
+        runs: [{
+            id: "legacy-52775ee9e633d1a1",
+            model_slug: "qwen4-35b-a3b",
+            model: "Qwen4-35B-A3B",
+            engine_slug: "gizinfer",
+            engine: "GizInfer",
+            engine_version: "gizlang (legacy /monitor)",
+            quant: "NVFP4",
+            kv_format: "auto",
+            draft_method: "auto",
+            os: "Linux",
+            backend: "CUDA",
+            gpu_vendor: "NVIDIA",
+            gpu_model: "NVIDIA GeForce RTX 4060 Ti",
+            gpu_arch: "sm_89",
+            gpu_count: 2,
+            vram_per_gpu_mib: 15974,
+            workload: "solo-prose",
+            slots: 1,
+            decode_solo_tps: 99.7,
+            decode_agg_tps: 99.7,
+            ttft_ms: 17,
+            command: "giz serve Qwen4-35B-A3B-Gizlang-NV4",
+            notes: "Migrated from legacy /monitor report.",
+            source_kind: "monitor",
+            status: "unverified",
+            measured_day: "2026-12-10",
+            created: 1796873846688
+        }]
+    });
+    sys.replaceFile(importPath, utf8(sample));
+    const { ctx, dbPath } = freshContext("import", importPath);
+    try {
+        const got = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs/legacy-52775ee9e633d1a1", [], b""));
+        expect(got.status).toBe(200);
+        const run = JsonMod.parseBytes(got.body)!;
+        expect(run.field("gpu_model").text()).toBe("NVIDIA GeForce RTX 4060 Ti");
+        expect(run.field("gpu_count").integer()).toBe(2);
+        expect(run.field("decode_solo_tps").numberOr(0.0)).toBe(99.7);
+
+        // /api/v1/ingest/monitor and legacy /api/inference/benchmarks both accept /monitor payload.
+        const monBody = JSON.stringify({
+            model: "gizai/Qwen4-35B-A3B-Gizlang-NV4",
+            os: "Linux",
+            backend: "cuda",
+            gpu: "NVIDIA GeForce RTX 4080 SUPER",
+            gpu_arch: "sm_89",
+            gpu_count: 1,
+            vram_gb: 16,
+            results: [{ name: "Single Prose", c: 1, ttft_ms: 42, agg_tps: 312.5, per_tps: 312.5 }]
+        });
+        const post = WebHttp.handleRequest(ctx, Request(
+            "POST",
+            "/api/v1/ingest/monitor",
+            [Header("content-type", "application/json")],
+            utf8(monBody)
+        ));
+        expect(post.status === 200 ? "ok" : `HTTP ${post.status}: ${string(post.body)}`).toBe("ok");
+        const postJson = JsonMod.parseBytes(post.body)!;
+        expect(postJson.field("ok").boolean()).toBe(true);
+        expect(postJson.field("url").text().includes("/runs/")).toBe(true);
+
+        const summary = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/summary", [], b""));
+        expect(summary.status).toBe(200);
+        expect(JsonMod.parseBytes(summary.body)!.field("rows").list().length > 0).toBe(true);
+    } finally {
+        cleanupDb(dbPath);
+        try { void(sys.removeTree(importPath)); } catch {}
+    }
+});
+
+test("anti-abuse blocks invalid physics, auto-flags 3x outliers, and admin moderation removes runs", () => {
+    const { ctx, dbPath } = freshContext("abuse");
+    try {
+        // Invalid physics (>25,000 solo tok/s) rejected with 400.
+        const bad = WebHttp.handleRequest(ctx, Request(
+            "POST",
+            "/api/v1/runs",
+            [Header("content-type", "application/json")],
+            utf8(JSON.stringify({
+                model: "Qwen4-35B-A3B", engine: "llama.cpp", gpu_model: "RTX 5090",
+                vram_per_gpu_mib: 32768, os: "Linux", backend: "CUDA",
+                workload: "solo-prose", slots: 1, decode_solo_tps: 99999.0
+            }))
+        ));
+        expect(bad.status).toBe(400);
+
+        // Extreme 3x+ outlier on RTX 5090 solo-prose (> 3 * 439.1) is auto-flagged.
+        const out = WebHttp.handleRequest(ctx, Request(
+            "POST",
+            "/api/v1/runs",
+            [Header("content-type", "application/json")],
+            utf8(JSON.stringify({
+                model: "Qwen4-35B-A3B", engine: "llama.cpp", gpu_model: "NVIDIA GeForce RTX 5090",
+                vram_per_gpu_mib: 32607, os: "Linux", backend: "CUDA",
+                workload: "solo-prose", slots: 1, decode_solo_tps: 2500.0
+            }))
+        ));
+        expect(out.status).toBe(201);
+        const outDoc = JsonMod.parseBytes(out.body)!;
+        expect(outDoc.field("auto_flagged").boolean()).toBe(true);
+        const runId = outDoc.field("id").text();
+
+        // Unauthenticated moderation is rejected (403).
+        const noAuth = WebHttp.handleRequest(ctx, Request(
+            "POST",
+            `/api/v1/runs/${runId}/moderate`,
+            [Header("content-type", "application/json")],
+            utf8(`{"action":"remove","note":"fake"}`)
+        ));
+        expect(noAuth.status).toBe(403);
+
+        // Admin signed session cookie can remove the run; removed run returns 404 publicly.
+        const tok = Auth.signSession(ctx.auth, "u-admin", "admin@example.com", "Admin", sys.time());
+        const cookieHdr = `${Auth.sessionCookieName(ctx.auth)}=${tok}`;
+        const rem = WebHttp.handleRequest(ctx, Request(
+            "POST",
+            `/api/v1/runs/${runId}/moderate`,
+            [Header("content-type", "application/json"), Header("cookie", cookieHdr)],
+            utf8(`{"action":"remove","note":"outlier takedown"}`)
+        ));
+        expect(rem.status).toBe(200);
+
+        const after = WebHttp.handleRequest(ctx, Request("GET", `/api/v1/runs/${runId}`, [], b""));
+        expect(after.status).toBe(404);
+    } finally {
+        cleanupDb(dbPath);
+    }
+});
+
+test("OIDC login redirect, Matrix UI, Advisor UI, and CLI page render cleanly", () => {
+    const { ctx, dbPath } = freshContext("ui");
+    try {
+        const login = WebHttp.handleRequest(ctx, Request("GET", "/auth/login?next=/advisor", [], b""));
+        expect(login.status).toBe(303);
+        const loc = Http.header(login.headers, "location") ?? "";
+        expect(loc.startsWith("https://gizstack.com/oauth/authorize?")).toBe(true);
+        expect(loc.includes("client_id=gizbench")).toBe(true);
+        expect(loc.includes("code_challenge_method=S256")).toBe(true);
+
+        for (const p of ["/", "/?view=matrix", "/advisor?model=qwen4-35b-a3b", "/submit", "/cli", "/health", "/assets/style.css", "/assets/theme.js", "/assets/app.js"]) {
+            const r = WebHttp.handleRequest(ctx, Request("GET", p, [], b""));
+            expect(r.status).toBe(200);
+        }
+    } finally {
+        cleanupDb(dbPath);
+    }
+});
