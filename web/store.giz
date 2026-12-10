@@ -17,6 +17,7 @@ import {
     MAX_SLOTS, defaultWorkloadForSlots, validFlagReason, validSourceKind, validStatus
 } from "./schema.giz";
 import {seedModels, seedEngines, seedHardware, seedRuns} from "./seed.giz";
+import {matchEngineSpec} from "./engines.giz";
 
 export type SubmitInput = {
     modelName: string;
@@ -193,19 +194,11 @@ export function canonicalVendor(rawVendor: string, gpuModel: string, backend: st
 }
 
 export function canonicalEngineSlug(raw: string): string {
-    const lo = raw.trim().toLowerCase();
-    if (lo === "" || lo === "gizinfer" || lo === "gizlang" || lo === "giz" || lo === "@giz/llm" || lo.includes("gizinfer")) { return "gizinfer"; }
-    if (lo.includes("basalt")) { return "basalt"; }
-    if (lo.includes("llama.cpp") || lo.includes("llamacpp") || lo.includes("llama-server")) { return "llama.cpp"; }
-    if (lo.includes("vllm")) { return "vllm"; }
-    if (lo.includes("sglang")) { return "sglang"; }
-    if (lo.includes("strata")) { return "strata"; }
-    if (lo.includes("seppia")) { return "seppia"; }
-    if (lo.includes("mlx")) { return "mlx"; }
-    if (lo.includes("ollama")) { return "ollama"; }
-    if (lo.includes("exllama") || lo.includes("tabbyapi")) { return "exllamav2"; }
-    if (lo.includes("tensorrt") || lo.includes("trt-llm") || lo.includes("trtllm")) { return "tensorrt-llm"; }
-    const s = slugify(raw);
+    const trimmed = raw.trim();
+    if (trimmed === "") { return "gizinfer"; }
+    const matched = matchEngineSpec(trimmed);
+    if (matched !== undefined) { return matched!.slug; }
+    const s = slugify(trimmed);
     return s === "" ? "custom" : s;
 }
 

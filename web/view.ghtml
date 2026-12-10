@@ -13,6 +13,7 @@ import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag, BenchApiToken,
     workloads, workloadLabel, flagReasons, sourceLabel, statusLabel, exactLabel
 } from "./schema.giz";
+import {engineNamesSummary, otherOpenAiEngineNames} from "./engines.giz";
 import {
     RunView, Filter, CatalogMeta, AdvisorCard, HardwareMatrix, MatrixCell,
     fmtTpsX10, fmtTpsShort, fmtTokPerW, fmtVram, fmtMib, fmtParams, gpuShortLabel
@@ -486,7 +487,7 @@ function displaySourceText(r: BenchRun): string {
         <section class="b-foot-strip card">
             <div class="card-in">
                 <h3>Tamper-Resistant Benchmarking Across Every Engine</h3>
-                <p class="hint">Manual web form entry is disabled to keep the leaderboard clean. Sign in with GitHub and run the official CLI against GizInfer, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt, or TensorRT-LLM: <code>gizbench login &amp;&amp; gizbench run --url http://127.0.0.1:8000 --submit</code>.</p>
+                <p class="hint">Manual web form entry is disabled to keep the leaderboard clean. Sign in with GitHub and run the official CLI against {engineNamesSummary("or")}: <code>gizbench login &amp;&amp; gizbench run --url http://127.0.0.1:8000 --submit</code>.</p>
                 <p class="small muted">
                     <a href="/submit">Submit via Official Tool →</a>{" · "}
                     <a href="/cli">CLI Quickstart &amp; API</a>{" · "}
@@ -635,7 +636,7 @@ function displaySourceText(r: BenchRun): string {
                 <div>
                     <p class="b-eyebrow">Standalone Single-Binary CLI &amp; Open Dataset</p>
                     <h1>GizBench CLI &amp; Open Data</h1>
-                    <p class="b-lede">Zero Python, zero external dependencies. Auto-detects GizInfer, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt, and TensorRT-LLM, probes local GPUs &amp; watts, executes live server-challenged correctness gates, and submits directly under your GitHub identity.</p>
+                    <p class="b-lede">Zero Python, zero external dependencies. Auto-detects {engineNamesSummary("and")}, probes local GPUs &amp; watts, executes live server-challenged correctness gates, and submits directly under your GitHub identity.</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn pri" href="/api/v1/export.jsonl" download="gizbench-runs.jsonl" data-hard="">Download export.jsonl</a>
@@ -824,7 +825,7 @@ function displaySourceText(r: BenchRun): string {
                                 <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench run --url http://127.0.0.1:8080 --submit"}</code></pre></div>
                             </div>
                             <div class="b-engine-box">
-                                <h4>Basalt / seppia / Strata / ExLlamaV2 / TRT-LLM</h4>
+                                <h4>{otherOpenAiEngineNames()}</h4>
                                 <p>Any OpenAI-compatible server works out of the box (pass <code>--engine</code> to override if needed).</p>
                                 <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench run --url http://127.0.0.1:8000 --engine Basalt --submit"}</code></pre></div>
                             </div>

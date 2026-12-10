@@ -12,6 +12,7 @@ import * as Http from "gizlang/http";
 import {Request, Header} from "gizlang/http";
 import * as JsonMod from "gizlang/json";
 import * as Store from "../web/store.giz";
+import {engineSpecs} from "../web/engines.giz";
 import * as Advisor from "../web/advisor.giz";
 import * as Auth from "../web/auth.giz";
 import * as WebHttp from "../web/http.giz";
@@ -65,8 +66,12 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         expect(meta.verifiedRuns >= 40).toBe(true);
         expect(meta.models.length >= 6).toBe(true);
         expect(meta.engines.length >= 7).toBe(true);
-        expect(meta.allEngines.length).toBe(11);
-        expect(snap.engines.has("seppia")).toBe(true);
+        expect(meta.allEngines.length).toBe(engineSpecs().length);
+        for (const spec of engineSpecs()) {
+            expect(snap.engines.has(spec.slug)).toBe(true);
+            expect(Store.canonicalEngineSlug(spec.name)).toBe(spec.slug);
+            expect(Store.canonicalEngineSlug(spec.slug)).toBe(spec.slug);
+        }
         expect(meta.attestedRuns).toBe(0); // Static seeds must never falsely claim live attestation!
 
         // Referential integrity, modern-only curation, clickable source URLs, and zero duplicate curated slots.

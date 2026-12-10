@@ -1,0 +1,191 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Single source of truth for every inference engine supported by GizBench.
+// Adding a new engine requires adding ONE EngineSpec entry below — seed rows,
+// canonical slug normalization, CLI auto-detection, UI summaries, and test
+// assertions all derive automatically from `engineSpecs()`.
+
+export type EngineSpec = {
+    slug: string;
+    name: string;
+    /** Extra lowercase substrings (in addition to `slug` and `name`) matching server headers, owned_by, or user input. */
+    aliases: Vec<string>;
+    /** Optional lowercase substrings matched against model IDs when headers/owned_by are absent. */
+    modelHints: Vec<string>;
+    license: string;
+    website: string;
+    runtimeStack: string;
+    backends: string;
+    osList: string;
+    pros: string;
+    cons: string;
+    installCmd: string;
+};
+
+export function engineSpecs(): Vec<EngineSpec> {
+    return [
+        {
+            slug: "gizinfer", name: "GizInfer",
+            aliases: ["gizlang", "giz", "@giz/llm"], modelHints: [],
+            license: "Free binary (Apache-2.0 CLI & GizHW)",
+            website: "https://gizstack.com/inference",
+            runtimeStack: "Single static giz binary + .so plugins (0 Python)",
+            backends: "CUDA,ROCm/HIP,Metal,CPU", osList: "Linux,Windows,macOS",
+            pros: "Single static CLI with zero Python or CUDA toolkit setup and built-in /monitor + OpenAI/Anthropic/MCP API\nNative NVFP4, OCP MXFP4, Q2, DFlash 2 + Wide-64 lossless speculative decoding, and high-concurrency batching\nAutomatic LFU VRAM + pinned RAM expert tiering for 8–16 GB GPUs",
+            cons: "Inference runtime plugins (@giz/llm) are closed-source free binaries (compiler, CLI, and GizHW are Apache-2.0)\nSmaller third-party model catalog than llama.cpp or vLLM\nIntel Arc and Vulkan backends are not supported yet",
+            installCmd: "npm install -g @gizai/cli && giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000"
+        },
+        {
+            slug: "basalt", name: "Basalt",
+            aliases: [], modelHints: [],
+            license: "Proprietary / Source-available",
+            website: "https://github.com/basalt-ai/basalt",
+            runtimeStack: "Python 3.12 + pip wheels + CUDA 13 runtime",
+            backends: "CUDA", osList: "Linux",
+            pros: "Strong single-stream NVFP4 + DFlash 2 decode on Blackwell RTX 50-series GPUs\nFast long-context prefill and compact INT8 KV cache on 16–32 GB cards\nSupports multi-GPU peer sharding and elastic KV pools",
+            cons: "Requires Python 3.12 virtualenv and CUDA 13 runtime libraries\nNVIDIA Linux only — no AMD ROCm/HIP, macOS Metal, or Windows support\nSmaller ecosystem and narrower model coverage than llama.cpp or vLLM",
+            installCmd: "basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --ple-io ram --max-running 64"
+        },
+        {
+            slug: "llama.cpp", name: "llama.cpp",
+            aliases: ["llamacpp", "llama-server"], modelHints: [],
+            license: "MIT",
+            website: "https://github.com/ggml-org/llama.cpp",
+            runtimeStack: "C++ binary + CUDA/ROCm/Metal/Vulkan backends",
+            backends: "CUDA,ROCm/HIP,Metal,Vulkan,CPU", osList: "Linux,Windows,macOS",
+            pros: "Widest model, GGUF quantization, OS, and GPU/CPU backend coverage (including Vulkan and Intel)\nFully open-source MIT C++ codebase with a massive community ecosystem\nSimple single-user local setup and flexible partial layer/CPU offload",
+            cons: "Lower high-concurrency batched serving throughput than dedicated GPU serving engines\nSlower long-context prefill on large sparse MoE models\nSpeculative decoding pipelines (MTP/DFlash) are still maturing across architectures",
+            installCmd: "llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M -ngl 99 -fa on -np 32 -c 65536"
+        },
+        {
+            slug: "vllm", name: "vLLM",
+            aliases: [], modelHints: [],
+            license: "Apache-2.0",
+            website: "https://github.com/vllm-project/vllm",
+            runtimeStack: "Python + PyTorch + CUDA / ROCm",
+            backends: "CUDA,ROCm/HIP,CPU", osList: "Linux",
+            pros: "Industry-standard open-source datacenter serving with PagedAttention, LoRA, and multi-node TP/EP\nBroad model catalog with immediate day-0 recipes for major releases\nMature OpenAI-compatible serving metrics, prefix caching, and Kubernetes operators",
+            cons: "Heavy Python + PyTorch + CUDA dependency stack and slower cold startup\nHigh VRAM footprint for default FP8/BF16 recipes on consumer GPUs\nLinux-focused; not aimed at native macOS Metal or Windows desktop installs",
+            installCmd: "vllm serve Qwen/Qwen4-35B-A3B --tensor-parallel-size 2 --enable-prefix-caching"
+        },
+        {
+            slug: "sglang", name: "SGLang",
+            aliases: [], modelHints: [],
+            license: "Apache-2.0",
+            website: "https://github.com/sgl-project/sglang",
+            runtimeStack: "Python + PyTorch + CUDA / ROCm",
+            backends: "CUDA,ROCm/HIP", osList: "Linux",
+            pros: "Strong RadixAttention prefix caching and fast structured-output constrained decoding\nHigh datacenter throughput on Hopper/Blackwell and AMD CDNA GPUs\nActive open-source community with EAGLE, MTP, and DFlash speculative decoding",
+            cons: "Heavy Python + PyTorch runtime and more complex setup on consumer GPUs\nLinux datacenter focus — no native macOS Metal or Windows support\nFrequent upstream kernel changes can require version pinning per GPU family",
+            installCmd: "python -m sglang.launch_server --model-path Qwen/Qwen4-35B-A3B --port 8000"
+        },
+        {
+            slug: "strata", name: "Strata",
+            aliases: [], modelHints: [],
+            license: "MIT (experimental fork)",
+            website: "https://github.com/Niko1221/Strata",
+            runtimeStack: "C++ llama.cpp fork + CUDA / Metal",
+            backends: "CUDA,Metal", osList: "Linux,macOS",
+            pros: "Experimental Wide-64 drafting and aggressive IQ2/IQ3/IQ4 quantization for tight VRAM\nActive Apple Silicon Metal and consumer CUDA optimizations",
+            cons: "Experimental fork with rapid breaking changes across releases\nAggressive low-bit / drafting modes can trade bit-exactness for peak speed\nSmaller test coverage and lower long-context prefill speed",
+            installCmd: "strata-server --model Qwen4-35B-A3B-IQ4.gguf --draft-conf 0.35"
+        },
+        {
+            slug: "seppia", name: "seppia",
+            aliases: [], modelHints: [],
+            license: "BUSL-1.1 (free < $1M revenue)",
+            website: "https://github.com/sfumato-ai/seppia",
+            runtimeStack: "Single C++20 / CUDA binary (0 Python)",
+            backends: "CUDA", osList: "Linux,Windows",
+            pros: "Zero-Python C++20/CUDA single binary with native DFlash 2, MTP, and DSpark speculative decoding\nFits 1M native context on a single 24 GiB GPU via 2-bit SealKV and host-RAM PLE n-gram streaming\nStrong single-stream decode and prefill throughput on RTX 3090/4090 24 GiB cards",
+            cons: "NVIDIA CUDA only (sm_86 / sm_89 / sm_120) — no AMD ROCm/HIP or Apple Silicon Metal support\nCurrently focused on Qwen4-35B-A3B and Inkling-2-Mini in early beta\nSource-available BUSL-1.1 license requires commercial licensing above $1M revenue/funding or hosted APIs",
+            installCmd: "curl -fsSL https://raw.githubusercontent.com/sfumato-ai/seppia/main/install.sh | sh"
+        },
+        {
+            slug: "mlx", name: "MLX",
+            aliases: [], modelHints: ["mlx-community/"],
+            license: "MIT",
+            website: "https://github.com/ml-explore/mlx",
+            runtimeStack: "Apple MLX C++/Python + Metal",
+            backends: "Metal", osList: "macOS",
+            pros: "First-class Apple Silicon unified memory integration and optimized Metal kernels\nLarge Hugging Face mlx-community quantized weight ecosystem\nClean Python API for local serving, fine-tuning, and MTP drafting on Mac",
+            cons: "macOS Apple Silicon only — no NVIDIA CUDA, AMD ROCm, Linux, or Windows support\nRequires Python environment for mlx-lm serving\nLower multi-user batching throughput than dedicated GPU server engines",
+            installCmd: "mlx_lm.server --model unsloth/Qwen4-35B-A3B-MLX-4bit --port 8000"
+        },
+        {
+            slug: "ollama", name: "Ollama",
+            aliases: [], modelHints: [],
+            license: "MIT",
+            website: "https://ollama.com",
+            runtimeStack: "Go daemon + llama.cpp / MLX runner",
+            backends: "CUDA,ROCm/HIP,Metal,Vulkan,CPU", osList: "Linux,Windows,macOS",
+            pros: "Effortless one-command model downloads and cross-platform desktop UX\nBroad ecosystem tool integrations out of the box",
+            cons: "Inherits underlying llama.cpp concurrent batching and prefill limits\nBackground daemon hides low-level KV cache and speculative tuning flags",
+            installCmd: "ollama run qwen3:32b"
+        },
+        {
+            slug: "exllamav2", name: "ExLlamaV2",
+            aliases: ["exllama", "tabbyapi", "tabby"], modelHints: [],
+            license: "MIT",
+            website: "https://github.com/turboderp-org/exllamav2",
+            runtimeStack: "Python + PyTorch + Custom CUDA",
+            backends: "CUDA", osList: "Linux,Windows",
+            pros: "Flexible bits-per-weight EXL2 quantization for squeezing dense models into 12–24 GB VRAM\nFast single-user decode on Ampere and Ada NVIDIA GPUs",
+            cons: "NVIDIA CUDA only and requires Python + PyTorch\nLimited high-concurrency serving and newer Blackwell FP4 MoE support",
+            installCmd: "tabbyapi --model-name exl2-model"
+        },
+        {
+            slug: "tensorrt-llm", name: "TensorRT-LLM",
+            aliases: ["tensorrt", "trt-llm", "trtllm", "trt"], modelHints: [],
+            license: "Apache-2.0",
+            website: "https://github.com/NVIDIA/TensorRT-LLM",
+            runtimeStack: "NVIDIA TensorRT C++/Python + CUDA",
+            backends: "CUDA", osList: "Linux",
+            pros: "Peak datacenter throughput on Hopper/Blackwell with native FP4/FP8 kernels and inflight batching\nOfficial NVIDIA recipes for DeepSeek-R1, gpt-oss-120b, and multi-GPU TP/EP clusters",
+            cons: "Heavy container stack and GPU-architecture-specific tuning\nNVIDIA Linux datacenter focus — not designed for desktop or Apple Silicon",
+            installCmd: "trtllm-serve openai/gpt-oss-120b --tp_size 8"
+        }
+    ];
+}
+
+/** Matches free-form engine text (`Server` header, `owned_by`, `--engine` flag) and optional model ID to a registered EngineSpec. */
+export function matchEngineSpec(raw: string, modelId: string = ""): Option<EngineSpec> {
+    const lo = raw.trim().toLowerCase();
+    const specs = engineSpecs();
+    if (lo !== "") {
+        for (const spec of specs) {
+            if (lo === spec.slug || lo === spec.name.toLowerCase() || lo.includes(spec.slug)) { return spec; }
+            for (const alias of spec.aliases) {
+                if (alias.length <= 3 ? lo === alias : lo.includes(alias)) { return spec; }
+            }
+        }
+    }
+    const modelLo = modelId.trim().toLowerCase();
+    if (modelLo !== "") {
+        for (const spec of specs) {
+            for (const hint of spec.modelHints) {
+                if (modelLo.includes(hint)) { return spec; }
+            }
+        }
+    }
+    return undefined;
+}
+
+/** Comma-separated display list of every registered engine for UI copy and docs. */
+export function engineNamesSummary(conjunction: string = "and"): string {
+    const names = engineSpecs().map((s) => s.name);
+    if (names.length === 0) { return ""; }
+    if (names.length === 1) { return names[0]; }
+    return `${names.slice(0, names.length - 1).join(", ")}, ${conjunction} ${names[names.length - 1]}`;
+}
+
+/** Slash-separated list of OpenAI-compatible engines that do not have a dedicated card in the CLI submit hub. */
+export function otherOpenAiEngineNames(): string {
+    const dedicated = ["gizinfer", "llama.cpp", "ollama", "vllm", "sglang", "mlx"];
+    let out: Vec<string> = [];
+    for (const s of engineSpecs()) {
+        if (!dedicated.includes(s.slug)) { out.push(s.name); }
+    }
+    return out.join(" / ");
+}

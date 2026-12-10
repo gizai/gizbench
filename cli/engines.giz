@@ -15,6 +15,7 @@ import * as Tls from "gizlang/tls";
 import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
 import {USER_AGENT} from "../web/schema.giz";
+import {matchEngineSpec} from "../web/engines.giz";
 
 export type DiscoveredTarget = {
     model: string;
@@ -102,20 +103,8 @@ export function inferQuantFromName(raw: string): string {
 }
 
 function inferEngineFromHints(serverHdr: string, ownedBy: string, modelId: string): string {
-    const hay = `${serverHdr} ${ownedBy}`.toLowerCase();
-    if (hay.includes("gizinfer") || hay.includes("gizlang")) { return "GizInfer"; }
-    if (hay.includes("llama.cpp") || hay.includes("llamacpp") || hay.includes("llama-server")) { return "llama.cpp"; }
-    if (hay.includes("vllm")) { return "vLLM"; }
-    if (hay.includes("sglang")) { return "SGLang"; }
-    if (hay.includes("basalt")) { return "Basalt"; }
-    if (hay.includes("strata")) { return "Strata"; }
-    if (hay.includes("seppia")) { return "seppia"; }
-    if (hay.includes("ollama")) { return "Ollama"; }
-    if (hay.includes("mlx")) { return "MLX"; }
-    if (hay.includes("tabby") || hay.includes("exllama")) { return "ExLlamaV2"; }
-    if (hay.includes("tensorrt") || hay.includes("trt")) { return "TensorRT-LLM"; }
-    if (modelId.toLowerCase().includes("mlx-community/")) { return "MLX"; }
-    return "";
+    const matched = matchEngineSpec(`${serverHdr} ${ownedBy}`, modelId);
+    return matched !== undefined ? matched!.name : "";
 }
 
 /** Auto-discovers engine, version, model, quant, KV cache, draft method, slots, and context across every major engine. */
