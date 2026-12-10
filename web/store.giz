@@ -368,6 +368,7 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
 
 function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
     const existingIdRaw = cleanText(r.field("id").text(), 96);
+    if (existingIdRaw.startsWith("seed-") || existingIdRaw.startsWith("cur-")) { return 0; }
     const gpu = cleanText(r.field("gpu_model").text() !== "" ? r.field("gpu_model").text() : r.field("gpu").text(), 96);
     const modelRaw = cleanText(r.field("model").text(), 120);
     if (gpu === "" || modelRaw === "") { return 0; }
