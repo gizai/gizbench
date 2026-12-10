@@ -169,6 +169,7 @@ function displaySourceText(r: BenchRun): string {
 
         <form method="get" action="/" class="card b-filters" data-keep-scroll="" aria-label="Filter benchmarks">
             <input if={isMatrix} type="hidden" name="view" value="matrix"/>
+            <div class="b-filter-grid">
             <div class="b-filter-row">
                 <input type="search" name="q" value={f.q} placeholder="Search model, GPU, engine, quant, version, @user, source…" aria-label="Search benchmarks"/>
                 <select name="model" aria-label="Filter by model" data-send="">
@@ -216,6 +217,7 @@ function displaySourceText(r: BenchRun): string {
                     <option value="curated" selected={f.source === "curated"}>Curated Source</option>
                 </select>
             </div>
+            </div>
             <div class="b-filter-foot">
                 <div class="b-checks">
                     <label class="b-check">
@@ -257,6 +259,7 @@ function displaySourceText(r: BenchRun): string {
 
             <!-- Hardware × Engine Pivot Matrix View -->
             <section if={rows.length > 0 && isMatrix} class="card">
+                <div class="b-scroll-hint">Swipe horizontally to compare engines →</div>
                 <div class="scrollx">
                     <table class="b-matrix" aria-label="Hardware by Engine comparison matrix">
                         <thead>
@@ -325,7 +328,7 @@ function displaySourceText(r: BenchRun): string {
                         </thead>
                         <tbody>
                             <tr each={r of rows} data-k={r.run.id} class={r.run.status === "flagged" ? "b-row-flagged" : ""}>
-                                <td>
+                                <td class="c-model">
                                     <a class="b-run-link" href={"/runs/" + r.run.id}><strong>{r.model.name}</strong></a>
                                     <div class="b-subline">
                                         <span class="b-chip">{r.run.quant}</span>
@@ -334,14 +337,14 @@ function displaySourceText(r: BenchRun): string {
                                         <span if={r.run.exactPass > 0} class="b-pill b-exact">Exact</span>
                                     </div>
                                 </td>
-                                <td>
+                                <td class="c-engine">
                                     <a href={"/advisor?model=" + Http.encode(r.model.slug)} class="b-eng-name">{r.engine.name}</a>
                                     <div class="b-subline mono">
                                         <span class="b-ver-txt" title={r.run.engineVersion}>{r.run.engineVersion !== "" ? r.run.engineVersion : "—"}</span>
                                         <span if={r.olderVersions > 0} class="b-chip">{"+" + string(r.olderVersions) + " rev"}</span>
                                     </div>
                                 </td>
-                                <td>
+                                <td class="c-hw">
                                     <div class="b-hw-title">{gpuShortLabel(r.hw)}</div>
                                     <div class="b-subline">
                                         <span>{fmtVram(r.hw.vramPerGpuMib, r.hw.gpuCount)}</span>
@@ -349,27 +352,27 @@ function displaySourceText(r: BenchRun): string {
                                         <span if={r.hw.gpuArch !== ""}>{" (" + r.hw.gpuArch + ")"}</span>
                                     </div>
                                 </td>
-                                <td>
+                                <td class="c-wl">
                                     <div class="b-wl-label">{workloadLabel(r.run.workload)}</div>
                                     <div class="b-subline mono">{"C=" + string(r.run.slots) + (r.run.contextLen > 0 ? " · " + Text.grouped(r.run.contextLen) + " ctx" : "")}</div>
                                 </td>
-                                <td class="num b-metric">
+                                <td class="num b-metric c-metric" data-label="Solo tok/s">
                                     <strong>{fmtTpsShort(r.run.decodeSoloX10)}</strong>
                                     <div if={r.run.decodeSoloX10 > 0} class="b-bar"><span class="b-bar-fill b-bar-solo" style={"--fill:" + string(barPct(r.run.decodeSoloX10, maxSolo)) + "%"}></span></div>
                                 </td>
-                                <td class="num b-metric">
+                                <td class="num b-metric c-metric" data-label="Aggregate">
                                     <strong>{fmtTpsShort(r.run.decodeAggX10)}</strong>
                                     <div if={r.run.decodeAggX10 > 0} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(barPct(r.run.decodeAggX10, maxAgg)) + "%"}></span></div>
                                 </td>
-                                <td class="num b-metric">
+                                <td class="num b-metric c-metric" data-label="Prefill / TTFT">
                                     <div>{r.run.prefillX10 > 0 ? fmtTpsX10(r.run.prefillX10) : "—"}</div>
                                     <div class="b-subline mono">{r.run.ttftMs > 0 ? string(r.run.ttftMs) + " ms TTFT" : "—"}</div>
                                 </td>
-                                <td class="num b-metric">
+                                <td class="num b-metric c-metric" data-label="Power / Eff">
                                     <div>{r.run.tokPerWX10 > 0 ? fmtTokPerW(r.run.tokPerWX10) : "—"}</div>
                                     <div class="b-subline mono">{r.run.watts > 0 ? string(r.run.watts) + " W" : "—"}</div>
                                 </td>
-                                <td>
+                                <td class="c-src">
                                     <template const={ghUser = githubLoginFromSubmitter(r.run.submitter)}/>
                                     <div class="b-badges">
                                         <span class={statusBadgeClass(r.run.status)}>{statusLabel(r.run.status)}</span>
@@ -590,6 +593,7 @@ function displaySourceText(r: BenchRun): string {
         <section class="card b-section">
             <div class="card-in">
                 <h3>Open Data &amp; Public REST API ({Text.grouped(meta.totalRuns)} active runs)</h3>
+                <div class="b-scroll-hint">Swipe horizontally to view full API table →</div>
                 <div class="scrollx">
                     <table class="b-table b-table-api">
                         <thead>

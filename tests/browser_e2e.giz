@@ -10,6 +10,7 @@
 // - Official-tool-only /submit hub (manual web form retired)
 import * as Http from "gizlang/http";
 import * as Task from "gizlang/task";
+import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
 import * as Cdp from "@giz/tools/browser/cdp";
 import {Browser} from "@giz/tools/browser/cdp";
@@ -110,12 +111,165 @@ function verifyDesktop(b: mut Browser): void throws string {
     console.log("SPA detail page navigation ok");
 }
 
-function verifyMobile(b: mut Browser): void throws string {
-    for (const path of ["/", "/advisor?model=qwen4-35b-a3b", "/submit", "/cli"]) {
-        b.goto(`http://${HOST}${path}`);
+function auditMobileViewport(b: mut Browser, label: string, shotDir: string): Vec<string> throws string {
+    const routes = [
+        { path: "/", slug: "home" },
+        { path: "/?view=matrix", slug: "matrix" },
+        { path: "/advisor?model=qwen4-35b-a3b", slug: "advisor" },
+        { path: "/submit", slug: "submit" },
+        { path: "/cli", slug: "cli" },
+        { path: "/runs/seed-gi-q4-5090-3597-c32-jsonl", slug: "detail" }
+    ];
+    let issues: Vec<string> = [];
+    for (const rt of routes) {
+        b.goto(`http://${HOST}${rt.path}`);
         b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
-        b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
-        console.log(`mobile 390px ok ${path}`);
+        Task.sleep(150);
+
+        if (shotDir !== "") {
+            try {
+                const png = b.screenshot();
+                sys.replaceFile(`${shotDir}/${label}-${rt.slug}.png`, png);
+            } catch { /* screenshot capture is optional diagnostic output */ }
+        }
+
+        const reportJs = `(() => {
+            const vw = window.innerWidth;
+            const htmlOv = getComputedStyle(document.documentElement).overflowX;
+            const bodyOv = getComputedStyle(document.body).overflowX;
+            const docSW = document.documentElement.scrollWidth;
+            const bodySW = document.body.scrollWidth;
+            const offenders = [];
+            for (const el of document.querySelectorAll('*')) {
+                if (el.closest('.scrollx > *, .ui-code pre > *, .gb-links > *')) continue;
+                const st = getComputedStyle(el);
+                if (st.display === 'none' || st.visibility === 'hidden') continue;
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 || r.height === 0) continue;
+                if (r.right > vw + 1.5) {
+                    const id = el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\\s+/).join('.') : '');
+                    offenders.push({ el: id.slice(0, 60), right: Math.round(r.right), width: Math.round(r.width), vw });
+                    if (offenders.length >= 6) break;
+                }
+            }
+            const smallInputs = [];
+            for (const inp of document.querySelectorAll('input:not([type=checkbox]):not([type=hidden]):not([type=radio]), select, textarea')) {
+                const st = getComputedStyle(inp);
+                if (st.display === 'none') continue;
+                const fs = parseFloat(st.fontSize || '0');
+                if (fs > 0 && fs < 16) {
+                    smallInputs.push({ tag: inp.tagName.toLowerCase(), name: inp.name || '', fs });
+                    if (smallInputs.length >= 4) break;
+                }
+            }
+            const hdr = document.querySelector('header.gb-nav');
+            const hdrSticky = hdr ? getComputedStyle(hdr).position === 'sticky' : false;
+            const hdrH = hdr ? Math.round(hdr.getBoundingClientRect().height) : 0;
+            const scrollables = [];
+            for (const sc of document.querySelectorAll('.scrollx, .ui-code pre')) {
+                const st = getComputedStyle(sc);
+                const before = sc.scrollLeft;
+                let after = before;
+                if (sc.scrollWidth > sc.clientWidth + 2) {
+                    sc.scrollLeft = 160;
+                    after = sc.scrollLeft;
+                    sc.scrollLeft = before;
+                }
+                scrollables.push({
+                    cls: sc.className || sc.tagName.toLowerCase(),
+                    cw: Math.round(sc.clientWidth),
+                    sw: Math.round(sc.scrollWidth),
+                    ov: st.overflowX,
+                    moved: Math.round(after - before)
+                });
+            }
+            return JSON.stringify({ vw, htmlOv, bodyOv, docSW, bodySW, hdrSticky, hdrH, offenders, smallInputs, scrollables });
+        })()`;
+        const raw = b.eval(reportJs).valueOr(Json.string("{}")).text();
+        console.log(`[${label}] ${rt.path} -> ${raw}`);
+        const parsed = JsonMod.parse(raw).maybe();
+        if (parsed === undefined) { issues.push(`${label} ${rt.path}: could not parse audit JSON`); continue; }
+        const j = parsed!;
+        const vw = j.field("vw").integerOr(390);
+        if (j.field("docSW").integerOr(0) > vw + 1) {
+            issues.push(`${label} ${rt.path}: document scrollWidth=${j.field("docSW").integerOr(0)} > vw=${vw}`);
+        }
+        if (j.field("bodySW").integerOr(0) > vw + 1) {
+            issues.push(`${label} ${rt.path}: body scrollWidth=${j.field("bodySW").integerOr(0)} > vw=${vw}`);
+        }
+        if (j.field("htmlOv").text() === "clip" || j.field("bodyOv").text() === "clip") {
+            issues.push(`${label} ${rt.path}: html/body uses overflow-x: clip (hides overflow & hurts scroll)`);
+        }
+        if (j.field("offenders").list().length > 0) {
+            issues.push(`${label} ${rt.path}: overflowing elements outside scroll containers: ${JsonMod.encode(j.field("offenders"))}`);
+        }
+        if (j.field("smallInputs").list().length > 0) {
+            issues.push(`${label} ${rt.path}: inputs with font-size < 16px (triggers iOS zoom): ${JsonMod.encode(j.field("smallInputs"))}`);
+        }
+        if (j.field("hdrSticky").boolean() && j.field("hdrH").integerOr(0) > 76) {
+            issues.push(`${label} ${rt.path}: sticky header too tall on mobile (${j.field("hdrH").integerOr(0)}px)`);
+        }
+        for (const sc of j.field("scrollables").list()) {
+            const cw = sc.field("cw").integerOr(0);
+            const sw = sc.field("sw").integerOr(0);
+            const moved = sc.field("moved").integerOr(0);
+            if (sw > cw + 20 && moved < 20) {
+                issues.push(`${label} ${rt.path}: scrollable ${sc.field("cls").text()} cannot scroll horizontally (sw=${sw}, cw=${cw}, moved=${moved})`);
+            }
+        }
+
+        // Capture scrolled view of mobile Runs Table cards and Matrix table when shotDir is set
+        if (shotDir !== "" && (rt.slug === "home" || rt.slug === "matrix")) {
+            void(b.eval("const r = document.querySelector('.b-results-wrap'); if (r) r.scrollIntoView({block: 'start'});"));
+            Task.sleep(150);
+            try { sys.replaceFile(`${shotDir}/${label}-${rt.slug}-results.png`, b.screenshot()); } catch {}
+        }
+
+        // Verify real Chrome input-event horizontal scroll on .scrollx (e.g. Matrix & CLI API table)
+        // and vertical scroll on every mobile page!
+        const box = b.eval(`(() => {
+            const sc = document.querySelector('.scrollx');
+            if (!sc || sc.scrollWidth <= sc.clientWidth + 20) return null;
+            sc.scrollIntoView({block: 'start'});
+            const r = sc.getBoundingClientRect();
+            const topVis = Math.max(0, r.top);
+            const botVis = Math.min(window.innerHeight, r.bottom);
+            if (botVis - topVis < 40) return null;
+            return {
+                x: Math.round(Math.max(20, Math.min(window.innerWidth - 20, r.left + r.width * 0.65))),
+                y: Math.round((topVis + botVis) / 2),
+                sw: sc.scrollWidth,
+                cw: sc.clientWidth
+            };
+        })()`).valueOr(Json.null());
+        if (box.isObject()) {
+            const gx = box.field("x").integerOr(220);
+            const gy = box.field("y").integerOr(300);
+            void(b.call("Input.dispatchMouseEvent", `{"type":"mouseWheel","x":${gx},"y":${gy},"deltaX":180,"deltaY":0}`));
+            Task.sleep(200);
+            const leftAfter = b.eval("Math.round(document.querySelector('.scrollx').scrollLeft)").valueOr(Json.number(0.0)).numberOr(0.0);
+            console.log(`[${label}] ${rt.path} input-scroll .scrollx scrollLeft=${leftAfter}`);
+            if (leftAfter < 20.0) {
+                issues.push(`${label} ${rt.path}: horizontal scroll on .scrollx failed (scrollLeft=${leftAfter})`);
+            }
+        }
+        // Verify vertical scroll works smoothly on the page
+        void(b.eval("window.scrollTo(0, 0);"));
+        Task.sleep(80);
+        void(b.call("Input.dispatchMouseEvent", `{"type":"mouseWheel","x":180,"y":400,"deltaX":0,"deltaY":300}`));
+        Task.sleep(200);
+        const yAfter = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
+        if (yAfter < 50.0) {
+            issues.push(`${label} ${rt.path}: vertical scroll failed (scrollY=${yAfter})`);
+        }
+    }
+    return issues;
+}
+
+function verifyMobile(b: mut Browser, label: string, shotDir: string): void throws string {
+    const issues = auditMobileViewport(b, label, shotDir);
+    if (issues.length > 0) {
+        throw issues.join("\n  - ");
     }
 }
 
@@ -148,15 +302,22 @@ function main(): i64 {
     });
 
     const rules = `MAP ${HOST} 127.0.0.1:${port}`;
+    const shotDir = (sys.environment("GIZBENCH_SHOT_DIR") ?? "").trim();
+    if (shotDir !== "") { try { sys.makeDirectories(shotDir); } catch {} }
     let failure = "";
     let desk = Cdp.launch(`${tmp}/chrome-desk`, rules, Cdp.Screen(1440, 900, 1, false));
     try { verifyDesktop(desk); } catch (e) { failure = `desktop: ${e}`; }
     desk.dispose();
 
     if (failure === "") {
-        let mob = Cdp.launch(`${tmp}/chrome-mob`, rules, Cdp.phone());
-        try { verifyMobile(mob); } catch (e) { failure = `mobile: ${e}`; }
-        mob.dispose();
+        let mob390 = Cdp.launch(`${tmp}/chrome-mob390`, rules, Cdp.phone());
+        try { verifyMobile(mob390, "mob390", shotDir); } catch (e) { failure = `mobile-390:\n  - ${e}`; }
+        mob390.dispose();
+    }
+    if (failure === "") {
+        let mob360 = Cdp.launch(`${tmp}/chrome-mob360`, rules, Cdp.Screen(360, 800, 3, true));
+        try { verifyMobile(mob360, "mob360", shotDir); } catch (e) { failure = `mobile-360:\n  - ${e}`; }
+        mob360.dispose();
     }
 
     listener.dispose();
