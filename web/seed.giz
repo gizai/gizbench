@@ -50,7 +50,7 @@ export function seedModels(): Vec<BenchModel> {
 }
 
 export function seedEngines(): Vec<BenchEngine> {
-    return engineSpecs().map((spec) => ({
+    return engineSpecs().map((spec): BenchEngine => ({
         slug: spec.slug, name: spec.name, license: spec.license,
         website: spec.website, runtimeStack: spec.runtimeStack,
         backends: spec.backends, osList: spec.osList,
