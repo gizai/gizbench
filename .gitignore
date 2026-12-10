@@ -6,3 +6,4 @@ build/
 gizbench
 *.png
 gizbench
+*.licenses
