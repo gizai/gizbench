@@ -8,6 +8,7 @@
 // - Mandatory correctness gates: supports both static offline gates and dynamic server-challenged anti-tamper gates
 import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
+import {MAX_SLOTS} from "../web/schema.giz";
 
 export const SUITE_VERSION = "suite-v1";
 export const NIAH_NEEDLE = "ALPHA-QUARTZ-88";
@@ -268,13 +269,25 @@ export const POLYGLOT_MODULES: Vec<string> = [
     "http_parser", "json_lexer", "base64_codec", "crc32_hash", "raft_log", "rate_limiter", "cron_parser", "jwt_verify"
 ];
 
-/** Generates up to 256 genuinely unique (language x systems-module) coding prompts with zero prefix collapse. */
+export const POLYGLOT_VARIANTS: Vec<string> = [
+    "with inline unit tests",
+    "with thread-safe locking and inline unit tests",
+    "with minimal-allocation design and inline unit tests",
+    "with property-based edge-case tests"
+];
+
+/** Generates N genuinely unique (language x systems-module x variant) coding prompts (16 x 16 x 4 = 1,024 distinct) with zero prefix collapse. */
 export function polyglotCodingPrompts(count: i64): Vec<string> {
+    const nLang = POLYGLOT_LANGS.length;
+    const nMod = POLYGLOT_MODULES.length;
+    const nVar = POLYGLOT_VARIANTS.length;
+    const stride = nLang * nMod;
     let out: Vec<string> = [];
     for (const i of range(0, count)) {
-        const lang = POLYGLOT_LANGS[i % POLYGLOT_LANGS.length];
-        const mod = POLYGLOT_MODULES[(i / POLYGLOT_LANGS.length) % POLYGLOT_MODULES.length];
-        out.push(`Write a complete ${lang} implementation of ${mod} (module #${i + 1}) with inline unit tests. Output clean code only, no markdown fences.`);
+        const lang = POLYGLOT_LANGS[i % nLang];
+        const mod = POLYGLOT_MODULES[(i / nLang) % nMod];
+        const variant = POLYGLOT_VARIANTS[(i / stride) % nVar];
+        out.push(`Write a complete ${lang} implementation of ${mod} (module #${i + 1}) ${variant}. Output clean code only, no markdown fences.`);
     }
     return out;
 }
@@ -287,18 +300,20 @@ export function distinctPromptsFor(count: i64, promptSet: string): Vec<string> {
     return distinctPrompts(count);
 }
 
-/** Builds the ordered suite-v1 benchmark workload list for `quick`, `full`, or `swarm` mode. */
+/** Builds the ordered suite-v1 benchmark workload list for `quick`, `full`, or `swarm` mode.
+ * In `swarm` mode, concurrency auto-scales to `targetSlots` (server-discovered slots) when `--concs` is omitted. */
 export function buildSuite(
-    mode: string, concs: Vec<i64>, promptSet: string = "systems", maxTokensOverride: i64 = 0
+    mode: string, concs: Vec<i64>, promptSet: string = "systems", maxTokensOverride: i64 = 0, targetSlots: i64 = 0
 ): Vec<WorkloadSpec> {
     const m = mode.trim().toLowerCase();
     if (m === "swarm") {
-        const useConcs = concs.length > 0 ? concs : [256];
+        const defaultConc = targetSlots > 1 ? Math.minI64(MAX_SLOTS, targetSlots) : 64;
+        const useConcs = concs.length > 0 ? concs : [defaultConc];
         const tok: i64 = maxTokensOverride > 0 ? maxTokensOverride : 420;
         const pset = promptSet.trim() === "" || promptSet.trim().toLowerCase() === "systems" ? "polyglot" : promptSet;
         let list: Vec<WorkloadSpec> = [];
         for (const c of useConcs) {
-            if (c <= 1 || c > 256) { continue; }
+            if (c <= 1 || c > MAX_SLOTS) { continue; }
             list.push({
                 id: `parallel-${c}x`,
                 label: `${c}× Parallel`,
@@ -345,7 +360,7 @@ export function buildSuite(
     }
     const useConcs = concs.length > 0 ? concs : (isFull ? [4, 8, 16, 32] : [4]);
     for (const c of useConcs) {
-        if (c <= 1 || c > 256) { continue; }
+        if (c <= 1 || c > MAX_SLOTS) { continue; }
         list.push({
             id: `parallel-${c}x`,
             label: `${c}× Parallel`,

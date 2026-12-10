@@ -28,6 +28,39 @@ export type ChallengeParams = {
     niahNeedle: string;
 };
 
+export type LiveEvent = {
+    kind: string;
+    slot: i64;
+    totalSlots: i64;
+    workloadId: string;
+    workloadLabel: string;
+    tag: string;
+    subtitle: string;
+    tokens: i64;
+    done: bool;
+    err: bool;
+    text: string;
+    liveTps: f64;
+    peakTps: f64;
+    slotsRunning: i64;
+    waiting: i64;
+    vramUsedMib: i64;
+    vramTotalMib: i64;
+    watts: i64;
+    kvPos: i64;
+    serverGenTokens: i64;
+    elapsedMs: i64;
+};
+
+export function emptyLiveEvent(kind: string): LiveEvent {
+    return {
+        kind, slot: 0, totalSlots: 0, workloadId: "", workloadLabel: "",
+        tag: "", subtitle: "", tokens: 0, done: false, err: false, text: "",
+        liveTps: 0.0, peakTps: 0.0, slotsRunning: 0, waiting: 0,
+        vramUsedMib: 0, vramTotalMib: 0, watts: 0, kvPos: 0, serverGenTokens: 0, elapsedMs: 0
+    };
+}
+
 export type RunOptions = {
     url: string;
     model: string;
@@ -47,6 +80,7 @@ export type RunOptions = {
     promptSet?: string;
     maxTokensOverride?: i64;
     noThinking?: bool;
+    events?: Task.Queue<LiveEvent>;
 };
 
 export type WorkloadResult = {
@@ -136,10 +170,16 @@ function authHeaders(apiKey: string, accept: string, contentType: string = ""): 
     return hs;
 }
 
-type MonitorSample = { liveTps: f64; peakTps: f64; slotsRunning: i64; vramUsedMib: i64; watts: i64; };
+type MonitorSample = {
+    liveTps: f64; peakTps: f64; slotsRunning: i64; waiting: i64;
+    vramUsedMib: i64; vramTotalMib: i64; watts: i64; kvPos: i64; genTokens: i64;
+};
 
 function sampleMonitor(baseUrl: string, apiKey: string): MonitorSample {
-    const empty: MonitorSample = { liveTps: 0.0, peakTps: 0.0, slotsRunning: 0, vramUsedMib: 0, watts: 0 };
+    const empty: MonitorSample = {
+        liveTps: 0.0, peakTps: 0.0, slotsRunning: 0, waiting: 0,
+        vramUsedMib: 0, vramTotalMib: 0, watts: 0, kvPos: 0, genTokens: 0
+    };
     let u: Http.Url;
     try { u = buildUrl(baseUrl, "/monitor/data"); } catch { return empty; }
     let inc: Incoming;
@@ -155,21 +195,27 @@ function sampleMonitor(baseUrl: string, apiKey: string): MonitorSample {
     if (doc === undefined || !doc!.isObject()) { return empty; }
     const models = doc!.field("models").list();
     const gpus = doc!.field("gpus").list();
-    let liveTps = 0.0; let peakTps = 0.0; let slotsRunning: i64 = 0;
+    let liveTps = 0.0; let peakTps = 0.0; let slotsRunning: i64 = 0; let waiting: i64 = 0;
+    let kvPos: i64 = 0; let genTokens: i64 = 0;
     if (models.length > 0) {
         const m = models[0];
         liveTps = m.field("live_gen_tps").numberOr(0.0);
         peakTps = m.field("peak_gen_tps").numberOr(0.0);
         slotsRunning = m.field("slots_running").integerOr(0);
+        waiting = m.field("requests_waiting").integerOr(0);
+        kvPos = (m.field("kv_pages_used").integerOr(0) + m.field("kv_pages_free").integerOr(0)) * 16;
+        genTokens = m.field("generated_tokens").integerOr(0);
     }
-    let vramUsedMib: i64 = 0; let watts: i64 = 0;
+    let vramUsedMib: i64 = 0; let vramTotalMib: i64 = 0; let watts: i64 = 0;
     if (gpus.length > 0) {
         const g = gpus[0];
         const taken = g.field("taken_bytes").integerOr(g.field("used_bytes").integerOr(0));
+        const total = g.field("total_bytes").integerOr(0);
         if (taken > 0) { vramUsedMib = taken / 1048576; }
+        if (total > 0) { vramTotalMib = total / 1048576; }
         watts = i64(Math.round(g.field("power_w").numberOr(0.0)));
     }
-    return { liveTps, peakTps, slotsRunning, vramUsedMib, watts };
+    return { liveTps, peakTps, slotsRunning, waiting, vramUsedMib, vramTotalMib, watts, kvPos, genTokens };
 }
 
 function percentileI64(vals: Vec<i64>, pct: f64): i64 {
@@ -200,8 +246,25 @@ function approxTokens(text: string): i64 {
     return Math.maxI64(1, (bytesLen + 3) / 4);
 }
 
+function tailSnippet(text: string): string {
+    const raw = text.length > 64 ? text.slice(text.length - 64, text.length) : text;
+    let out = "";
+    let prevSpace = true;
+    for (const ch of raw) {
+        if (ch === "\n" || ch === "\r" || ch === "\t" || ch === " ") {
+            if (!prevSpace) { out += " "; prevSpace = true; }
+        } else {
+            out += ch;
+            prevSpace = false;
+        }
+    }
+    const clean = out.trim();
+    return clean.length > 36 ? clean.slice(clean.length - 36, clean.length) : clean;
+}
+
 function streamChatOnce(
-    baseUrl: string, apiKey: string, model: string, prompt: string, maxTokens: i64, includeUsage: bool, noThinking: bool
+    baseUrl: string, apiKey: string, model: string, prompt: string, maxTokens: i64, includeUsage: bool, noThinking: bool,
+    slotIdx: i64 = -1, events: Option<Task.Queue<LiveEvent>> = undefined
 ): StreamSample {
     let u: Http.Url;
     try {
@@ -304,6 +367,13 @@ function streamChatOnce(
                     if (tFirst === 0) { tFirst = Task.now(); }
                     outText += piece;
                     chunkCount += 1;
+                    if (events !== undefined && slotIdx >= 0 && (chunkCount === 1 || chunkCount % 3 === 0)) {
+                        let tokEv = emptyLiveEvent("token");
+                        tokEv.slot = slotIdx;
+                        tokEv.tokens = compTok > 0 ? compTok : chunkCount;
+                        tokEv.text = tailSnippet(outText);
+                        events!.push(tokEv);
+                    }
                 }
             }
             const usage = obj.field("usage");
@@ -328,6 +398,14 @@ function streamChatOnce(
     const totalMs = Math.maxI64(1, tEnd - tStart);
     const ttftMs = Math.maxI64(1, tFirst - tStart);
     const decodeMs = Math.maxI64(1, tEnd - tFirst);
+    if (events !== undefined && slotIdx >= 0) {
+        let ev = emptyLiveEvent("slot_done");
+        ev.slot = slotIdx;
+        ev.tokens = compTok;
+        ev.done = true;
+        ev.text = tailSnippet(outText);
+        events!.push(ev);
+    }
     return {
         ok: true, status, error: "", text: outText,
         promptTokens: promptTok, cachedTokens: cachedTok, completionTokens: compTok,
@@ -337,19 +415,29 @@ function streamChatOnce(
 
 /** Streams one POST /v1/chat/completions call (`stream: true`, `temperature: 0`), automatically falling back if the server rejects `stream_options`. */
 export function streamChat(
-    baseUrl: string, apiKey: string, model: string, prompt: string, maxTokens: i64, noThinking: bool = false
+    baseUrl: string, apiKey: string, model: string, prompt: string, maxTokens: i64, noThinking: bool = false,
+    slotIdx: i64 = -1, events: Option<Task.Queue<LiveEvent>> = undefined
 ): StreamSample {
-    const first = streamChatOnce(baseUrl, apiKey, model, prompt, maxTokens, true, noThinking);
+    const first = streamChatOnce(baseUrl, apiKey, model, prompt, maxTokens, true, noThinking, slotIdx, events);
     if (!first.ok && (first.status === 400 || first.status === 422)) {
-        return streamChatOnce(baseUrl, apiKey, model, prompt, maxTokens, false, noThinking);
+        return streamChatOnce(baseUrl, apiKey, model, prompt, maxTokens, false, noThinking, slotIdx, events);
     }
     return first;
 }
 
 function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallbackVramMib: i64, noThinking: bool): WorkloadResult throws string {
+    if (opts.events !== undefined) {
+        let ev = emptyLiveEvent("workload_start");
+        ev.workloadId = spec.id;
+        ev.workloadLabel = spec.label;
+        ev.totalSlots = spec.slots;
+        ev.tokens = spec.maxTokens;
+        ev.text = spec.prompts.length > 0 ? spec.prompts[0] : "";
+        opts.events!.push(ev);
+    }
     if (spec.slots <= 1) {
         const prompt = spec.prompts[0];
-        const cold = streamChat(opts.url, opts.apiKey, model, prompt, spec.maxTokens, noThinking);
+        const cold = streamChat(opts.url, opts.apiKey, model, prompt, spec.maxTokens, noThinking, 0, opts.events);
         if (!cold.ok) { throw `workload ${spec.id} failed: ${cold.error}`; }
         const pwr = Probe.samplePower();
         const watts = i64(Math.round(pwr.watts));
@@ -387,6 +475,8 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
     }
 
     // Concurrent multi-stream workload via Task.spawn with live telemetry sampling.
+    const baseMon = sampleMonitor(opts.url, opts.apiKey);
+    const baseGenTokens = baseMon.genTokens;
     const tWallStart = Task.now();
     let tasks: Vec<Task.Task<StreamSample>> = [];
     for (const i of range(0, spec.slots)) {
@@ -396,27 +486,51 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
         const mdl = model;
         const maxT = spec.maxTokens;
         const nt = noThinking;
-        tasks.push(Task.spawn(() => streamChat(url, key, mdl, prompt, maxT, nt)));
+        const evq = opts.events;
+        const slotIdx = i;
+        tasks.push(Task.spawn(() => streamChat(url, key, mdl, prompt, maxT, nt, slotIdx, evq)));
     }
     const stopSampler = Task.lasting<i64>(0);
     const monUrl = opts.url;
     const monKey = opts.apiKey;
+    const monEvq = opts.events;
     const samplerTask = Task.spawn((): MonitorSample => {
-        let best: MonitorSample = { liveTps: 0.0, peakTps: 0.0, slotsRunning: 0, vramUsedMib: 0, watts: 0 };
+        let best: MonitorSample = {
+            liveTps: 0.0, peakTps: 0.0, slotsRunning: 0, waiting: 0,
+            vramUsedMib: 0, vramTotalMib: baseMon.vramTotalMib, watts: 0, kvPos: baseMon.kvPos, genTokens: 0
+        };
         while (stopSampler.load() === 0) {
-            Task.sleep(250);
+            Task.sleep(200);
             if (stopSampler.load() !== 0) { break; }
             const ms = sampleMonitor(monUrl, monKey);
             if (ms.liveTps > best.liveTps) { best.liveTps = ms.liveTps; }
             if (ms.peakTps > best.peakTps) { best.peakTps = ms.peakTps; }
             if (ms.slotsRunning > best.slotsRunning) { best.slotsRunning = ms.slotsRunning; }
             if (ms.vramUsedMib > best.vramUsedMib) { best.vramUsedMib = ms.vramUsedMib; }
+            if (ms.vramTotalMib > best.vramTotalMib) { best.vramTotalMib = ms.vramTotalMib; }
             if (ms.watts > best.watts) { best.watts = ms.watts; }
+            if (ms.kvPos > best.kvPos) { best.kvPos = ms.kvPos; }
+            const genDelta = ms.genTokens >= baseGenTokens ? ms.genTokens - baseGenTokens : 0;
+            if (genDelta > best.genTokens) { best.genTokens = genDelta; }
             if (best.watts === 0) {
                 const lp = Probe.samplePower();
                 const w = i64(Math.round(lp.watts));
                 if (w > best.watts) { best.watts = w; }
                 if (lp.vramUsedMib > best.vramUsedMib) { best.vramUsedMib = lp.vramUsedMib; }
+            }
+            if (monEvq !== undefined) {
+                let ev = emptyLiveEvent("monitor");
+                ev.liveTps = ms.liveTps;
+                ev.peakTps = Math.max(best.liveTps, best.peakTps);
+                ev.slotsRunning = ms.slotsRunning;
+                ev.waiting = ms.waiting;
+                ev.vramUsedMib = ms.vramUsedMib > 0 ? ms.vramUsedMib : best.vramUsedMib;
+                ev.vramTotalMib = best.vramTotalMib;
+                ev.watts = ms.watts > 0 ? ms.watts : best.watts;
+                ev.kvPos = ms.kvPos > 0 ? ms.kvPos : best.kvPos;
+                ev.serverGenTokens = genDelta;
+                ev.elapsedMs = Task.now() - tWallStart;
+                monEvq!.push(ev);
             }
         }
         return best;
@@ -457,7 +571,10 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
     }
     const tWallEnd = Task.now();
     stopSampler.store(1);
-    let mon: MonitorSample = { liveTps: 0.0, peakTps: 0.0, slotsRunning: 0, vramUsedMib: 0, watts: 0 };
+    let mon: MonitorSample = {
+        liveTps: 0.0, peakTps: 0.0, slotsRunning: 0, waiting: 0,
+        vramUsedMib: 0, vramTotalMib: 0, watts: 0, kvPos: 0, genTokens: 0
+    };
     try { mon = Task.join(samplerTask); } catch {}
     if (okCount === 0) {
         throw `workload ${spec.id} failed across all ${spec.slots} streams: ${firstErr}`;
@@ -522,6 +639,20 @@ export function runSuite(opts: RunOptions): BenchReport throws string {
         sys.printError(`[gizbench] hardware=${hw.gpuCount}x ${hw.gpuModel} (${hw.os} ${hw.backend}) suite=${suiteMode} (${Suite.SUITE_VERSION}, prompts=${promptSet}${noThinking ? ", no-thinking" : ""})`);
     }
 
+    if (opts.events !== undefined) {
+        let metaEv = emptyLiveEvent("meta");
+        metaEv.text = JsonMod.encode(Json.object(
+            ["model", "engine", "engine_version", "quant", "kv_format", "draft_method", "gpu_model", "gpu_count", "vram_total_mib", "command", "prompt_set", "no_thinking"],
+            [
+                Json.string(model), Json.string(engine), Json.string(engineVersion),
+                Json.string(quant), Json.string(kvFormat), Json.string(draftMethod),
+                Json.string(hw.gpuModel), Json.number(f64(hw.gpuCount)), Json.number(f64(hw.vramTotalMib)),
+                Json.string(opts.command.trim()), Json.string(promptSet), Json.boolean(noThinking)
+            ]
+        ));
+        opts.events!.push(metaEv);
+    }
+
     // 1. Run mandatory correctness gates (dynamic challenge parameters if submitting live, else static suite-v1).
     const gateTasks = opts.challenge !== undefined
         ? Suite.dynamicCorrectnessGates(
@@ -549,12 +680,27 @@ export function runSuite(opts: RunOptions): BenchReport throws string {
     const exactPass: i64 = allPassed ? 1 : 0;
 
     // 2. Run standardized throughput & prefill workloads.
-    const specs = Suite.buildSuite(suiteMode, opts.concs, promptSet, maxTokOverride);
+    const specs = Suite.buildSuite(suiteMode, opts.concs, promptSet, maxTokOverride, discovered.slots);
     let runs: Vec<WorkloadResult> = [];
     for (const spec of specs) {
         if (!opts.quiet) { sys.printError(`[run]  ${spec.id} (C=${spec.slots}, max_tokens=${spec.maxTokens})...`); }
         const wr = runWorkload(opts, model, spec, discovered.vramUsedMib, noThinking);
         runs.push(wr);
+        if (opts.events !== undefined) {
+            let doneEv = emptyLiveEvent("workload_done");
+            doneEv.workloadId = wr.id;
+            doneEv.workloadLabel = wr.label;
+            doneEv.totalSlots = wr.slots;
+            doneEv.tokens = wr.totalOutputTokens;
+            doneEv.liveTps = wr.decodeAggTps;
+            doneEv.peakTps = wr.peakAggTps;
+            doneEv.slotsRunning = wr.activeSlotsPeak;
+            doneEv.watts = wr.watts;
+            doneEv.vramUsedMib = wr.vramUsedMib;
+            doneEv.elapsedMs = wr.wallMs;
+            doneEv.done = true;
+            opts.events!.push(doneEv);
+        }
         if (!opts.quiet) {
             const pStr = wr.prefillTps > 0.0 ? ` prefill=${i64(Math.round(wr.prefillTps))} tok/s` : "";
             const wStr = wr.warmTtftMs > 0 ? ` warm_ttft=${wr.warmTtftMs}ms` : "";
@@ -562,6 +708,9 @@ export function runSuite(opts: RunOptions): BenchReport throws string {
             const laneStr = wr.slots > 1 ? ` lanes=${wr.activeSlotsPeak}/${wr.slots} ttft_p50=${wr.ttftP50Ms}ms` : "";
             sys.printError(`[done] ${wr.id}: solo=${f64(i64(Math.round(wr.decodeSoloTps * 10.0))) / 10.0} tok/s agg=${f64(i64(Math.round(wr.decodeAggTps * 10.0))) / 10.0} tok/s${pkStr}${laneStr} ttft=${wr.ttftMs}ms${pStr}${wStr}`);
         }
+    }
+    if (opts.events !== undefined) {
+        opts.events!.push(emptyLiveEvent("suite_done"));
     }
 
     const now = sys.time();

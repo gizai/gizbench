@@ -15,6 +15,7 @@ import * as Probe from "../cli/probe.giz";
 import * as Engines from "../cli/engines.giz";
 import * as Runner from "../cli/runner.giz";
 import * as Report from "../cli/report.giz";
+import * as Studio from "../cli/studio.giz";
 import * as Store from "../web/store.giz";
 import * as Schema from "../web/schema.giz";
 import * as Seed from "../web/seed.giz";
@@ -252,24 +253,30 @@ test("CLI runner fetches live challenge, passes dynamic gates, and submits attes
     }
 });
 
-test("swarm suite, polyglot 256-prompt uniqueness, slot workload mapping, and zero duplicate seeds", () => {
-    const prompts = Suite.polyglotCodingPrompts(256);
-    expect(prompts.length).toBe(256);
+test("swarm suite scales dynamically to any concurrency up to MAX_SLOTS with unique prompts and zero duplicate seeds", () => {
+    const prompts = Suite.polyglotCodingPrompts(512);
+    expect(prompts.length).toBe(512);
     let seen = new Map<string, bool>();
     for (const p of prompts) { seen.set(p, true); }
-    expect(seen.size).toBe(256);
+    expect(seen.size).toBe(512);
 
-    const swarm = Suite.buildSuite("swarm", []);
-    expect(swarm.length).toBe(1);
-    expect(swarm[0].id).toBe("parallel-256x");
-    expect(swarm[0].slots).toBe(256);
-    expect(swarm[0].maxTokens).toBe(420);
-    expect(swarm[0].prompts.length).toBe(256);
+    const swarmAuto = Suite.buildSuite("swarm", [], "polyglot", 0, 128);
+    expect(swarmAuto.length).toBe(1);
+    expect(swarmAuto[0].id).toBe("parallel-128x");
+    expect(swarmAuto[0].slots).toBe(128);
+    expect(swarmAuto[0].maxTokens).toBe(420);
+    expect(swarmAuto[0].prompts.length).toBe(128);
 
+    const swarm512 = Suite.buildSuite("swarm", [512], "polyglot", 300, 0);
+    expect(swarm512.length).toBe(1);
+    expect(swarm512[0].id).toBe("parallel-512x");
+    expect(swarm512[0].slots).toBe(512);
+    expect(swarm512[0].maxTokens).toBe(300);
+
+    expect(Schema.defaultWorkloadForSlots(512)).toBe("parallel-512x");
     expect(Schema.defaultWorkloadForSlots(256)).toBe("parallel-256x");
-    expect(Schema.defaultWorkloadForSlots(128)).toBe("parallel-128x");
-    expect(Schema.defaultWorkloadForSlots(64)).toBe("parallel-64x");
-    expect(Schema.workloadLabel("parallel-256x")).toBe("256× Parallel");
+    expect(Schema.defaultWorkloadForSlots(96)).toBe("parallel-96x");
+    expect(Schema.workloadLabel("parallel-512x")).toBe("512× Parallel");
 
     const seeds = Seed.seedRuns();
     let ids = new Map<string, bool>();
@@ -285,4 +292,32 @@ test("swarm suite, polyglot 256-prompt uniqueness, slot workload mapping, and ze
         }
     }
     expect(has256).toBe(true);
+});
+
+test("live studio computes adaptive grids for any concurrency and serves live state snapshots", () => {
+    expect(Studio.computeGrid(1).cols).toBe(1);
+    expect(Studio.computeGrid(16).cols).toBe(4);
+    expect(Studio.computeGrid(16).rows).toBe(4);
+    expect(Studio.computeGrid(64).cols).toBe(8);
+    expect(Studio.computeGrid(256).cols).toBe(16);
+    expect(Studio.computeGrid(256).rows).toBe(16);
+    expect(Studio.computeGrid(512).cols).toBe(32);
+    expect(Studio.computeGrid(512).rows).toBe(16);
+
+    const h = Studio.startStudio({ ui: true, uiPort: 0, recordPath: "", thumbPath: "" });
+    try {
+        let ev = Runner.emptyLiveEvent("workload_start");
+        ev.workloadId = "parallel-64x";
+        ev.workloadLabel = "64× Parallel";
+        ev.totalSlots = 64;
+        ev.tokens = 420;
+        h.events.push(ev);
+        Task.sleep(100);
+        const dash = Studio.studioDashboardHtml();
+        const thumb = Studio.studioThumbHtml();
+        expect(dash.includes("/state")).toBe(true);
+        expect(thumb.includes("/mid.png")).toBe(true);
+    } finally {
+        expect(Studio.finishStudio(h)).toBe("");
+    }
 });
