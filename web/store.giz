@@ -327,7 +327,8 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
         // Sync seed metadata & numeric metrics and prune retired static `seed:*` entries without touching user CLI/monitor runs.
         const existingRuns = db.from<BenchRun>().rows();
         for (const r of existingRuns) {
-            if (r.dedupHash.startsWith("seed:") && !seedIds.has(r.id)) {
+            const isStaticSeed = r.dedupHash.startsWith("seed:") || r.id.startsWith("seed-") || r.id.startsWith("cur-");
+            if (isStaticSeed && !seedIds.has(r.id)) {
                 void(db.from<BenchRun>().filter((it) => it.id === r.id).remove());
             }
         }
