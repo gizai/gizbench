@@ -6,6 +6,7 @@ import {Table, Key, Index, Column} from "@giz/model/model";
 
 export const VERSION = "0.2.0";
 export const USER_AGENT = "gizbench/0.2.0";
+export const MAX_SLOTS: i64 = 1024;
 
 export function trimTrailingSlash(url: string): string {
     let out = url.trim();
@@ -291,15 +292,7 @@ export function workloads(): Vec<WorkloadInfo> {
 }
 
 export function defaultWorkloadForSlots(slots: i64): string {
-    if (slots >= 256) { return "parallel-256x"; }
-    if (slots >= 128) { return "parallel-128x"; }
-    if (slots >= 64) { return "parallel-64x"; }
-    if (slots >= 32) { return "parallel-32x"; }
-    if (slots >= 16) { return "parallel-16x"; }
-    if (slots >= 8) { return "parallel-8x"; }
-    if (slots >= 4) { return "parallel-4x"; }
-    if (slots > 1) { return `parallel-${slots}x`; }
-    return "solo-prose";
+    return slots > 1 ? `parallel-${slots}x` : "solo-prose";
 }
 
 export function workloadLabel(id: string): string {
