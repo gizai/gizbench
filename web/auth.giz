@@ -540,3 +540,27 @@ export function pollCliAuth(db: Data.Db, deviceCode: string, now: i64): {
     }
     return { status: "consumed", token: "", login: "", name: "", avatarUrl: "" };
 }
+
+let cachedRepoStars: i64 = -1;
+
+/** Returns the last fetched GitHub stargazer count for the repository (-1 if not yet fetched). */
+export function repoStars(): i64 { return cachedRepoStars; }
+
+/** Refreshes the cached GitHub stargazer count in the background without failing callers. */
+export function refreshRepoStars(apiBase: string, repo: string = "gizai/gizbench"): i64 {
+    try {
+        const doc = fetchGithubJson(
+            `${apiBase}/repos/${repo}`,
+            "GET",
+            [
+                Header("accept", "application/vnd.github+json"),
+                Header("user-agent", "gizbench/0.2.0")
+            ],
+            b"",
+            false
+        );
+        const n = doc.field("stargazers_count").integerOr(-1);
+        if (n >= 0) { cachedRepoStars = n; }
+    } catch { /* non-fatal: keep last known star count */ }
+    return cachedRepoStars;
+}

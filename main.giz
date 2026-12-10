@@ -12,6 +12,7 @@
 //   gizbench serve  [--port 8810] [--listen 127.0.0.1] [--db bench.db] [--import PATH] [--origin URL]
 import * as Data from "@giz/model/data";
 import {Listener} from "gizlang/system";
+import * as Task from "gizlang/task";
 import * as Http from "gizlang/http";
 import * as JsonMod from "gizlang/json";
 import * as Text from "gizlang/text";
@@ -158,6 +159,12 @@ function cmdServe(args: Vec<string>): void {
     const defaultOrigin = originArg !== "" ? originArg : `http://${listen === "0.0.0.0" ? "127.0.0.1" : listen}:${port}`;
     const authCfg = Auth.loadConfig(defaultOrigin);
     const ctx = WebHttp.createContext(db, authCfg);
+    void(Task.spawn((): void => {
+        while (true) {
+            void(Auth.refreshRepoStars(authCfg.githubApiUrl, "gizai/gizbench"));
+            Task.sleep(600000);
+        }
+    }));
 
     let listener: Listener;
     try { listener = sys.listen(listen, port); } catch (e) {

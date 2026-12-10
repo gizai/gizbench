@@ -35,7 +35,7 @@ const INSTALL_SH = "#!/bin/sh\n" +
     "SRC_DIR=\"${GIZBENCH_SRC_DIR:-$HOME/.local/share/gizbench}\"\n" +
     "if ! command -v giz >/dev/null 2>&1; then\n" +
     "  echo \"giz CLI not found. Installing @gizai/cli first...\"\n" +
-    "  if command -v npm >/dev/null 2>&1; then npm install -g @gizai/cli; else echo \"Install giz from https://gizstack.com/inference first.\" >&2; exit 1; fi\n" +
+    "  if command -v npm >/dev/null 2>&1; then npm install -g @gizai/cli; else echo \"Install the Gizlang toolchain from https://github.com/gizai/gizlang first.\" >&2; exit 1; fi\n" +
     "fi\n" +
     "mkdir -p \"$BIN_DIR\" \"$(dirname \"$SRC_DIR\")\"\n" +
     "if [ -d \"$SRC_DIR/.git\" ]; then git -C \"$SRC_DIR\" pull --ff-only; else git clone --depth 1 \"$REPO\" \"$SRC_DIR\"; fi\n" +

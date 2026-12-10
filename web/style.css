@@ -225,14 +225,53 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   gap: 8px;
   flex-wrap: wrap;
 }
-.gb-ext-link {
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
-  padding: 5px 8px;
+.gb-star-badge {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+  text-decoration: none;
+  transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
 }
-.gb-ext-link:hover { color: var(--ink); background: var(--surface-2); text-decoration: none; }
+.gb-star-badge:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  text-decoration: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+.gb-star-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+}
+.gb-star-icon {
+  width: 13px;
+  height: 13px;
+  fill: var(--warn);
+  flex-shrink: 0;
+  transition: transform 0.15s;
+}
+.gb-star-badge:hover .gb-star-icon {
+  transform: scale(1.14);
+}
+.gb-star-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 8px;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
 
 .gb-theme-btn {
   appearance: none;

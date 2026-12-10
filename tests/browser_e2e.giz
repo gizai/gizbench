@@ -26,6 +26,8 @@ function verifyDesktop(b: mut Browser): void throws string {
         b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
         b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
         b.require("document.querySelector('.gb-logo-light') && document.querySelector('.gb-logo-light').complete && document.querySelector('.gb-logo-light').naturalWidth > 0");
+        b.require("!!document.querySelector('a.gb-star-badge[href=\"https://github.com/gizai/gizbench\"]')");
+        b.require("!document.querySelector('header a[href*=\"gizstack.com/inference\"], footer a[href*=\"gizstack.com/inference\"]')");
         const h1 = b.eval("document.querySelector('h1').textContent.trim()").valueOr(Json.string("")).text();
         console.log(`desktop ok ${path} -> "${h1}"`);
     }
