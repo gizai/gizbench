@@ -14,7 +14,7 @@ import * as Security from "gizlang/security";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     BenchChallenge, BenchApiToken, BenchCliAuth,
-    defaultWorkloadForSlots, validFlagReason, validSourceKind, validStatus
+    MAX_SLOTS, defaultWorkloadForSlots, validFlagReason, validSourceKind, validStatus
 } from "./schema.giz";
 import {seedModels, seedEngines, seedHardware, seedRuns} from "./seed.giz";
 
@@ -213,11 +213,26 @@ export function canonicalModelSlug(raw: string): string {
     const lo = clean.toLowerCase();
     if (lo.includes("qwen4-35b-a3b") || lo.includes("qwen4_35b_a3b")) { return "qwen4-35b-a3b"; }
     if (lo.includes("qwen3.8-27b") || lo.includes("qwen3_8_27b")) { return "qwen3.8-27b"; }
+    if (lo.includes("qwen3.6-35b-a3b") || lo.includes("qwen3_6_35b_a3b")) { return "qwen3.6-35b-a3b"; }
+    if (lo.includes("qwen3.5-35b-a3b") || lo.includes("qwen3_5_35b_a3b")) { return "qwen3.5-35b-a3b"; }
+    if (lo.includes("qwen3.5-27b") || lo.includes("qwen3_5_27b")) { return "qwen3.5-27b"; }
+    if (lo.includes("qwen3.5-9b")) { return "qwen3.5-9b"; }
+    if (lo.includes("qwen3.5-0.8b")) { return "qwen3.5-0.8b"; }
+    if (lo.includes("qwen3-coder-30b-a3b")) { return "qwen3-coder-30b-a3b"; }
+    if (lo.includes("qwen3-30b-a3b")) { return "qwen3-30b-a3b"; }
+    if (lo.includes("qwen3-8b")) { return "qwen3-8b"; }
+    if (lo.includes("qwen2.5-coder-7b")) { return "qwen2.5-coder-7b"; }
     if (lo.includes("gpt-oss-120b") || lo.includes("gpt_oss_120b")) { return "gpt-oss-120b"; }
     if (lo.includes("gpt-oss-20b") || lo.includes("gpt_oss_20b")) { return "gpt-oss-20b"; }
     if (lo.includes("deepseek-v4.1-flash") || lo.includes("deepseek_v41_flash")) { return "deepseek-v4.1-flash"; }
-    if (lo.includes("qwen3.5-9b")) { return "qwen3.5-9b"; }
-    if (lo.includes("qwen3.5-0.8b")) { return "qwen3.5-0.8b"; }
+    if (lo === "deepseek-r1" || lo.endsWith("/deepseek-r1")) { return "deepseek-r1"; }
+    if (lo.includes("llama-3.1-8b") || lo.includes("llama3.1:8b")) { return "llama-3.1-8b"; }
+    if (lo.includes("llama-2-70b")) { return "llama-2-70b"; }
+    if (lo.includes("llama-2-7b")) { return "llama-2-7b"; }
+    if (lo.includes("codellama-34b")) { return "codellama-34b"; }
+    if (lo.includes("gemma-3-27b") || lo.includes("gemma3:27b")) { return "gemma-3-27b-it"; }
+    if (lo.includes("gemma-3-4b") || lo.includes("gemma3:4b")) { return "gemma-3-4b-it"; }
+    if (lo.includes("glm-4.7-flash")) { return "glm-4.7-flash"; }
     if (lo.includes("inkling-2-mini")) { return "inkling-2-mini"; }
     const slash = clean.lastIndexOf("/");
     const tail = slash >= 0 ? clean.slice(slash + 1, clean.length) : clean;
@@ -287,9 +302,21 @@ export function configSlotHash(
 /** Seeds verified datasets, refreshes seed workload/provenance metadata on existing DBs, and optionally imports JSON/JSONL runs idempotently. */
 export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws string {
     try {
+        const engines = seedEngines();
         db.insertAll<BenchModel>(seedModels(), Query.Existing.keep());
-        db.insertAll<BenchEngine>(seedEngines(), Query.Existing.keep());
+        db.insertAll<BenchEngine>(engines, Query.Existing.keep());
         db.insertAll<BenchHardware>(seedHardware(), Query.Existing.keep());
+        for (const e of engines) {
+            const cur = db.from<BenchEngine>().filter((it) => it.slug === e.slug).first();
+            if (cur !== undefined && (cur!.backends !== e.backends || cur!.osList !== e.osList || cur!.website !== e.website || cur!.runtimeStack !== e.runtimeStack)) {
+                db.from<BenchEngine>().filter((it) => it.slug === e.slug).update(() => ({
+                    backends: e.backends,
+                    osList: e.osList,
+                    website: e.website,
+                    runtimeStack: e.runtimeStack
+                }));
+            }
+        }
         const seeds = seedRuns();
         db.insertAll<BenchRun>(seeds, Query.Existing.keep());
         // Refresh seed metadata (separated workloads + provenance labels) on pre-existing seed rows without touching user runs.
@@ -352,7 +379,7 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
     const dayRaw = cleanText(r.field("measured_day").text() !== "" ? r.field("measured_day").text() : r.field("day").text(), 16);
     const day = dayRaw !== "" ? dayRaw : isoDay(ts);
     const notes = cleanText(r.field("notes").text() !== "" ? r.field("notes").text() : r.field("note").text(), 600);
-    const slots = Math.maxI64(1, Math.minI64(1024, r.field("slots").integerOr(r.field("peak_c").integerOr(1))));
+    const slots = Math.maxI64(1, Math.minI64(MAX_SLOTS, r.field("slots").integerOr(r.field("peak_c").integerOr(1))));
     const soloVal = r.field("decode_solo_tps").numberOr(r.field("c1_tps").numberOr(0.0));
     const aggVal = r.field("decode_agg_tps").numberOr(r.field("peak_tps").numberOr(0.0));
     const preVal = r.field("prefill_tps").numberOr(0.0);
@@ -477,7 +504,7 @@ function validateMetrics(raw: SubmitInput): { solo: f64; agg: f64; sourceUrl: st
     if (raw.gpuCount < 1 || raw.gpuCount > 16) { throw "GPU count must be between 1 and 16."; }
     if (raw.vramPerGpuMib < 0 || raw.vramPerGpuMib > 1048576) { throw "VRAM per GPU out of valid range."; }
     if (raw.hostRamMib < 0 || raw.hostRamMib > 16777216) { throw "Host RAM out of valid range."; }
-    if (raw.slots < 1 || raw.slots > 1024) { throw "Concurrency slots must be between 1 and 1,024."; }
+    if (raw.slots < 1 || raw.slots > MAX_SLOTS) { throw `Concurrency slots must be between 1 and ${MAX_SLOTS}.`; }
     if (raw.contextLen < 0 || raw.contextLen > 10000000) { throw "Context length out of valid range."; }
     if (raw.promptTokens < 0 || raw.promptTokens > 10000000 || raw.outputTokens < 0 || raw.outputTokens > 1000000 || raw.cachedTokens < 0 || raw.cachedTokens > 10000000) {
         throw "Token counts out of valid range.";
