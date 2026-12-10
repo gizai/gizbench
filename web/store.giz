@@ -200,6 +200,7 @@ export function canonicalEngineSlug(raw: string): string {
     if (lo.includes("vllm")) { return "vllm"; }
     if (lo.includes("sglang")) { return "sglang"; }
     if (lo.includes("strata")) { return "strata"; }
+    if (lo.includes("seppia")) { return "seppia"; }
     if (lo.includes("mlx")) { return "mlx"; }
     if (lo.includes("ollama")) { return "ollama"; }
     if (lo.includes("exllama") || lo.includes("tabbyapi")) { return "exllamav2"; }

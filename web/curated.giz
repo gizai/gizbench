@@ -219,6 +219,33 @@ export function curatedRuns(): Vec<BenchRun> {
             "UD-IQ4_XS", "Q8", "MTP1", "parallel-4x", 512, 512, 65536, 4, 391, 1563, 0, 0, 23000,
             "llama-server -m Qwen4-35B-A3B-UD-IQ4_XS.gguf -ngl 99 -fa on -np 4 -ctk q8_0 -ctv q8_0",
             "Structured Windows 11 RTX 5090 Laptop 24 GB 4x parallel repo (156.3 tok/s aggregate).",
-            "@lifeidle", "GitHub", "https://github.com/lifeidle/Qwen4-35B-A3B-5090-Laptop-24GB", "2026-12-06")
+            "@lifeidle", "GitHub", "https://github.com/lifeidle/Qwen4-35B-A3B-5090-Laptop-24GB", "2026-12-06"),
+
+        // ---- Official seppia Benchmarks (Qwen4-35B-A3B UD-IQ4_XS on 1x RTX 4090 / RTX 3090 24 GiB) ----
+        cited("cur-sp-q4-4090-code", "qwen4-35b-a3b", "seppia", "nvidia-rtx-4090-1x-24g-linux-cuda", "main@5ff8570",
+            "UD-IQ4_XS", "SealKV-2", "DFlash 2", "solo-code", 4096, 512, 1048576, 1, 8789, 8789, 179230, 91, 20275,
+            "seppia serve Qwen4-35B-A3B-UD-IQ4_XS.gguf --drafter dflash2 --kv seal2 --ctx 1048576",
+            "Official seppia RTX 4090 24 GB HumanEval code benchmark (878.9 tok/s DFlash 2 + SealKV-2; 894.6 tok/s w/ INT8 KV; 17,923 tok/s 4K prefill; 19.8 GiB VRAM).",
+            "@lurensssss", "GitHub", "https://github.com/sfumato-ai/seppia#benchmarks", "2026-12-10"),
+        cited("cur-sp-q4-4090-prose", "qwen4-35b-a3b", "seppia", "nvidia-rtx-4090-1x-24g-linux-cuda", "main@5ff8570",
+            "UD-IQ4_XS", "SealKV-2", "DFlash 2", "solo-prose", 4096, 512, 1048576, 1, 4267, 4267, 179230, 91, 20275,
+            "seppia serve Qwen4-35B-A3B-UD-IQ4_XS.gguf --drafter dflash2 --kv seal2 --ctx 1048576",
+            "Official seppia RTX 4090 24 GB mt_bench prose (426.7 tok/s; 545.3 overall short+code; 590-635 tok/s live clip in r/LocalLLaMA; 19.8 GiB VRAM w/ 1M context).",
+            "@lurensssss", "Reddit r/LocalLLaMA", "https://www.reddit.com/r/LocalLLaMA/comments/1ygtn9k/comment/19tx1beu6up1f/", "2026-12-10"),
+        cited("cur-sp-q4-4090-ar", "qwen4-35b-a3b", "seppia", "nvidia-rtx-4090-1x-24g-linux-cuda", "main@5ff8570",
+            "UD-IQ4_XS", "INT8", "none", "solo-ar", 4096, 512, 262144, 1, 2444, 2444, 184630, 0, 20275,
+            "seppia serve Qwen4-35B-A3B-UD-IQ4_XS.gguf --drafter none --kv int8 --ctx 262144",
+            "Official seppia RTX 4090 24 GB pure autoregressive baseline without drafting (244.4 tok/s decode, 18,463 tok/s 4K prefill).",
+            "@lurensssss", "GitHub", "https://github.com/sfumato-ai/seppia#benchmarks", "2026-12-10"),
+        cited("cur-sp-q4-3090-code", "qwen4-35b-a3b", "seppia", "nvidia-rtx-3090-1x-24g-linux-cuda", "main@5ff8570",
+            "UD-IQ4_XS", "SealKV-2", "DFlash 2", "solo-code", 4096, 512, 1048576, 1, 6064, 6064, 75830, 0, 20275,
+            "seppia serve Qwen4-35B-A3B-UD-IQ4_XS.gguf --drafter dflash2 --kv seal2 --ctx 1048576",
+            "Official seppia RTX 3090 24 GB HumanEval code benchmark (606.4 tok/s DFlash 2 + SealKV-2; 7,583 tok/s 4K prefill; 1M context).",
+            "@lurensssss", "GitHub", "https://github.com/sfumato-ai/seppia#benchmarks", "2026-12-10"),
+        cited("cur-sp-q4-3090-prose", "qwen4-35b-a3b", "seppia", "nvidia-rtx-3090-1x-24g-linux-cuda", "main@5ff8570",
+            "UD-IQ4_XS", "SealKV-2", "DFlash 2", "solo-prose", 4096, 512, 1048576, 1, 2808, 2808, 75830, 0, 20275,
+            "seppia serve Qwen4-35B-A3B-UD-IQ4_XS.gguf --drafter dflash2 --kv seal2 --ctx 1048576",
+            "Official seppia RTX 3090 24 GB mt_bench prose benchmark (280.8 tok/s; 362.0 overall short+code; 7,583 tok/s 4K prefill).",
+            "@lurensssss", "GitHub", "https://github.com/sfumato-ai/seppia#benchmarks", "2026-12-10")
     ];
 }

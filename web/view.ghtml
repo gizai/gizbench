@@ -824,7 +824,7 @@ function displaySourceText(r: BenchRun): string {
                                 <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench run --url http://127.0.0.1:8080 --submit"}</code></pre></div>
                             </div>
                             <div class="b-engine-box">
-                                <h4>Basalt / Strata / ExLlamaV2 / TRT-LLM</h4>
+                                <h4>Basalt / seppia / Strata / ExLlamaV2 / TRT-LLM</h4>
                                 <p>Any OpenAI-compatible server works out of the box (pass <code>--engine</code> to override if needed).</p>
                                 <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench run --url http://127.0.0.1:8000 --engine Basalt --submit"}</code></pre></div>
                             </div>

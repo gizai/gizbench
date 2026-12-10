@@ -111,6 +111,16 @@ export function seedEngines(): Vec<BenchEngine> {
             created: SEED_TS, updated: SEED_TS
         },
         {
+            slug: "seppia", name: "seppia", license: "BUSL-1.1 (free < $1M revenue)",
+            website: "https://github.com/sfumato-ai/seppia",
+            runtimeStack: "Single C++20 / CUDA binary (0 Python)",
+            backends: "CUDA", osList: "Linux,Windows",
+            pros: "Zero-Python C++20/CUDA single binary with native DFlash 2, MTP, and DSpark speculative decoding\nFits 1M native context on a single 24 GiB GPU via 2-bit SealKV and host-RAM PLE n-gram streaming\nStrong single-stream decode and prefill throughput on RTX 3090/4090 24 GiB cards",
+            cons: "NVIDIA CUDA only (sm_86 / sm_89 / sm_120) — no AMD ROCm/HIP or Apple Silicon Metal support\nCurrently focused on Qwen4-35B-A3B and Inkling-2-Mini in early beta\nSource-available BUSL-1.1 license requires commercial licensing above $1M revenue/funding or hosted APIs",
+            installCmd: "curl -fsSL https://raw.githubusercontent.com/sfumato-ai/seppia/main/install.sh | sh",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
             slug: "mlx", name: "MLX", license: "MIT",
             website: "https://github.com/ml-explore/mlx",
             runtimeStack: "Apple MLX C++/Python + Metal",

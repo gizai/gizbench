@@ -65,7 +65,8 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         expect(meta.verifiedRuns >= 40).toBe(true);
         expect(meta.models.length >= 6).toBe(true);
         expect(meta.engines.length >= 7).toBe(true);
-        expect(meta.allEngines.length).toBe(10);
+        expect(meta.allEngines.length).toBe(11);
+        expect(snap.engines.has("seppia")).toBe(true);
         expect(meta.attestedRuns).toBe(0); // Static seeds must never falsely claim live attestation!
 
         // Referential integrity, modern-only curation, clickable source URLs, and zero duplicate curated slots.

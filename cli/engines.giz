@@ -109,6 +109,7 @@ function inferEngineFromHints(serverHdr: string, ownedBy: string, modelId: strin
     if (hay.includes("sglang")) { return "SGLang"; }
     if (hay.includes("basalt")) { return "Basalt"; }
     if (hay.includes("strata")) { return "Strata"; }
+    if (hay.includes("seppia")) { return "seppia"; }
     if (hay.includes("ollama")) { return "Ollama"; }
     if (hay.includes("mlx")) { return "MLX"; }
     if (hay.includes("tabby") || hay.includes("exllama")) { return "ExLlamaV2"; }
