@@ -13,8 +13,9 @@ import * as Probe from "./probe.giz";
 import {HardwareProfile} from "./probe.giz";
 import {BenchReport, WorkloadResult, ChallengeParams} from "./runner.giz";
 import {GateCheckResult} from "../workloads/suite_v1.giz";
+import {VERSION, USER_AGENT, trimTrailingSlash} from "../web/schema.giz";
 
-export const CLI_VERSION = "0.2.0";
+export const CLI_VERSION = VERSION;
 
 export type SubmitReceipt = {
     workload: string;
@@ -27,13 +28,7 @@ export type SubmitReceipt = {
     error: string;
 };
 
-function trimBase(endpoint: string): string {
-    let base = endpoint.trim();
-    while (base.endsWith("/") && base.byteLength > 1) {
-        base = base.byteSlice(0, base.byteLength - 1);
-    }
-    return base;
-}
+function trimBase(endpoint: string): string { return trimTrailingSlash(endpoint); }
 
 function fmt1(v: f64): string {
     if (!(v > 0.0)) { return "—"; }
@@ -49,17 +44,22 @@ function round1(v: f64): f64 {
 function workloadToJson(w: WorkloadResult): Json {
     return Json.object(
         [
-            "id", "label", "slots", "prompt_tokens", "cached_tokens", "output_tokens",
-            "decode_solo_tps", "decode_agg_tps", "prefill_tps",
-            "ttft_ms", "decode_ms", "warm_ttft_ms", "cache_speedup", "wall_ms", "chunk_count",
+            "id", "label", "slots", "prompt_tokens", "cached_tokens", "output_tokens", "total_output_tokens",
+            "decode_solo_tps", "decode_agg_tps", "peak_agg_tps", "active_slots_peak", "prefill_tps",
+            "ttft_ms", "ttft_p50_ms", "ttft_p95_ms", "ttft_max_ms", "decode_ms", "dur_p50_ms", "dur_max_ms",
+            "warm_ttft_ms", "cache_speedup", "wall_ms", "chunk_count", "error_count",
             "watts", "tok_per_w", "vram_used_mib"
         ],
         [
             Json.string(w.id), Json.string(w.label), Json.number(f64(w.slots)),
-            Json.number(f64(w.promptTokens)), Json.number(f64(w.cachedTokens)), Json.number(f64(w.outputTokens)),
-            Json.number(round1(w.decodeSoloTps)), Json.number(round1(w.decodeAggTps)), Json.number(round1(w.prefillTps)),
-            Json.number(f64(w.ttftMs)), Json.number(f64(w.decodeMs)), Json.number(f64(w.warmTtftMs)), Json.number(round1(w.cacheSpeedup)),
-            Json.number(f64(w.wallMs)), Json.number(f64(w.chunkCount)),
+            Json.number(f64(w.promptTokens)), Json.number(f64(w.cachedTokens)),
+            Json.number(f64(w.outputTokens)), Json.number(f64(w.totalOutputTokens)),
+            Json.number(round1(w.decodeSoloTps)), Json.number(round1(w.decodeAggTps)),
+            Json.number(round1(w.peakAggTps)), Json.number(f64(w.activeSlotsPeak)), Json.number(round1(w.prefillTps)),
+            Json.number(f64(w.ttftMs)), Json.number(f64(w.ttftP50Ms)), Json.number(f64(w.ttftP95Ms)), Json.number(f64(w.ttftMaxMs)),
+            Json.number(f64(w.decodeMs)), Json.number(f64(w.durP50Ms)), Json.number(f64(w.durMaxMs)),
+            Json.number(f64(w.warmTtftMs)), Json.number(round1(w.cacheSpeedup)),
+            Json.number(f64(w.wallMs)), Json.number(f64(w.chunkCount)), Json.number(f64(w.errorCount)),
             Json.number(f64(w.watts)), Json.number(round1(w.tokPerW)),
             Json.number(f64(w.vramUsedMib))
         ]
@@ -144,22 +144,36 @@ export function parseReport(raw: string): BenchReport throws string {
     }
     let runs: Vec<WorkloadResult> = [];
     for (const rj of j.field("runs").list()) {
+        const slots = Math.maxI64(1, rj.field("slots").integerOr(1));
+        const outTok = rj.field("output_tokens").integerOr(0);
+        const aggTps = rj.field("decode_agg_tps").numberOr(0.0);
+        const ttft = rj.field("ttft_ms").integerOr(0);
+        const wall = rj.field("wall_ms").integerOr(0);
         runs.push({
             id: rj.field("id").text(),
             label: rj.field("label").text(),
-            slots: Math.maxI64(1, rj.field("slots").integerOr(1)),
+            slots,
             promptTokens: rj.field("prompt_tokens").integerOr(0),
             cachedTokens: rj.field("cached_tokens").integerOr(0),
-            outputTokens: rj.field("output_tokens").integerOr(0),
+            outputTokens: outTok,
+            totalOutputTokens: rj.field("total_output_tokens").integerOr(outTok * slots),
             decodeSoloTps: rj.field("decode_solo_tps").numberOr(0.0),
-            decodeAggTps: rj.field("decode_agg_tps").numberOr(0.0),
+            decodeAggTps: aggTps,
+            peakAggTps: rj.field("peak_agg_tps").numberOr(aggTps),
+            activeSlotsPeak: rj.field("active_slots_peak").integerOr(slots),
             prefillTps: rj.field("prefill_tps").numberOr(0.0),
-            ttftMs: rj.field("ttft_ms").integerOr(0),
-            decodeMs: rj.field("decode_ms").integerOr(rj.field("wall_ms").integerOr(0)),
+            ttftMs: ttft,
+            ttftP50Ms: rj.field("ttft_p50_ms").integerOr(ttft),
+            ttftP95Ms: rj.field("ttft_p95_ms").integerOr(ttft),
+            ttftMaxMs: rj.field("ttft_max_ms").integerOr(ttft),
+            decodeMs: rj.field("decode_ms").integerOr(wall),
+            durP50Ms: rj.field("dur_p50_ms").integerOr(wall),
+            durMaxMs: rj.field("dur_max_ms").integerOr(wall),
             warmTtftMs: rj.field("warm_ttft_ms").integerOr(0),
             cacheSpeedup: rj.field("cache_speedup").numberOr(0.0),
-            wallMs: rj.field("wall_ms").integerOr(0),
+            wallMs: wall,
             chunkCount: Math.maxI64(1, rj.field("chunk_count").integerOr(1)),
+            errorCount: rj.field("error_count").integerOr(0),
             watts: rj.field("watts").integerOr(0),
             tokPerW: rj.field("tok_per_w").numberOr(0.0),
             vramUsedMib: rj.field("vram_used_mib").integerOr(0)
@@ -204,14 +218,16 @@ export function renderMarkdown(r: BenchReport): string {
         `- **Hardware:** ${hw.gpuCount}× ${hw.gpuModel} (${vramStr}) · ${hw.os} · ${hw.backend}${hw.gpuArch !== "" ? ` (${hw.gpuArch})` : ""}`,
         `- **Correctness Gates:** ${r.exactPass > 0 ? "**PASS** (exact_pass=1)" : "**FAIL** (exact_pass=0)"}`,
         "",
-        "| Workload | Slots | Solo tok/s | Aggregate tok/s | Prefill tok/s | TTFT | Warm TTFT | Power | tok/s/W |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        "| Workload | Slots | Active | Solo tok/s | Aggregate tok/s | Peak tok/s | Prefill tok/s | TTFT (p50/max) | Power | tok/s/W |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
     ];
     for (const w of r.runs) {
-        const ttft = w.ttftMs > 0 ? `${w.ttftMs} ms` : "—";
-        const warm = w.warmTtftMs > 0 ? `${w.warmTtftMs} ms (${fmt1(w.cacheSpeedup)}×)` : "—";
+        const ttft = w.slots > 1 && w.ttftMaxMs > 0
+            ? `${w.ttftP50Ms}/${w.ttftMaxMs} ms`
+            : (w.ttftMs > 0 ? `${w.ttftMs} ms` : "—");
+        const active = w.slots > 1 ? `${w.activeSlotsPeak}` : "1";
         const watts = w.watts > 0 ? `${w.watts} W` : "—";
-        lines.push(`| ${w.label} | ${w.slots} | ${fmt1(w.decodeSoloTps)} | ${fmt1(w.decodeAggTps)} | ${fmt1(w.prefillTps)} | ${ttft} | ${warm} | ${watts} | ${fmt1(w.tokPerW)} |`);
+        lines.push(`| ${w.label} | ${w.slots} | ${active} | ${fmt1(w.decodeSoloTps)} | ${fmt1(w.decodeAggTps)} | ${fmt1(w.peakAggTps)} | ${fmt1(w.prefillTps)} | ${ttft} | ${watts} | ${fmt1(w.tokPerW)} |`);
     }
     if (r.gates.length > 0) {
         lines.push("");
@@ -230,7 +246,7 @@ export function fetchChallenge(endpoint: string, token: string): ChallengeParams
     if (u === undefined) { throw `Invalid GizBench endpoint URL: ${url}`; }
     let hs: Vec<Header> = [
         Header("accept", "application/json"),
-        Header("user-agent", `gizbench/${CLI_VERSION}`)
+        Header("user-agent", USER_AGENT)
     ];
     if (token.trim() !== "") {
         hs.push(Header("authorization", `Bearer ${token.trim()}`));
@@ -338,7 +354,7 @@ export function submitReport(r: BenchReport, endpoint: string, token: string): V
     let headers: Vec<Header> = [
         Header("content-type", "application/json"),
         Header("accept", "application/json"),
-        Header("user-agent", `gizbench/${CLI_VERSION}`)
+        Header("user-agent", USER_AGENT)
     ];
     if (token.trim() !== "") {
         headers.push(Header("authorization", `Bearer ${token.trim()}`));

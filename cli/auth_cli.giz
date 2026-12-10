@@ -9,6 +9,7 @@ import * as Tls from "gizlang/tls";
 import * as Task from "gizlang/task";
 import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
+import {USER_AGENT, trimTrailingSlash} from "../web/schema.giz";
 
 export type SavedAuth = {
     endpoint: string;
@@ -18,11 +19,7 @@ export type SavedAuth = {
     avatarUrl: string;
 };
 
-function trimSlash(url: string): string {
-    let out = url.trim();
-    while (out.endsWith("/") && out.byteLength > 1) { out = out.byteSlice(0, out.byteLength - 1); }
-    return out;
-}
+function trimSlash(url: string): string { return trimTrailingSlash(url); }
 
 export function authFilePath(): string {
     const xdg = (sys.environment("XDG_CONFIG_HOME") ?? "").trim();
@@ -101,7 +98,7 @@ export function loginWithGithubToken(endpoint: string, ghToken: string): SavedAu
     const res = apiCall(
         `${base}/api/v1/auth/github-token`,
         "POST",
-        [Header("content-type", "application/json"), Header("accept", "application/json"), Header("user-agent", "gizbench/0.2.0")],
+        [Header("content-type", "application/json"), Header("accept", "application/json"), Header("user-agent", USER_AGENT)],
         body
     );
     if (res.status < 200 || res.status >= 300 || res.json === undefined) {
@@ -149,7 +146,7 @@ export function loginViaBrowser(endpoint: string): SavedAuth throws string {
     const startRes = apiCall(
         `${base}/api/v1/auth/cli/start`,
         "POST",
-        [Header("accept", "application/json"), Header("user-agent", "gizbench/0.2.0")],
+        [Header("accept", "application/json"), Header("user-agent", USER_AGENT)],
         b""
     );
     if (startRes.status < 200 || startRes.status >= 300 || startRes.json === undefined) {
@@ -178,7 +175,7 @@ export function loginViaBrowser(endpoint: string): SavedAuth throws string {
         const pollRes = apiCall(
             `${base}/api/v1/auth/cli/poll?code=${Http.encode(deviceCode)}`,
             "GET",
-            [Header("accept", "application/json"), Header("user-agent", "gizbench/0.2.0")],
+            [Header("accept", "application/json"), Header("user-agent", USER_AGENT)],
             b""
         );
         if (pollRes.json === undefined) { continue; }
@@ -211,7 +208,7 @@ export function logout(): bool {
             void(apiCall(
                 `${s.endpoint}/api/v1/auth/revoke`,
                 "POST",
-                [Header("authorization", `Bearer ${s.token}`), Header("accept", "application/json"), Header("user-agent", "gizbench/0.2.0")],
+                [Header("authorization", `Bearer ${s.token}`), Header("accept", "application/json"), Header("user-agent", USER_AGENT)],
                 b""
             ));
         } catch {}

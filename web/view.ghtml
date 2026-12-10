@@ -107,9 +107,42 @@ function cellPrimaryValue(c: MatrixCell, metricKind: string): string {
     if (metricKind === "solo") { return c.soloX10 > 0 ? fmtTpsX10(c.soloX10) : "—"; }
     if (metricKind === "prefill") { return c.prefillX10 > 0 ? fmtTpsX10(c.prefillX10) : "—"; }
     if (metricKind === "tok_per_w") { return c.tokPerWX10 > 0 ? fmtTokPerW(c.tokPerWX10) : "—"; }
+    if (metricKind === "ttft") { return c.ttftMs > 0 ? `${c.ttftMs} ms` : "—"; }
+    if (metricKind === "newest") {
+        if (c.aggX10 > 0) { return fmtTpsX10(c.aggX10); }
+        if (c.soloX10 > 0) { return fmtTpsX10(c.soloX10); }
+        return c.prefillX10 > 0 ? fmtTpsX10(c.prefillX10) : "—";
+    }
     if (c.aggX10 > 0) { return fmtTpsX10(c.aggX10); }
     if (c.soloX10 > 0) { return fmtTpsX10(c.soloX10); }
-    return fmtTpsX10(c.prefillX10);
+    return "—";
+}
+
+function advisorRunsHref(engineSlug: string, modelSlug: string, gpu: string, vramBudget: i64, os: string, backend: string): string {
+    let parts: Vec<string> = [`engine=${Http.encode(engineSlug)}`, "versions=all"];
+    if (modelSlug !== "") { parts.push(`model=${Http.encode(modelSlug)}`); }
+    if (gpu !== "") { parts.push(`gpu=${Http.encode(gpu)}`); }
+    if (vramBudget > 0) { parts.push(`vram_max=${string(vramBudget)}`); }
+    if (os !== "") { parts.push(`os=${Http.encode(os)}`); }
+    if (backend !== "") { parts.push(`backend=${Http.encode(backend)}`); }
+    return `/?${parts.join("&")}`;
+}
+
+function formatBackends(raw: string): string {
+    if (raw.trim() === "") { return "—"; }
+    return raw.split(",").map(s => s.trim()).filter(s => s !== "").join(", ");
+}
+
+function formatPowerDetail(watts: i64, tokPerWX10: i64): string {
+    if (tokPerWX10 > 0 && watts > 0) { return `${fmtTokPerW(tokPerWX10)} · ${watts} W`; }
+    if (tokPerWX10 > 0) { return fmtTokPerW(tokPerWX10); }
+    if (watts > 0) { return `${watts} W`; }
+    return "—";
+}
+
+function formatTokensTriple(p: i64, c: i64, o: i64): string {
+    if (p <= 0 && c <= 0 && o <= 0) { return "—"; }
+    return `${p} / ${c} / ${o}`;
 }
 
 function githubLoginFromSubmitter(s: string): string {
@@ -211,10 +244,10 @@ function displaySourceText(r: BenchRun): string {
                 </select>
                 <select name="source" aria-label="Source provenance" data-send="">
                     <option value="">All sources</option>
-                    <option value="internal" selected={f.source === "internal"}>Official Lab</option>
-                    <option value="cli" selected={f.source === "cli"}>gizbench CLI</option>
-                    <option value="monitor" selected={f.source === "monitor"}>GizInfer /monitor</option>
-                    <option value="curated" selected={f.source === "curated"}>Curated Source</option>
+                    <option value="internal" selected={f.source === "internal"}>GizBench</option>
+                    <option value="cli" selected={f.source === "cli"}>CLI</option>
+                    <option value="monitor" selected={f.source === "monitor"}>/monitor</option>
+                    <option value="curated" selected={f.source === "curated"}>External</option>
                 </select>
             </div>
             </div>
@@ -286,7 +319,7 @@ function displaySourceText(r: BenchRun): string {
                                         </div>
                                         <div class="b-mcell-sub">
                                             {workloadLabel(cell.workload) + " · " + cell.quant}
-                                            {cell.tokPerWX10 > 0 ? " · " + fmtTokPerW(cell.tokPerWX10) : ""}
+                                            {matrix.metricKind === "newest" && cell.measuredDay !== "" ? " · " + cell.measuredDay : (cell.tokPerWX10 > 0 ? " · " + fmtTokPerW(cell.tokPerWX10) : "")}
                                         </div>
                                         <div if={cell.pct > 0} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(cell.pct) + "%"}></span></div>
                                     </a>
@@ -300,6 +333,7 @@ function displaySourceText(r: BenchRun): string {
 
             <!-- Fixed-Column Runs Table View (Zero Jitter) -->
             <section if={rows.length > 0 && !isMatrix} class="card">
+                <div class="b-scroll-hint b-scroll-hint-tbl">Scroll horizontally to view all columns →</div>
                 <div class="scrollx">
                     <table class="b-table">
                         <colgroup>
@@ -319,11 +353,11 @@ function displaySourceText(r: BenchRun): string {
                                 <th>Engine</th>
                                 <th>Hardware &amp; OS</th>
                                 <th>Workload</th>
-                                <th class="num">Solo tok/s</th>
+                                <th class="num">Solo</th>
                                 <th class="num">Aggregate</th>
                                 <th class="num">Prefill / TTFT</th>
-                                <th class="num">Power / Eff</th>
-                                <th>Trust &amp; Source</th>
+                                <th class="num">Power</th>
+                                <th>Source</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -333,7 +367,7 @@ function displaySourceText(r: BenchRun): string {
                                     <div class="b-subline">
                                         <span class="b-chip">{r.run.quant}</span>
                                         <span if={r.run.kvFormat !== "" && r.run.kvFormat !== "auto"} class="b-chip">{"KV " + r.run.kvFormat}</span>
-                                        <span if={r.run.draftMethod !== "" && r.run.draftMethod !== "none"} class="b-chip">{r.run.draftMethod}</span>
+                                        <span if={r.run.draftMethod !== "" && r.run.draftMethod !== "none" && r.run.draftMethod !== "auto"} class="b-chip">{r.run.draftMethod}</span>
                                         <span if={r.run.exactPass > 0} class="b-pill b-exact">Exact</span>
                                     </div>
                                 </td>
@@ -435,7 +469,7 @@ function displaySourceText(r: BenchRun): string {
         <form method="get" action="/advisor" class="card b-filters" data-keep-scroll="" aria-label="Hardware and model advisor">
             <div class="b-filter-row b-advisor-row">
                 <select name="model" aria-label="Select model" data-send="">
-                    <option value="">All models</option>
+                    <option value="all" selected={modelSlug === ""}>All models</option>
                     <option each={m of meta.models} value={m.slug} selected={m.slug === modelSlug}>{m.name}</option>
                 </select>
                 <select name="gpu" aria-label="Select GPU" data-send="">
@@ -502,7 +536,7 @@ function displaySourceText(r: BenchRun): string {
                         <span if={c.bestTokPerWX10 > 0}><strong>Best Eff:</strong> {fmtTokPerW(c.bestTokPerWX10)}</span>
                         <span><strong>Min VRAM:</strong> {fmtMib(c.minVramMib)}</span>
                         <span><strong>License:</strong> {c.engine.license !== "" ? c.engine.license : "—"}</span>
-                        <span><strong>Backends:</strong> {c.engine.backends !== "" ? c.engine.backends : "—"}</span>
+                        <span><strong>Backends:</strong> {formatBackends(c.engine.backends)}</span>
                     </div>
 
                     <div if={c.pros.length > 0 || c.cons.length > 0} class="b-pros-cons">
@@ -522,7 +556,7 @@ function displaySourceText(r: BenchRun): string {
 
                     <div class="b-adv-foot">
                         <a href={"/runs/" + c.bestRunId}>Inspect benchmark run →</a>
-                        <a href={"/?engine=" + Http.encode(c.engine.slug) + (modelSlug !== "" ? "&model=" + Http.encode(modelSlug) : "")}>{"View all " + string(c.totalCount) + " runs"}</a>
+                        <a href={advisorRunsHref(c.engine.slug, modelSlug, gpu, vramBudget, os, backend)}>{"View all " + string(c.totalCount) + (c.totalCount === 1 ? " run" : " runs")}</a>
                     </div>
                 </div>
             </article>
@@ -871,7 +905,7 @@ function displaySourceText(r: BenchRun): string {
                     <div class="b-dkpi"><span>{"Aggregate (C=" + string(r.slots) + ")"}</span><strong>{fmtTpsX10(r.decodeAggX10)}</strong></div>
                     <div class="b-dkpi"><span>Prompt Prefill</span><strong>{fmtTpsX10(r.prefillX10)}</strong></div>
                     <div class="b-dkpi"><span>TTFT</span><strong>{r.ttftMs > 0 ? string(r.ttftMs) + " ms" : "—"}</strong></div>
-                    <div class="b-dkpi"><span>Power / Efficiency</span><strong>{r.tokPerWX10 > 0 ? fmtTokPerW(r.tokPerWX10) : (r.watts > 0 ? string(r.watts) + " W" : "—")}</strong></div>
+                    <div class="b-dkpi"><span>Power / Efficiency</span><strong>{formatPowerDetail(r.watts, r.tokPerWX10)}</strong></div>
                     <div class="b-dkpi"><span>Correctness Gate</span><strong>{exactLabel(r.exactPass)}</strong></div>
                     <div class="b-dkpi"><span>VRAM Used</span><strong>{fmtMib(r.vramUsedMib)}</strong></div>
                     <div class="b-dkpi"><span>Host RAM Used</span><strong>{fmtMib(r.ramUsedMib)}</strong></div>
@@ -905,7 +939,7 @@ function displaySourceText(r: BenchRun): string {
                         <div><dt>Quant / KV / Draft</dt><dd>{r.quant + " · KV " + r.kvFormat + " · " + r.draftMethod}</dd></div>
                         <div><dt>Workload &amp; Slots</dt><dd>{workloadLabel(r.workload) + " (C=" + string(r.slots) + ")"}</dd></div>
                         <div><dt>Suite / Exactness</dt><dd>{(r.suiteVersion !== "" ? r.suiteVersion : "standard") + " · " + exactLabel(r.exactPass)}</dd></div>
-                        <div><dt>Tokens (Prompt / Cached / Out)</dt><dd class="mono small">{string(r.promptTokens) + " / " + string(r.cachedTokens) + " / " + string(r.outputTokens)}</dd></div>
+                        <div><dt>Tokens (Prompt / Cached / Out)</dt><dd class="mono small">{formatTokensTriple(r.promptTokens, r.cachedTokens, r.outputTokens)}</dd></div>
                         <div><dt>Context Length</dt><dd class="mono small">{r.contextLen > 0 ? Text.grouped(r.contextLen) + " tokens" : "—"}</dd></div>
                         <div>
                             <dt>Submitted By</dt>
@@ -1027,7 +1061,7 @@ function displaySourceText(r: BenchRun): string {
                             </label>
                             <label>Engine *
                                 <select name="engine" required>
-                                    <option each={e of meta.engines} value={e.name}>{e.name}</option>
+                                    <option each={e of meta.allEngines} value={e.name}>{e.name}</option>
                                 </select>
                             </label>
                             <label>Engine Version *
@@ -1158,4 +1192,23 @@ function displaySourceText(r: BenchRun): string {
 
 <template fn="moderatePage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, tab: string, items: Vec<ModItem>, banner: string)" export>
     {Layout.chrome("moderate", user, isAdmin, moderateBody(meta, tab, items, banner))}
+</template>
+
+<!-- 9. Styled 404 Not Found Page -->
+<template fn="notFoundBody(heading: string, detail: string)">
+    <section class="card b-auth-card b-empty">
+        <div class="card-in">
+            <p class="b-eyebrow">404 · Not Found</p>
+            <h1 class="b-auth-h1">{heading}</h1>
+            <p class="hint">{detail}</p>
+            <div class="b-submit-actions b-center-actions">
+                <a class="btn pri" href="/">Back to Leaderboard</a>
+                <a class="btn" href="/advisor">Engine Advisor</a>
+            </div>
+        </div>
+    </section>
+</template>
+
+<template fn="notFoundPage(user: Option<User>, isAdmin: bool, heading: string, detail: string)" export>
+    {Layout.chrome("", user, isAdmin, notFoundBody(heading, detail))}
 </template>

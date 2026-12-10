@@ -103,7 +103,37 @@ function verifyDesktop(b: mut Browser): void throws string {
     b.require("window.__spaAlive === 42");
     console.log("SPA Reset <select> sync ok");
 
+    // Verify Browser Back (popstate) clears focused Search input & focused checkbox cleanly!
+    b.enter("input[name='q']", "H100");
+    b.key("Enter", "Enter", 13, 0);
+    b.until("location.search.includes('q=H100')", 10000);
+    b.require("window.__spaAlive === 42");
+    void(b.eval("history.back()"));
+    b.until("location.search === '' && document.querySelector('input[name=\"q\"]').value === ''", 10000);
+    b.require("window.__spaAlive === 42");
+    b.tap("input[name='verified']");
+    b.until("location.search.includes('verified=1') && document.querySelector('input[name=\"verified\"]').checked === true", 10000);
+    void(b.eval("history.back()"));
+    b.until("location.search === '' && document.querySelector('input[name=\"verified\"]').checked === false", 10000);
+    b.require("window.__spaAlive === 42");
+    console.log("SPA popstate focused input/checkbox sync ok");
+
+    // Verify Engine Advisor 'All models' dropdown works (does not snap back to qwen4-35b-a3b)
+    b.goto(`http://${HOST}/advisor`);
+    b.until("document.querySelector('select[name=\"model\"]').value === 'qwen4-35b-a3b'", 10000);
+    void(b.eval("const s = document.querySelector('select[name=\"model\"]'); s.value = 'all'; s.dispatchEvent(new Event('change', { bubbles: true }));"));
+    b.until("location.search.includes('model=all') && document.querySelector('select[name=\"model\"]').value === 'all'", 10000);
+    console.log("Advisor All models ok");
+
+    // Verify Matrix TTFT sort renders ms values and excludes prefill-only runs from agg
+    b.goto(`http://${HOST}/?view=matrix&sort=ttft`);
+    b.until("!!document.querySelector('.b-matrix') && document.querySelector('.b-mcell-val').textContent.includes('ms')", 10000);
+    console.log("Matrix TTFT mode ok");
+
     // Verify cross-page SPA click to Run Detail page
+    b.goto(`http://${HOST}/`);
+    b.until("!!document.querySelector('a.b-run-link')", 10000);
+    void(b.eval("window.__spaAlive = 42;"));
     b.tap("a.b-run-link");
     b.until("location.pathname.startsWith('/runs/') && !!document.querySelector('.b-detail-kpis')", 10000);
     b.require("window.__spaAlive === 42");
@@ -315,9 +345,9 @@ function main(): i64 {
         mob390.dispose();
     }
     if (failure === "") {
-        let mob360 = Cdp.launch(`${tmp}/chrome-mob360`, rules, Cdp.Screen(360, 800, 3, true));
-        try { verifyMobile(mob360, "mob360", shotDir); } catch (e) { failure = `mobile-360:\n  - ${e}`; }
-        mob360.dispose();
+        let mob320 = Cdp.launch(`${tmp}/chrome-mob320`, rules, Cdp.Screen(320, 568, 2, true));
+        try { verifyMobile(mob320, "mob320", shotDir); } catch (e) { failure = `mobile-320:\n  - ${e}`; }
+        mob320.dispose();
     }
 
     listener.dispose();

@@ -14,7 +14,7 @@ import {Json} from "gizlang/json";
 import * as Security from "gizlang/security";
 import * as Text from "gizlang/text";
 import * as Data from "@giz/model/data";
-import {BenchRun, workloads} from "./schema.giz";
+import {BenchRun, workloads, defaultWorkloadForSlots} from "./schema.giz";
 import * as Store from "./store.giz";
 import * as Advisor from "./advisor.giz";
 import * as Auth from "./auth.giz";
@@ -95,12 +95,50 @@ function errJson(status: i64, msg: string): Response {
     return corsJson(status, JsonMod.encode(Json.object(["error"], [Json.string(msg)])));
 }
 
-function ssrPage(ctx: AppContext, request: Request, title: string, body: bytes): Response {
+function ssrPage(ctx: AppContext, request: Request, title: string, body: bytes, status: i64 = Http.STATUS_OK): Response {
     const resp = Server.page(request, ctx.shell, title, body, "private, no-cache");
     let hs = resp.headers;
     hs.push(Header("x-content-type-options", "nosniff"));
+    hs.push(Header("x-frame-options", "DENY"));
+    hs.push(Header("content-security-policy", "frame-ancestors 'none'"));
     hs.push(Header("referrer-policy", "strict-origin-when-cross-origin"));
-    return Response(resp.status, hs, resp.body);
+    return Response(status === Http.STATUS_OK ? resp.status : status, hs, resp.body);
+}
+
+function authNoticeMessage(code: string): string {
+    if (code === "unconfigured") { return "GitHub OAuth app credentials are being configured. You can sign in from the CLI right now with `gizbench login --gh`."; }
+    if (code === "declined") { return "GitHub sign-in was cancelled."; }
+    if (code === "expired") { return "GitHub sign-in session expired. Please try again."; }
+    if (code === "mismatch") { return "GitHub sign-in state mismatch. Please try again."; }
+    if (code === "failed") { return "GitHub sign-in failed. Please try again."; }
+    return "";
+}
+
+function submitNoticeMessage(code: string): string {
+    if (code === "revoked") { return "Token revoked."; }
+    if (code === "token_err") { return "Could not create personal token. Please try again."; }
+    return "";
+}
+
+function flagErrorMessage(code: string): string {
+    if (code === "throttled") { return "Too many reports. Please try again later."; }
+    if (code === "failed") { return "Could not record flag report. Please check the form and try again."; }
+    return "";
+}
+
+function moderationNoticeMessage(code: string): string {
+    if (code === "verify") { return "Run marked verified."; }
+    if (code === "unverify") { return "Run marked unverified."; }
+    if (code === "flag") { return "Run flagged for review."; }
+    if (code === "remove") { return "Run removed."; }
+    if (code === "restore") { return "Run restored."; }
+    if (code === "curate_err") { return "Could not publish curated run — check required fields and URL."; }
+    return "";
+}
+
+function hasQueryKey(q: Http.Params, key: string): bool {
+    for (const k of q.names) { if (k === key) { return true; } }
+    return false;
 }
 
 function clientHash(request: Request): string {
@@ -227,9 +265,7 @@ function submitInputFromJson(
     const gpu = pickText("gpu_model") !== "" ? pickText("gpu_model") : pickText("gpu");
     const notes = pickText("notes") !== "" ? pickText("notes") : pickText("note");
     const srcKind = pickText("source_kind") !== "" ? pickText("source_kind") : defaultSource;
-    const workload = pickText("workload") !== ""
-        ? pickText("workload")
-        : (slots >= 32 ? "parallel-32x" : slots >= 16 ? "parallel-16x" : slots >= 8 ? "parallel-8x" : slots >= 4 ? "parallel-4x" : "solo-prose");
+    const workload = pickText("workload") !== "" ? pickText("workload") : defaultWorkloadForSlots(slots);
     const exactPass = exactOverride >= 0 ? exactOverride : pickInt("exact_pass", 0);
 
     return {
@@ -306,7 +342,7 @@ function handleRunWeb(ctx: AppContext, request: Request, path: string, user: Opt
 
     if (op === "flag" && request.method === "POST") {
         if (!throttleFlag(ctx, request)) {
-            return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flag_err=${Http.encode("Too many reports right now. Try again later.")}`);
+            return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flag_err=throttled`);
         }
         const form = Http.decodeForm(string(request.body)).valueOr(Http.Params([], []));
         const reason = form.get("reason").trim() !== "" ? form.get("reason").trim() : "impossible-speed";
@@ -314,8 +350,8 @@ function handleRunWeb(ctx: AppContext, request: Request, path: string, user: Opt
         try {
             Store.flagRun(ctx.db, id, reason, detail, clientHash(request), sys.time());
             return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flagged=1`);
-        } catch (why) {
-            return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flag_err=${Http.encode(why)}`);
+        } catch {
+            return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flag_err=failed`);
         }
     }
 
@@ -323,7 +359,11 @@ function handleRunWeb(ctx: AppContext, request: Request, path: string, user: Opt
     let found: Option<BenchRun> = undefined;
     for (const r of snap.runs) { if (r.id === id) { found = r; break; } }
     if (found === undefined || (found!.status === "removed" && !admin)) {
-        return Http.text(Http.STATUS_NOT_FOUND, "Benchmark run not found.");
+        return ssrPage(
+            ctx, request, "Run Not Found · GizBench",
+            View.notFoundPage(user, admin, "Benchmark run not found", "This benchmark run does not exist or has been removed.").markup,
+            Http.STATUS_NOT_FOUND
+        );
     }
     const v = Advisor.hydrate(snap, found!);
     const q = Http.query(request).valueOr(Http.Params([], []));
@@ -332,8 +372,8 @@ function handleRunWeb(ctx: AppContext, request: Request, path: string, user: Opt
     if (q.get("submitted") === "1") { banner = "Attested benchmark run published!"; }
     else if (q.get("submitted") === "flagged") { banner = "Benchmark run recorded and auto-flagged as a statistical outlier for admin review."; bannerKind = "warning"; }
     else if (q.get("flagged") === "1") { banner = "Thank you — your report has been logged for moderation review."; }
-    else if (q.get("flag_err") !== "") { banner = q.get("flag_err"); bannerKind = "warning"; }
-    else if (q.get("moderated") !== "") { banner = `Moderation updated (${q.get("moderated")}).`; }
+    else if (q.get("flag_err") !== "") { banner = flagErrorMessage(q.get("flag_err").trim()); bannerKind = "warning"; }
+    else if (q.get("moderated") !== "") { banner = moderationNoticeMessage(q.get("moderated").trim()); }
     const flags = admin ? Advisor.flagsOf(ctx.db, v.run.id) : [];
     return ssrPage(ctx, request, `${v.model.name} · ${v.engine.name} · GizBench`, View.detailPage(user, admin, v, flags, banner, bannerKind).markup);
 }
@@ -761,7 +801,7 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         const f = filterFromQuery(q);
         const rows = Advisor.filterRuns(snap, f);
         const matrix = Advisor.buildMatrix(rows, f.sort);
-        const notice = q.get("auth_notice").trim();
+        const notice = authNoticeMessage(q.get("auth_notice").trim());
         return ssrPage(ctx, request, "GizBench · Open LLM Inference Benchmarks", View.leaderboardPage(user, admin, meta, f, rows, matrix, notice).markup);
     }
 
@@ -769,7 +809,11 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         const snap = Advisor.loadSnapshot(ctx.db);
         const meta = Advisor.catalogMeta(snap);
         const q = Http.query(request).valueOr(Http.Params([], []));
-        const model = q.get("model").trim() !== "" ? q.get("model").trim() : "qwen4-35b-a3b";
+        const rawModel = q.get("model").trim();
+        const explicitModel = hasQueryKey(q, "model");
+        const model = (rawModel === "all" || (explicitModel && rawModel === ""))
+            ? ""
+            : (rawModel !== "" ? rawModel : "qwen4-35b-a3b");
         const gpu = q.get("gpu").trim();
         const vram = parseI64Or(q.get("vram"), 0);
         const os = q.get("os").trim();
@@ -790,7 +834,8 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
             return Http.text(Http.STATUS_METHOD_NOT_ALLOWED, "Manual web form submission is disabled. Sign in with GitHub and submit via `gizbench run --url <server> --submit` or GizInfer /monitor.");
         }
         const q = Http.query(request).valueOr(Http.Params([], []));
-        const notice = q.get("auth_notice").trim() !== "" ? q.get("auth_notice").trim() : q.get("notice").trim();
+        const authMsg = authNoticeMessage(q.get("auth_notice").trim());
+        const notice = authMsg !== "" ? authMsg : submitNoticeMessage(q.get("notice").trim());
         const tokens = user !== undefined ? Auth.listUserTokens(ctx.db, user!.githubId) : [];
         return ssrPage(ctx, request, "Submit Benchmarks · GizBench", View.submitPage(user, admin, ctx.auth.origin, tokens, "", notice).markup);
     }
@@ -802,15 +847,15 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
             const issued = Auth.issueApiToken(ctx.db, user!, label, sys.time());
             const tokens = Auth.listUserTokens(ctx.db, user!.githubId);
             return ssrPage(ctx, request, "Submit Benchmarks · GizBench", View.submitPage(user, admin, ctx.auth.origin, tokens, issued.token, "").markup);
-        } catch (why) {
-            return Http.redirect(Http.STATUS_SEE_OTHER, `/submit?notice=${Http.encode(why)}`);
+        } catch {
+            return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?notice=token_err");
         }
     }
     if (path === "/submit/token/revoke" && request.method === "POST") {
         if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/submit"); }
         const form = Http.decodeForm(string(request.body)).valueOr(Http.Params([], []));
         void(Auth.revokeTokenById(ctx.db, user!.githubId, form.get("token_id").trim()));
-        return Http.redirect(Http.STATUS_SEE_OTHER, `/submit?notice=${Http.encode("Token revoked.")}`);
+        return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?notice=revoked");
     }
 
     // Admin Moderation Queue + Curated Source Ingest.
@@ -867,8 +912,8 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
                 verified: true
             }, sys.time(), true);
             return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${res.run.id}?submitted=1`);
-        } catch (why) {
-            return Http.redirect(Http.STATUS_SEE_OTHER, `/moderate?moderated=${Http.encode(why)}`);
+        } catch {
+            return Http.redirect(Http.STATUS_SEE_OTHER, "/moderate?moderated=curate_err");
         }
     }
 
@@ -901,7 +946,7 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         const tabRaw = q.get("state").trim().toLowerCase();
         const tab = (tabRaw === "unverified" || tabRaw === "removed" || tabRaw === "all") ? tabRaw : "flagged";
         const modMsg = q.get("moderated").trim();
-        const banner = modMsg !== "" ? `Moderation update: ${modMsg}` : "";
+        const banner = moderationNoticeMessage(modMsg);
         let items: Vec<View.ModItem> = [];
         for (const r of snap.runs) {
             const matchTab = tab === "all" || r.status === tab || (tab === "flagged" && r.flagCount > 0 && r.status !== "removed");
@@ -919,5 +964,9 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         return Http.redirect(Http.STATUS_MOVED_PERMANENTLY, `/runs/${path.byteSlice(17, path.byteLength)}`);
     }
 
-    return Http.text(Http.STATUS_NOT_FOUND, "Page not found.");
+    return ssrPage(
+        ctx, request, "Page Not Found · GizBench",
+        View.notFoundPage(user, admin, "Page not found", "The page you requested does not exist on GizBench.").markup,
+        Http.STATUS_NOT_FOUND
+    );
 }

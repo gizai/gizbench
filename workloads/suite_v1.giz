@@ -144,7 +144,7 @@ export function correctnessGates(quick: bool): Vec<GateTask> {
     return dynamicCorrectnessGates(quick, 17, 23, 91, 42, NIAH_NEEDLE);
 }
 
-function extractJsonObject(raw: string): string {
+export function extractJsonObject(raw: string): string {
     const t = raw.trim();
     const start = t.indexOf("{");
     const end = t.lastIndexOf("}");
@@ -258,36 +258,88 @@ export function soloJsonPrompt(): string {
     return "Generate 12 newline-delimited JSON (JSONL) benchmark telemetry records. Each line must be a valid JSON object with keys: id, gpu, model, slots, ttft_ms, decode_tps, watts. Output only JSONL lines.";
 }
 
-/** Builds the ordered suite-v1 benchmark workload list for `quick` or `full` mode. */
-export function buildSuite(mode: string, concs: Vec<i64>): Vec<WorkloadSpec> {
-    const isFull = mode.trim().toLowerCase() === "full";
-    const soloTok: i64 = isFull ? 384 : 192;
-    const concTok: i64 = isFull ? 256 : 128;
+export const POLYGLOT_LANGS: Vec<string> = [
+    "RUST", "GO", "TS", "CPP", "ZIG", "PY", "JAVA", "CS",
+    "SWIFT", "KOTLIN", "ELIXIR", "OCAML", "SQL", "BASH", "GLSL", "RUBY"
+];
+
+export const POLYGLOT_MODULES: Vec<string> = [
+    "ring_buffer", "lru_cache", "bloom_filter", "merkle_tree", "radix_sort", "bplus_tree", "skip_list", "trie_index",
+    "http_parser", "json_lexer", "base64_codec", "crc32_hash", "raft_log", "rate_limiter", "cron_parser", "jwt_verify"
+];
+
+/** Generates up to 256 genuinely unique (language x systems-module) coding prompts with zero prefix collapse. */
+export function polyglotCodingPrompts(count: i64): Vec<string> {
+    let out: Vec<string> = [];
+    for (const i of range(0, count)) {
+        const lang = POLYGLOT_LANGS[i % POLYGLOT_LANGS.length];
+        const mod = POLYGLOT_MODULES[(i / POLYGLOT_LANGS.length) % POLYGLOT_MODULES.length];
+        out.push(`Write a complete ${lang} implementation of ${mod} (module #${i + 1}) with inline unit tests. Output clean code only, no markdown fences.`);
+    }
+    return out;
+}
+
+/** Generates `count` genuinely distinct prompts (`promptSet`: "polyglot" or "systems"). */
+export function distinctPromptsFor(count: i64, promptSet: string): Vec<string> {
+    if (promptSet.trim().toLowerCase() === "polyglot") {
+        return polyglotCodingPrompts(count);
+    }
+    return distinctPrompts(count);
+}
+
+/** Builds the ordered suite-v1 benchmark workload list for `quick`, `full`, or `swarm` mode. */
+export function buildSuite(
+    mode: string, concs: Vec<i64>, promptSet: string = "systems", maxTokensOverride: i64 = 0
+): Vec<WorkloadSpec> {
+    const m = mode.trim().toLowerCase();
+    if (m === "swarm") {
+        const useConcs = concs.length > 0 ? concs : [256];
+        const tok: i64 = maxTokensOverride > 0 ? maxTokensOverride : 420;
+        const pset = promptSet.trim() === "" || promptSet.trim().toLowerCase() === "systems" ? "polyglot" : promptSet;
+        let list: Vec<WorkloadSpec> = [];
+        for (const c of useConcs) {
+            if (c <= 1 || c > 256) { continue; }
+            list.push({
+                id: `parallel-${c}x`,
+                label: `${c}× Parallel`,
+                kind: "parallel",
+                slots: c,
+                promptTokensApprox: 53,
+                maxTokens: tok,
+                warmRepeat: false,
+                prompts: distinctPromptsFor(c, pset)
+            });
+        }
+        return list;
+    }
+    const isFull = m === "full";
+    const soloTok: i64 = maxTokensOverride > 0 ? maxTokensOverride : (isFull ? 384 : 192);
+    const concTok: i64 = maxTokensOverride > 0 ? maxTokensOverride : (isFull ? 256 : 128);
     let list: Vec<WorkloadSpec> = [
         {
-            id: "solo-conv", label: "Solo Conversation (C=1)", kind: "solo", slots: 1,
+            id: "solo-conv", label: "1× Chat", kind: "solo", slots: 1,
             promptTokensApprox: 48, maxTokens: soloTok, warmRepeat: false, prompts: [soloConvPrompt()]
         },
         {
-            id: "solo-prose", label: "Solo Prose (C=1)", kind: "solo", slots: 1,
+            id: "solo-prose", label: "1× Prose", kind: "solo", slots: 1,
             promptTokensApprox: 44, maxTokens: soloTok, warmRepeat: false, prompts: [soloProsePrompt()]
         },
         {
-            id: "solo-code", label: "Solo Code (C=1)", kind: "solo", slots: 1,
+            id: "solo-code", label: "1× Code", kind: "solo", slots: 1,
             promptTokensApprox: 40, maxTokens: soloTok, warmRepeat: false, prompts: [soloCodePrompt()]
         },
         {
-            id: "solo-json", label: "Solo JSON / Struct (C=1)", kind: "solo", slots: 1,
+            id: "solo-json", label: "1× JSON", kind: "solo", slots: 1,
             promptTokensApprox: 46, maxTokens: soloTok, warmRepeat: false, prompts: [soloJsonPrompt()]
         },
         {
-            id: "prefill-2k", label: "Prefill 2K (Cold + Warm)", kind: "prefill", slots: 1,
+            id: "prefill-2k", label: "Prefill 2K", kind: "prefill", slots: 1,
             promptTokensApprox: 2048, maxTokens: 64, warmRepeat: true, prompts: [buildLongContextPrompt(2048)]
         }
     ];
     if (isFull) {
         list.push({
-            id: "prefill-16k", label: "Prefill 16K (Cold + Warm)", kind: "prefill", slots: 1,
+            id: "prefill-16k", label: "Prefill 8K–26K", kind: "prefill", slots: 1,
             promptTokensApprox: 16384, maxTokens: 64, warmRepeat: true, prompts: [buildLongContextPrompt(16384)]
         });
     }
@@ -296,13 +348,13 @@ export function buildSuite(mode: string, concs: Vec<i64>): Vec<WorkloadSpec> {
         if (c <= 1 || c > 256) { continue; }
         list.push({
             id: `parallel-${c}x`,
-            label: `Parallel ${c}× (Distinct)`,
+            label: `${c}× Parallel`,
             kind: "parallel",
             slots: c,
-            promptTokensApprox: 48,
+            promptTokensApprox: promptSet.trim().toLowerCase() === "polyglot" ? 53 : 48,
             maxTokens: concTok,
             warmRepeat: false,
-            prompts: distinctPrompts(c)
+            prompts: distinctPromptsFor(c, promptSet)
         });
     }
     return list;

@@ -4,6 +4,17 @@
 // GizBench relational schema (GizModel @Table definitions + canonical enums/constants).
 import {Table, Key, Index, Column} from "@giz/model/model";
 
+export const VERSION = "0.2.0";
+export const USER_AGENT = "gizbench/0.2.0";
+
+export function trimTrailingSlash(url: string): string {
+    let out = url.trim();
+    while (out.endsWith("/") && out.byteLength > 1) {
+        out = out.byteSlice(0, out.byteLength - 1);
+    }
+    return out;
+}
+
 /** Canonical LLM model metadata tracked across inference engines. */
 @Table("bench_models")
 export type BenchModel = {
@@ -253,30 +264,49 @@ export type WorkloadInfo = { id: string; label: string; summary: string; };
 
 export function workloads(): Vec<WorkloadInfo> {
     return [
-        { id: "solo-conv", label: "Solo Conv (C=1)", summary: "Single-stream multi-turn assistant conversation." },
-        { id: "solo-prose", label: "Solo Prose (C=1)", summary: "Single-stream open-ended conversation or prose generation." },
-        { id: "solo-code", label: "Solo Code (C=1)", summary: "Single-stream code generation, refactoring, or file editing." },
-        { id: "solo-json", label: "Solo JSON / Struct (C=1)", summary: "Single-stream structured JSON / JSONL schema output." },
-        { id: "solo-ar", label: "Solo No-Draft AR (C=1)", summary: "Pure autoregressive decode baseline without speculative drafting." },
+        { id: "solo-conv", label: "1× Chat", summary: "Single-stream multi-turn assistant conversation." },
+        { id: "solo-prose", label: "1× Prose", summary: "Single-stream open-ended conversation or prose generation." },
+        { id: "solo-code", label: "1× Code", summary: "Single-stream code generation, refactoring, or file editing." },
+        { id: "solo-json", label: "1× JSON", summary: "Single-stream structured JSON / JSONL schema output." },
+        { id: "solo-jsonl", label: "1× JSONL", summary: "Single-stream high-throughput JSONL benchmark." },
+        { id: "solo-ar", label: "1× Baseline", summary: "Single-stream decode baseline without speculative drafting." },
         { id: "prefill-1k", label: "Prefill 1K", summary: "Prompt processing speed on ~1,024-token inputs." },
         { id: "prefill-2k", label: "Prefill 2K", summary: "Prompt processing speed on ~2,048-token inputs." },
         { id: "prefill-16k", label: "Prefill 8K–26K", summary: "Medium/long-context prompt processing throughput." },
         { id: "prefill-40k", label: "Prefill 40K+", summary: "Long-context prompt processing (40K–167K tokens)." },
-        { id: "parallel-4x", label: "Parallel 4×", summary: "4 concurrent distinct streams running simultaneously." },
-        { id: "parallel-8x", label: "Parallel 8×", summary: "8 concurrent distinct streams running simultaneously." },
-        { id: "parallel-16x", label: "Parallel 16×", summary: "16 concurrent distinct streams running simultaneously." },
-        { id: "parallel-32x", label: "Parallel 32× Distinct", summary: "32 concurrent distinct-prompt streams running simultaneously." },
-        { id: "parallel-32x-jsonl", label: "Parallel 32× JSONL", summary: "32 concurrent structured JSONL agent streams." },
-        { id: "parallel-32x-prose", label: "Parallel 32× Prose", summary: "32 concurrent mixed prose decode streams." },
-        { id: "parallel-32x-h2h", label: "Parallel 32× H2H", summary: "Matched 32× head-to-head race on identical hardware and prompts." },
-        { id: "parallel-64x", label: "Parallel 64×", summary: "64 concurrent high-density serving streams." },
-        { id: "prefix-cache", label: "Prefix Cache Hit", summary: "Warm KV prefix cache retrieval and TTFT measurement." },
-        { id: "custom", label: "Custom Workload", summary: "User-defined prompt/output or mixed benchmark suite." }
+        { id: "parallel-4x", label: "4× Parallel", summary: "4 concurrent distinct streams running simultaneously." },
+        { id: "parallel-8x", label: "8× Parallel", summary: "8 concurrent distinct streams running simultaneously." },
+        { id: "parallel-16x", label: "16× Parallel", summary: "16 concurrent distinct streams running simultaneously." },
+        { id: "parallel-16x-shared", label: "16× JSON", summary: "16 concurrent structured JSON streams (matched comparison)." },
+        { id: "parallel-32x", label: "32× Parallel", summary: "32 concurrent distinct-prompt streams running simultaneously." },
+        { id: "parallel-32x-jsonl", label: "32× JSONL", summary: "32 concurrent structured JSONL agent streams." },
+        { id: "parallel-32x-prose", label: "32× Prose", summary: "32 concurrent mixed prose decode streams." },
+        { id: "parallel-32x-h2h", label: "32× JSON (1K)", summary: "Matched 32× 1,024-token JSON benchmark on identical hardware and prompts." },
+        { id: "parallel-64x", label: "64× Parallel", summary: "64 concurrent high-density serving streams." },
+        { id: "parallel-128x", label: "128× Parallel", summary: "128 concurrent high-density agent streams." },
+        { id: "parallel-256x", label: "256× Parallel", summary: "256 concurrent unique agent streams on a single node." },
+        { id: "prefix-cache", label: "Prefix Cache", summary: "Warm KV prefix cache retrieval and TTFT measurement." },
+        { id: "custom", label: "Custom", summary: "User-defined prompt/output or mixed benchmark suite." }
     ];
+}
+
+export function defaultWorkloadForSlots(slots: i64): string {
+    if (slots >= 256) { return "parallel-256x"; }
+    if (slots >= 128) { return "parallel-128x"; }
+    if (slots >= 64) { return "parallel-64x"; }
+    if (slots >= 32) { return "parallel-32x"; }
+    if (slots >= 16) { return "parallel-16x"; }
+    if (slots >= 8) { return "parallel-8x"; }
+    if (slots >= 4) { return "parallel-4x"; }
+    if (slots > 1) { return `parallel-${slots}x`; }
+    return "solo-prose";
 }
 
 export function workloadLabel(id: string): string {
     for (const w of workloads()) { if (w.id === id) { return w.label; } }
+    if (id.startsWith("parallel-") && id.endsWith("x")) {
+        return `${id.slice(9, id.length - 1)}× Parallel`;
+    }
     return id === "" ? "Custom" : id;
 }
 
@@ -305,10 +335,10 @@ export function validStatus(s: string): bool {
 }
 
 export function sourceLabel(kind: string): string {
-    if (kind === "internal") { return "Official Lab"; }
-    if (kind === "cli") { return "gizbench CLI"; }
-    if (kind === "monitor") { return "GizInfer /monitor"; }
-    if (kind === "curated") { return "Curated Source"; }
+    if (kind === "internal") { return "GizBench"; }
+    if (kind === "cli") { return "CLI"; }
+    if (kind === "monitor") { return "/monitor"; }
+    if (kind === "curated") { return "External"; }
     return "Community";
 }
 

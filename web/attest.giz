@@ -14,6 +14,7 @@ import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
 import * as Data from "@giz/model/data";
 import {BenchChallenge} from "./schema.giz";
+import {extractJsonObject} from "../workloads/suite_v1.giz";
 
 const CHALLENGE_PURPOSE = "gizbench live challenge v1";
 const CHALLENGE_TTL_MS: i64 = 900000; // 15 minutes
@@ -115,14 +116,6 @@ export function challengeToJson(c: LiveChallenge): Json {
             Json.number(f64(c.jsonNonce)), Json.string(c.niahNeedle), Json.string(c.token)
         ]
     );
-}
-
-function extractJsonObject(raw: string): string {
-    const t = raw.trim();
-    const start = t.indexOf("{");
-    const end = t.lastIndexOf("}");
-    if (start >= 0 && end > start) { return t.slice(start, end + 1); }
-    return t;
 }
 
 function verifyDynamicGates(claims: Json, ans: GateAnswers): { arithOk: bool; jsonOk: bool; niahOk: bool; } {

@@ -12,7 +12,7 @@ import * as Text from "gizlang/text";
 import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
 import * as Data from "@giz/model/data";
-import {BenchApiToken, BenchCliAuth} from "./schema.giz";
+import {BenchApiToken, BenchCliAuth, USER_AGENT} from "./schema.giz";
 
 const SESSION_PURPOSE = "gizbench gh session v1";
 const FLOW_PURPOSE = "gizbench gh oauth flow v1";
@@ -325,7 +325,7 @@ export function verifyGithubAccessToken(cfg: AuthConfig, accessToken: string): U
         [
             Header("authorization", `Bearer ${tok}`),
             Header("accept", "application/vnd.github+json"),
-            Header("user-agent", "gizbench/0.2.0")
+            Header("user-agent", USER_AGENT)
         ],
         b"",
         !cfg.secure
@@ -353,10 +353,7 @@ export function handleLogin(cfg: AuthConfig, request: Request): Response {
     const q = Http.query(request).valueOr(Http.Params([], []));
     const next = safeNext(q.get("next"));
     if (!githubEnabled(cfg)) {
-        return Http.redirect(
-            Http.STATUS_SEE_OTHER,
-            `/submit?auth_notice=${Http.encode("GitHub OAuth app credentials are being configured. You can sign in from the CLI right now with `gizbench login --gh`.")}`
-        );
+        return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?auth_notice=unconfigured");
     }
     const state = Text.hexEncode(sys.randomBytes(24).valueOr(Crypto.sha256(utf8(`st-${sys.time()}`)).slice(0, 24)));
     const flowCookie = Security.signedClaims(Security.purposeKey(cfg.secret, FLOW_PURPOSE), Json.object(
@@ -383,7 +380,7 @@ export function handleCallback(cfg: AuthConfig, request: Request): Response {
     const errParam = q.get("error").trim();
     if (errParam !== "") {
         return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", `/?auth_notice=${Http.encode(`GitHub sign-in declined: ${errParam}`)}`),
+            Header("location", "/?auth_notice=declined"),
             clearFlow, Header("cache-control", "no-store")
         ], b"");
     }
@@ -393,14 +390,14 @@ export function handleCallback(cfg: AuthConfig, request: Request): Response {
     const flowClaims = flowRaw !== "" ? Security.verifiedClaims(Security.purposeKey(cfg.secret, FLOW_PURPOSE), flowRaw) : undefined;
     if (code === "" || state === "" || flowClaims === undefined) {
         return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", `/?auth_notice=${Http.encode("GitHub sign-in session expired. Please try again.")}`),
+            Header("location", "/?auth_notice=expired"),
             clearFlow, Header("cache-control", "no-store")
         ], b"");
     }
     const fc = flowClaims!;
     if (fc.field("e").integerOr(0) <= sys.time() || !Crypto.equal(utf8(fc.field("s").text()), utf8(state))) {
         return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", `/?auth_notice=${Http.encode("GitHub sign-in state mismatch. Please try again.")}`),
+            Header("location", "/?auth_notice=mismatch"),
             clearFlow, Header("cache-control", "no-store")
         ], b"");
     }
@@ -416,7 +413,7 @@ export function handleCallback(cfg: AuthConfig, request: Request): Response {
             [
                 Header("content-type", "application/x-www-form-urlencoded"),
                 Header("accept", "application/json"),
-                Header("user-agent", "gizbench/0.2.0")
+                Header("user-agent", USER_AGENT)
             ],
             body,
             !cfg.secure
@@ -435,16 +432,19 @@ export function handleCallback(cfg: AuthConfig, request: Request): Response {
             Header("set-cookie", setSessionCookieHeader(cfg, sessionTok)),
             Header("cache-control", "no-store")
         ], b"");
-    } catch (e) {
+    } catch {
         return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", `/?auth_notice=${Http.encode(`GitHub sign-in failed: ${e}`)}`),
+            Header("location", "/?auth_notice=failed"),
             clearFlow, Header("cache-control", "no-store")
         ], b"");
     }
 }
 
-/** Clears the GizBench session cookie (`POST` or `GET /auth/logout`). */
+/** Clears the GizBench session cookie (`POST /auth/logout` only to prevent cross-site GET logout CSRF). */
 export function handleLogout(cfg: AuthConfig, request: Request): Response {
+    if (request.method !== "POST") {
+        return Response(Http.STATUS_METHOD_NOT_ALLOWED, [Header("allow", "POST")], utf8("Use POST /auth/logout."));
+    }
     const q = Http.query(request).valueOr(Http.Params([], []));
     const next = safeNext(q.get("next"));
     return Response(Http.STATUS_SEE_OTHER, [
@@ -554,7 +554,7 @@ export function refreshRepoStars(apiBase: string, repo: string = "gizai/gizbench
             "GET",
             [
                 Header("accept", "application/vnd.github+json"),
-                Header("user-agent", "gizbench/0.2.0")
+                Header("user-agent", USER_AGENT)
             ],
             b"",
             false

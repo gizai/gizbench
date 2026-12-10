@@ -63,8 +63,9 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         const snap = Advisor.loadSnapshot(ctx.db);
         const meta = Advisor.catalogMeta(snap);
         expect(meta.verifiedRuns >= 40).toBe(true);
-        expect(meta.models.length >= 8).toBe(true);
-        expect(meta.engines.length >= 9).toBe(true);
+        expect(snap.models.size >= 8).toBe(true);
+        expect(meta.models.length >= 5).toBe(true);
+        expect(meta.allEngines.length >= 9).toBe(true);
 
         // Default view (latest version per config) returns 9,170 JSONL WITHOUT stacking older 8,569 JSONL under it.
         const latestRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=5090&sort=agg", [], b""));

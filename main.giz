@@ -23,8 +23,8 @@ import * as AuthCli from "./cli/auth_cli.giz";
 import * as Store from "./web/store.giz";
 import * as Auth from "./web/auth.giz";
 import * as WebHttp from "./web/http.giz";
+import {VERSION} from "./web/schema.giz";
 
-const VERSION = "0.2.0";
 const DEFAULT_ENDPOINT = "https://bench.gizstack.com";
 
 function printHelp(): void {
@@ -47,8 +47,11 @@ function printHelp(): void {
         "  --quant Q            Override auto-detected quantization (NVFP4, MX4, FP8, Q4_K_M, MLX-4bit…)\n" +
         "  --kv K               Override KV cache format (F16, FP8, Q8, Q4, NV4)\n" +
         "  --draft D            Override speculative / draft method (DFlash 2, MTP, n-gram, none)\n" +
-        "  --suite quick|full   Benchmark suite profile (default: quick)\n" +
-        "  --concs \"4,8,16,32\"  Comma-separated concurrency levels\n" +
+        "  --suite quick|full|swarm  Benchmark suite profile (default: quick; swarm = 256-agent polyglot coding)\n" +
+        "  --prompt-set NAME         Prompt pool: systems | polyglot (16 langs x 16 modules = 256 unique)\n" +
+        "  --max-tokens N            Override per-request max_tokens\n" +
+        "  --no-thinking             Pass chat_template_kwargs.enable_thinking=false (default for swarm)\n" +
+        "  --concs \"4,8,16,32\"       Comma-separated concurrency levels (up to 256)\n" +
         "  --api-key KEY        Optional Bearer API key for the target LLM server\n" +
         "  --command CMD        Reproducible launch command recorded in report\n" +
         "  --notes TEXT         Methodology notes recorded in report\n" +
@@ -203,6 +206,10 @@ function cmdRun(args: Vec<string>): void {
     let kvFormat = "auto";
     let draftMethod = "none";
     let suite = "quick";
+    let promptSet = "";
+    let maxTokensOverride: i64 = 0;
+    let noThinkingSet = false;
+    let noThinkingVal = false;
     let concs: Vec<i64> = [];
     let apiKey = (sys.environment("OPENAI_API_KEY") ?? "").trim();
     let submitter = "";
@@ -225,6 +232,9 @@ function cmdRun(args: Vec<string>): void {
         else if (a === "--kv" && i + 1 < args.length) { kvFormat = args[i + 1]; i += 2; }
         else if (a === "--draft" && i + 1 < args.length) { draftMethod = args[i + 1]; i += 2; }
         else if (a === "--suite" && i + 1 < args.length) { suite = args[i + 1]; i += 2; }
+        else if (a === "--prompt-set" && i + 1 < args.length) { promptSet = args[i + 1]; i += 2; }
+        else if (a === "--max-tokens" && i + 1 < args.length) { maxTokensOverride = Text.parseI64(args[i + 1]).valueOr(0); i += 2; }
+        else if (a === "--no-thinking") { noThinkingSet = true; noThinkingVal = true; i += 1; }
         else if (a === "--concs" && i + 1 < args.length) { concs = parseConcs(args[i + 1]); i += 2; }
         else if (a === "--api-key" && i + 1 < args.length) { apiKey = args[i + 1]; i += 2; }
         else if (a === "--submitter" && i + 1 < args.length) { submitter = args[i + 1]; i += 2; }
@@ -264,7 +274,10 @@ function cmdRun(args: Vec<string>): void {
     try {
         report = Runner.runSuite({
             url, model, engine, engineVersion, quant, kvFormat, draftMethod,
-            suite, concs, apiKey, submitter, command, notes, quiet: false, challenge
+            suite, concs, apiKey, submitter, command, notes, quiet: false, challenge,
+            promptSet: promptSet !== "" ? promptSet : undefined,
+            maxTokensOverride: maxTokensOverride > 0 ? maxTokensOverride : undefined,
+            noThinking: noThinkingSet ? noThinkingVal : undefined
         });
     } catch (e) {
         sys.fail(`Benchmark failed: ${e}`);

@@ -14,6 +14,7 @@ import {Header, Request, Incoming} from "gizlang/http";
 import * as Tls from "gizlang/tls";
 import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
+import {USER_AGENT} from "../web/schema.giz";
 
 export type DiscoveredTarget = {
     model: string;
@@ -49,7 +50,7 @@ function probeJson(baseUrl: string, path: string, apiKey: string, method: string
     if (u === undefined) { return { ok: false, status: 0, serverHdr: "", json: undefined }; }
     let hs: Vec<Header> = [
         Header("accept", "application/json"),
-        Header("user-agent", "gizbench/0.2.0")
+        Header("user-agent", USER_AGENT)
     ];
     if (body.length > 0) { hs.push(Header("content-type", "application/json")); }
     if (apiKey !== "") { hs.push(Header("authorization", `Bearer ${apiKey}`)); }

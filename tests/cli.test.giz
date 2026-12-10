@@ -16,6 +16,8 @@ import * as Engines from "../cli/engines.giz";
 import * as Runner from "../cli/runner.giz";
 import * as Report from "../cli/report.giz";
 import * as Store from "../web/store.giz";
+import * as Schema from "../web/schema.giz";
+import * as Seed from "../web/seed.giz";
 import * as Auth from "../web/auth.giz";
 import * as WebHttp from "../web/http.giz";
 
@@ -248,4 +250,39 @@ test("CLI runner fetches live challenge, passes dynamic gates, and submits attes
         }
         void(llmTask); void(benchTask);
     }
+});
+
+test("swarm suite, polyglot 256-prompt uniqueness, slot workload mapping, and zero duplicate seeds", () => {
+    const prompts = Suite.polyglotCodingPrompts(256);
+    expect(prompts.length).toBe(256);
+    let seen = new Map<string, bool>();
+    for (const p of prompts) { seen.set(p, true); }
+    expect(seen.size).toBe(256);
+
+    const swarm = Suite.buildSuite("swarm", []);
+    expect(swarm.length).toBe(1);
+    expect(swarm[0].id).toBe("parallel-256x");
+    expect(swarm[0].slots).toBe(256);
+    expect(swarm[0].maxTokens).toBe(420);
+    expect(swarm[0].prompts.length).toBe(256);
+
+    expect(Schema.defaultWorkloadForSlots(256)).toBe("parallel-256x");
+    expect(Schema.defaultWorkloadForSlots(128)).toBe("parallel-128x");
+    expect(Schema.defaultWorkloadForSlots(64)).toBe("parallel-64x");
+    expect(Schema.workloadLabel("parallel-256x")).toBe("256× Parallel");
+
+    const seeds = Seed.seedRuns();
+    let ids = new Map<string, bool>();
+    let has256 = false;
+    for (const r of seeds) {
+        expect(ids.has(r.id)).toBe(false);
+        ids.set(r.id, true);
+        if (r.id === "seed-gi-q4-5090-ffed-c256") {
+            has256 = true;
+            expect(r.workload).toBe("parallel-256x");
+            expect(r.slots).toBe(256);
+            expect(r.decodeAggX10).toBe(46310);
+        }
+    }
+    expect(has256).toBe(true);
 });

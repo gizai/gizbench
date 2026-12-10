@@ -14,7 +14,7 @@ import * as Security from "gizlang/security";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     BenchChallenge, BenchApiToken, BenchCliAuth,
-    validFlagReason, validSourceKind, validStatus
+    defaultWorkloadForSlots, validFlagReason, validSourceKind, validStatus
 } from "./schema.giz";
 import {seedModels, seedEngines, seedHardware, seedRuns} from "./seed.giz";
 
@@ -298,14 +298,17 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
             if (cur !== undefined) {
                 const c = cur!;
                 if (c.workload !== s.workload || c.sourceKind !== s.sourceKind || c.sourceLabel !== s.sourceLabel
-                    || c.sourceUrl !== s.sourceUrl || c.engineVersion !== s.engineVersion || c.attested !== s.attested) {
+                    || c.sourceUrl !== s.sourceUrl || c.engineVersion !== s.engineVersion || c.attested !== s.attested
+                    || c.submitter !== s.submitter || c.notes !== s.notes) {
                     db.from<BenchRun>().filter((it) => it.id === s.id).update(() => ({
                         workload: s.workload,
                         sourceKind: s.sourceKind,
                         sourceLabel: s.sourceLabel,
                         sourceUrl: s.sourceUrl,
                         engineVersion: s.engineVersion,
-                        attested: s.attested
+                        attested: s.attested,
+                        submitter: s.submitter,
+                        notes: s.notes
                     }));
                 }
             }
@@ -369,9 +372,7 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
         : `legacy-${Security.digest(utf8(`${idx}|${ts}|${day}|${gpu}|${modelRaw}|${soloX10}|${aggX10}|${slots}|${ttftMs}|${notes}`)).byteSlice(0, 16)}`;
 
     const workloadRaw = cleanText(r.field("workload").text(), 32);
-    const workload = workloadRaw !== ""
-        ? workloadRaw
-        : (slots >= 32 ? "parallel-32x" : slots >= 16 ? "parallel-16x" : slots >= 8 ? "parallel-8x" : slots >= 4 ? "parallel-4x" : "solo-prose");
+    const workload = workloadRaw !== "" ? workloadRaw : defaultWorkloadForSlots(slots);
 
     const srcRaw = cleanText(r.field("source_kind").text(), 24);
     const sourceKind = validSourceKind(srcRaw) ? srcRaw : "monitor";
