@@ -37,6 +37,7 @@ export type Filter = {
     verifiedOnly: bool;
     exactOnly: bool;
     allVersions: bool;
+    scope: string;
     sort: string;
     view: string;
 };
@@ -49,6 +50,9 @@ export type CatalogMeta = {
     quants: Vec<string>;
     totalRuns: i64;
     verifiedRuns: i64;
+    labRuns: i64;
+    attestedRuns: i64;
+    citedRuns: i64;
     exactRuns: i64;
     communityRuns: i64;
     flaggedRuns: i64;
@@ -57,6 +61,7 @@ export type CatalogMeta = {
 export type MatrixCell = {
     hasRun: bool;
     runId: string;
+    modelName: string;
     soloX10: i64;
     aggX10: i64;
     prefillX10: i64;
@@ -77,6 +82,7 @@ export type MatrixRow = {
     hw: BenchHardware;
     hwLabel: string;
     vramLabel: string;
+    populatedCount: i64;
     bestVal: i64;
     cells: Vec<MatrixCell>;
 };
@@ -220,6 +226,9 @@ export function catalogMeta(snap: Snapshot): CatalogMeta {
     let quantSet = new Set<string>();
     let totalRuns: i64 = 0;
     let verifiedRuns: i64 = 0;
+    let labRuns: i64 = 0;
+    let attestedRuns: i64 = 0;
+    let citedRuns: i64 = 0;
     let exactRuns: i64 = 0;
     let communityRuns: i64 = 0;
     let flaggedRuns: i64 = 0;
@@ -230,6 +239,9 @@ export function catalogMeta(snap: Snapshot): CatalogMeta {
         activeEngines.add(r.engineSlug);
         activeHw.add(r.hardwareSlug);
         if (r.status === "verified") { verifiedRuns += 1; }
+        if (r.attested) { attestedRuns += 1; }
+        else if (r.sourceKind === "internal") { labRuns += 1; }
+        else if (r.sourceKind === "curated") { citedRuns += 1; }
         if (r.exactPass > 0) { exactRuns += 1; }
         if (r.status === "flagged") { flaggedRuns += 1; }
         if (r.sourceKind === "cli" || r.sourceKind === "monitor" || r.sourceKind === "community") { communityRuns += 1; }
@@ -257,7 +269,7 @@ export function catalogMeta(snap: Snapshot): CatalogMeta {
     let quants: Vec<string> = [];
     for (const q of quantSet) { quants.push(q); }
     quants.sort((a, b) => a < b);
-    return { models, engines, allEngines, hardware, quants, totalRuns, verifiedRuns, exactRuns, communityRuns, flaggedRuns };
+    return { models, engines, allEngines, hardware, quants, totalRuns, verifiedRuns, labRuns, attestedRuns, citedRuns, exactRuns, communityRuns, flaggedRuns };
 }
 
 function versionGroupKey(r: BenchRun): string {
@@ -279,18 +291,21 @@ export function filterRuns(snap: Snapshot, f: Filter): Vec<RunView> {
     if (gpuLo !== "") {
         for (const k of snap.hardware.keys()) {
             const hw = snap.hardware.get(k)!;
-            if (hw.gpuModel.toLowerCase() === gpuLo || hw.slug.toLowerCase() === gpuLo) {
+            if (gpuShortLabel(hw).toLowerCase() === gpuLo || hw.gpuModel.toLowerCase() === gpuLo || hw.slug.toLowerCase() === gpuLo) {
                 gpuExactExists = true;
                 break;
             }
         }
     }
     const quantLo = f.quant.trim().toLowerCase();
+    const scopeLo = f.scope.trim().toLowerCase();
     let matched: Vec<RunView> = [];
     for (const r of snap.runs) {
         if (r.status === "removed") { continue; }
         if (f.verifiedOnly && r.status !== "verified") { continue; }
         if (f.exactOnly && r.exactPass <= 0) { continue; }
+        if (scopeLo === "solo" && r.slots !== 1) { continue; }
+        if (scopeLo === "batched" && r.slots <= 1) { continue; }
         if (f.model !== "" && r.modelSlug !== f.model) { continue; }
         if (f.engine !== "" && r.engineSlug !== f.engine) { continue; }
         if (f.workload !== "" && r.workload !== f.workload) { continue; }
@@ -304,10 +319,11 @@ export function filterRuns(snap: Snapshot, f: Filter): Vec<RunView> {
         if (f.vramMinGb > 0 && vramGb < f.vramMinGb) { continue; }
         if (f.vramMaxGb > 0 && vramGb > f.vramMaxGb) { continue; }
         if (gpuLo !== "") {
+            const lblLo = gpuShortLabel(v.hw).toLowerCase();
             const mLo = v.hw.gpuModel.toLowerCase();
             const matchedGpu = gpuExactExists
-                ? (mLo === gpuLo || v.hw.slug.toLowerCase() === gpuLo)
-                : (mLo.includes(gpuLo) || v.hw.slug.toLowerCase() === gpuLo);
+                ? (lblLo === gpuLo || mLo === gpuLo || v.hw.slug.toLowerCase() === gpuLo)
+                : (lblLo.includes(gpuLo) || mLo.includes(gpuLo) || v.hw.slug.toLowerCase() === gpuLo);
             if (!matchedGpu) { continue; }
         }
         if (qLo !== "") {
@@ -452,9 +468,11 @@ export function buildMatrix(rows: Vec<RunView>, sort: string): HardwareMatrix {
         const hw = hwMap.get(hwSlug)!;
         let rowBest: i64 = 0;
         let rowBestDay = "";
+        let populatedCount: i64 = 0;
         for (const e of engines) {
             const hit = cellMap.get(`${hwSlug}|${e.slug}`);
             if (hit !== undefined) {
+                populatedCount += 1;
                 const val = metricValue(hit!.run, metricKind);
                 if (metricKind === "ttft") {
                     if (val > 0 && (rowBest === 0 || val < rowBest)) { rowBest = val; }
@@ -473,7 +491,7 @@ export function buildMatrix(rows: Vec<RunView>, sort: string): HardwareMatrix {
             const hit = cellMap.get(`${hwSlug}|${e.slug}`);
             if (hit === undefined) {
                 cells.push({
-                    hasRun: false, runId: "", soloX10: 0, aggX10: 0, prefillX10: 0,
+                    hasRun: false, runId: "", modelName: "", soloX10: 0, aggX10: 0, prefillX10: 0,
                     ttftMs: 0, watts: 0, tokPerWX10: 0, slots: 0, workload: "",
                     quant: "", status: "", exactPass: 0, measuredDay: "", pct: 0, isBest: false
                 });
@@ -482,18 +500,20 @@ export function buildMatrix(rows: Vec<RunView>, sort: string): HardwareMatrix {
                 const val = metricValue(r, metricKind);
                 let pct: i64 = 0;
                 let isBest = false;
+                // Only award `Best` when >= 2 engines actually competed on the same hardware row.
+                const canRank = populatedCount >= 2;
                 if (metricKind === "ttft") {
                     pct = rowBest > 0 && val > 0 ? Math.maxI64(12, Math.minI64(100, (rowBest * 100) / val)) : 0;
-                    isBest = rowBest > 0 && val === rowBest;
+                    isBest = canRank && rowBest > 0 && val === rowBest;
                 } else if (metricKind === "newest") {
                     pct = 0;
-                    isBest = rowBestDay !== "" && r.measuredDay === rowBestDay && val === rowBest;
+                    isBest = canRank && rowBestDay !== "" && r.measuredDay === rowBestDay && val === rowBest;
                 } else {
                     pct = rowBest > 0 && val > 0 ? Math.maxI64(8, (val * 100) / rowBest) : 0;
-                    isBest = rowBest > 0 && val === rowBest;
+                    isBest = canRank && rowBest > 0 && val === rowBest;
                 }
                 cells.push({
-                    hasRun: true, runId: r.id, soloX10: r.decodeSoloX10, aggX10: r.decodeAggX10,
+                    hasRun: true, runId: r.id, modelName: hit!.model.name, soloX10: r.decodeSoloX10, aggX10: r.decodeAggX10,
                     prefillX10: r.prefillX10, ttftMs: r.ttftMs, watts: r.watts, tokPerWX10: r.tokPerWX10,
                     slots: r.slots, workload: r.workload, quant: r.quant, status: r.status,
                     exactPass: r.exactPass, measuredDay: r.measuredDay, pct, isBest
@@ -502,10 +522,15 @@ export function buildMatrix(rows: Vec<RunView>, sort: string): HardwareMatrix {
         }
         matrixRows.push({
             hw, hwLabel: gpuShortLabel(hw), vramLabel: fmtVram(hw.vramPerGpuMib, hw.gpuCount),
-            bestVal: rowBest, cells
+            populatedCount, bestVal: rowBest, cells
         });
     }
+    // Multi-engine head-to-head rows always sort first; single-engine rows trail cleanly below.
     matrixRows.sort((a, b) => {
+        const aMulti = a.populatedCount >= 2 ? 1 : 0;
+        const bMulti = b.populatedCount >= 2 ? 1 : 0;
+        if (aMulti !== bMulti) { return aMulti > bMulti; }
+        if (a.populatedCount !== b.populatedCount) { return a.populatedCount > b.populatedCount; }
         if (metricKind === "ttft") {
             if (a.bestVal !== b.bestVal) { return a.bestVal < b.bestVal; }
         } else if (a.bestVal !== b.bestVal) {
@@ -516,14 +541,36 @@ export function buildMatrix(rows: Vec<RunView>, sort: string): HardwareMatrix {
     return { engines, rows: matrixRows, metricKind };
 }
 
-/** Hardware & Model Advisor: compares every engine matching model + hardware/VRAM + OS/backend. */
+function anchorScore(runs: Vec<RunView>, useCase: string): i64 {
+    let bestSolo: i64 = 0;
+    let bestAgg: i64 = 0;
+    let bestBatchAgg: i64 = 0;
+    let bestPre: i64 = 0;
+    for (const v of runs) {
+        const r = v.run;
+        if (r.slots === 1 && r.decodeSoloX10 > bestSolo) { bestSolo = r.decodeSoloX10; }
+        else if (bestSolo === 0 && r.decodeSoloX10 > bestSolo) { bestSolo = r.decodeSoloX10; }
+        if (r.decodeAggX10 > bestAgg) { bestAgg = r.decodeAggX10; }
+        if (r.slots > 1 && r.decodeAggX10 > bestBatchAgg) { bestBatchAgg = r.decodeAggX10; }
+        if (r.prefillX10 > bestPre) { bestPre = r.prefillX10; }
+    }
+    if (useCase === "solo") { return bestSolo > 0 ? bestSolo * 100 + bestPre / 100 : bestAgg; }
+    if (useCase === "batched") { return bestBatchAgg > 0 ? bestBatchAgg * 100 + bestSolo : bestAgg; }
+    if (useCase === "prefill") { return bestPre > 0 ? bestPre * 100 + bestSolo : bestSolo; }
+    return bestAgg + bestSolo * 4 + bestPre / 10;
+}
+
+/** Hardware & Model Advisor: compares engines anchored to a single consistent hardware profile per card (zero cross-GPU mixing). */
 export function advise(
-    snap: Snapshot, modelSlug: string, gpuFilter: string, vramBudgetGb: i64, osFilter: string, backendFilter: string
+    snap: Snapshot, modelSlug: string, gpuFilter: string, vramBudgetGb: i64, osFilter: string, backendFilter: string,
+    useCase: string = "balanced"
 ): Vec<AdvisorCard> {
+    const uc = useCase === "solo" || useCase === "batched" || useCase === "prefill" ? useCase : "balanced";
     const f: Filter = {
         q: "", model: modelSlug, engine: "", gpu: gpuFilter, gpuCountMin: 0,
         vramMinGb: 0, vramMaxGb: vramBudgetGb, os: osFilter, backend: backendFilter,
-        quant: "", workload: "", source: "", verifiedOnly: false, exactOnly: false, allVersions: true, sort: "agg", view: ""
+        quant: "", workload: "", source: "", verifiedOnly: false, exactOnly: false, allVersions: false,
+        scope: "", sort: "agg", view: ""
     };
     const matched = filterRuns(snap, f);
     let byEngine = new Map<string, Vec<RunView>>();
@@ -540,6 +587,30 @@ export function advise(
     for (const slug of byEngine.keys()) {
         const list = byEngine.get(slug)!;
         const eng = list[0].engine;
+        let verifiedCount: i64 = 0;
+        for (const v of list) { if (v.run.status === "verified") { verifiedCount += 1; } }
+        const metricPool = verifiedCount > 0
+            ? list.filter((v) => v.run.status === "verified")
+            : list;
+
+        // Group runs by exact hardware profile so Solo, Aggregate, and Prefill on one card NEVER mix different GPUs.
+        let byHw = new Map<string, Vec<RunView>>();
+        for (const v of metricPool) {
+            let hwRuns = byHw.get(v.hw.slug) ?? [];
+            hwRuns.push(v);
+            byHw.set(v.hw.slug, hwRuns);
+        }
+        let anchorRuns = metricPool;
+        let bestHwScore: i64 = -1;
+        for (const hwSlug of byHw.keys()) {
+            const hwRuns = byHw.get(hwSlug)!;
+            const sc = anchorScore(hwRuns, uc);
+            if (sc > bestHwScore) {
+                bestHwScore = sc;
+                anchorRuns = hwRuns;
+            }
+        }
+
         let bestSolo: i64 = 0;
         let bestAgg: i64 = 0;
         let bestAggSlots: i64 = 1;
@@ -547,18 +618,12 @@ export function advise(
         let bestTtft: i64 = 0;
         let bestTokPerW: i64 = 0;
         let minVram: i64 = 0;
-        let verifiedCount: i64 = 0;
-        for (const v of list) { if (v.run.status === "verified") { verifiedCount += 1; } }
-        // When verified runs exist for an engine, compute Advisor best metrics strictly from verified runs.
-        const metricPool = verifiedCount > 0
-            ? list.filter((v) => v.run.status === "verified")
-            : list;
         let bestCmd = eng.installCmd;
-        let bestRunId = metricPool[0].run.id;
-        let bestQuant = metricPool[0].run.quant;
-        let bestHw = gpuShortLabel(metricPool[0].hw);
+        let bestRunId = anchorRuns[0].run.id;
+        let bestQuant = anchorRuns[0].run.quant;
+        let bestHw = gpuShortLabel(anchorRuns[0].hw);
         let bestScore: i64 = -1;
-        for (const v of metricPool) {
+        for (const v of anchorRuns) {
             const r = v.run;
             if (r.slots === 1 && r.decodeSoloX10 > bestSolo) { bestSolo = r.decodeSoloX10; }
             else if (bestSolo === 0 && r.decodeSoloX10 > bestSolo) { bestSolo = r.decodeSoloX10; }
@@ -568,7 +633,9 @@ export function advise(
             if (r.ttftMs > 0 && (bestTtft === 0 || r.ttftMs < bestTtft)) { bestTtft = r.ttftMs; }
             const mem = r.vramUsedMib > 0 ? r.vramUsedMib : v.hw.vramTotalMib;
             if (mem > 0 && (minVram === 0 || mem < minVram)) { minVram = mem; }
-            const score = r.decodeAggX10 + r.decodeSoloX10 * 2 + (r.status === "verified" ? 5000 : 0);
+            const score = uc === "solo" ? (r.slots === 1 ? r.decodeSoloX10 * 10 : r.decodeSoloX10)
+                : (uc === "prefill" ? r.prefillX10 * 10 + r.decodeSoloX10
+                : (uc === "batched" ? r.decodeAggX10 * 10 + r.slots : r.decodeAggX10 + r.decodeSoloX10 * 2));
             if (score > bestScore) {
                 bestScore = score;
                 bestRunId = r.id;
@@ -598,19 +665,32 @@ export function advise(
         c.prefillPct = c.bestPrefillX10 > 0 ? Math.maxI64(6, (c.bestPrefillX10 * 100) / globalPre) : 0;
         cards[i] = c;
     }
+    // Fair ranking: normalize only across metrics reported for each card, respecting the chosen use case.
+    const rankScore = (c: AdvisorCard): i64 => {
+        if (uc === "solo") { return c.bestSoloX10; }
+        if (uc === "batched") { return c.bestAggSlots > 1 ? c.bestAggX10 * 10 : c.bestAggX10; }
+        if (uc === "prefill") { return c.bestPrefillX10 > 0 ? c.bestPrefillX10 * 10 : c.bestSoloX10; }
+        let num: i64 = 0;
+        let den: i64 = 0;
+        if (c.soloPct > 0) { num += c.soloPct * 4; den += 4; }
+        if (c.aggPct > 0) { num += c.aggPct * 4; den += 4; }
+        if (c.prefillPct > 0) { num += c.prefillPct * 2; den += 2; }
+        return den > 0 ? (num * 10) / den : 0;
+    };
     cards.sort((a, b) => {
         const aVer = a.verifiedCount > 0 ? 1 : 0;
         const bVer = b.verifiedCount > 0 ? 1 : 0;
         if (aVer !== bVer) { return aVer > bVer; }
-        const aComposite = a.soloPct * 4 + a.aggPct * 4 + a.prefillPct * 2;
-        const bComposite = b.soloPct * 4 + b.aggPct * 4 + b.prefillPct * 2;
-        if (aComposite !== bComposite) { return aComposite > bComposite; }
-        return a.bestAggX10 > b.bestAggX10;
+        const as = rankScore(a);
+        const bs = rankScore(b);
+        if (as !== bs) { return as > bs; }
+        return a.bestSoloX10 !== b.bestSoloX10 ? a.bestSoloX10 > b.bestSoloX10 : a.bestAggX10 > b.bestAggX10;
     });
+    const canRecommend = modelSlug !== "" && cards.length >= 2;
     for (const i of range(0, cards.length)) {
         let c = cards[i];
         c.rank = i + 1;
-        c.recommended = i === 0;
+        c.recommended = canRecommend && i === 0;
         cards[i] = c;
     }
     return cards;

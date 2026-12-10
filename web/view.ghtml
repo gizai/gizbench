@@ -53,7 +53,8 @@ function maxMetric(rows: Vec<RunView>, kind: string): i64 {
     return m;
 }
 
-function filterHref(f: Filter, sort: string, view: string): string {
+function filterHref(f: Filter, sort: string, view: string, scope: string = ""): string {
+    const sc = scope === "__keep" ? f.scope : scope;
     let parts: Vec<string> = [];
     if (f.q !== "") { parts.push(`q=${Http.encode(f.q)}`); }
     if (f.model !== "") { parts.push(`model=${Http.encode(f.model)}`); }
@@ -70,6 +71,7 @@ function filterHref(f: Filter, sort: string, view: string): string {
     if (f.verifiedOnly) { parts.push("verified=1"); }
     if (f.exactOnly) { parts.push("exact=1"); }
     if (f.allVersions) { parts.push("versions=all"); }
+    if (sc !== "") { parts.push(`scope=${Http.encode(sc)}`); }
     if (sort !== "" && sort !== "agg") { parts.push(`sort=${Http.encode(sort)}`); }
     if (view === "matrix") { parts.push("view=matrix"); }
     return parts.length === 0 ? "/" : `/?${parts.join("&")}`;
@@ -78,15 +80,48 @@ function filterHref(f: Filter, sort: string, view: string): string {
 function hasActiveFilters(f: Filter): bool {
     return f.q !== "" || f.model !== "" || f.engine !== "" || f.gpu !== "" || f.gpuCountMin > 1
         || f.vramMinGb > 0 || f.vramMaxGb > 0 || f.os !== "" || f.backend !== "" || f.quant !== ""
-        || f.workload !== "" || f.source !== "" || f.verifiedOnly || f.exactOnly || f.allVersions;
+        || f.workload !== "" || f.source !== "" || f.verifiedOnly || f.exactOnly || f.allVersions || f.scope !== "";
 }
 
 function uniqueGpus(list: Vec<BenchHardware>): Vec<string> {
     let out: Vec<string> = [];
     for (const h of list) {
-        if (h.gpuModel !== "" && !out.includes(h.gpuModel)) { out.push(h.gpuModel); }
+        const lbl = gpuShortLabel(h);
+        if (lbl !== "" && !out.includes(lbl)) { out.push(lbl); }
     }
     return out;
+}
+
+function useCaseOptions(): Vec<{ id: string; label: string; }> {
+    return [
+        { id: "balanced", label: "Balanced" },
+        { id: "solo", label: "Interactive (1×)" },
+        { id: "batched", label: "Batched Serving" },
+        { id: "prefill", label: "Long Prefill" }
+    ];
+}
+
+function provenanceBadgeClass(r: BenchRun): string {
+    if (r.status === "flagged") { return "b-pill b-flagged"; }
+    if (r.status === "removed") { return "b-pill b-removed"; }
+    if (r.attested) { return "b-pill b-attested"; }
+    if (r.sourceKind === "internal") { return "b-pill b-src-internal"; }
+    if (r.sourceKind === "curated") { return "b-pill b-src-curated"; }
+    return statusBadgeClass(r.status);
+}
+
+function provenanceBadgeLabel(r: BenchRun): string {
+    if (r.status === "flagged") { return "Flagged"; }
+    if (r.status === "removed") { return "Removed"; }
+    if (r.attested) { return "Attested"; }
+    if (r.sourceKind === "internal") { return "Lab Run"; }
+    if (r.sourceKind === "curated") { return "Cited"; }
+    return statusLabel(r.status);
+}
+
+function modelNameForSlug(models: Vec<BenchModel>, slug: string): string {
+    for (const m of models) { if (m.slug === slug) { return m.name; } }
+    return slug;
 }
 
 function osOptions(): Vec<string> { return ["Linux", "Windows", "macOS"]; }
@@ -170,9 +205,9 @@ function displaySourceText(r: BenchRun): string {
         <section class="b-hero">
             <div class="b-hero-top">
                 <div>
-                    <p class="b-eyebrow">Open Local LLM Benchmark Platform · suite-v1 · Attested &amp; Cited</p>
+                    <p class="b-eyebrow">Open Local LLM Benchmark Platform · Modern 2025–2026 Models · Attested, Lab &amp; Cited</p>
                     <h1>Cross-Engine LLM Inference Leaderboard</h1>
-                    <p class="b-lede">Reproducible throughput, prefill, TTFT, power efficiency (tok/s/W), and live challenge-attested correctness gates across GPUs, Apple Silicon, AMD Strix Halo, and every OpenAI-compatible engine.</p>
+                    <p class="b-lede">Curated, apples-to-apples throughput, prefill, and TTFT benchmarks for current flagship models across consumer GPUs, Apple Silicon, AMD Strix Halo, and datacenter nodes — with transparent provenance.</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn pri" href="/advisor">Engine Advisor</a>
@@ -181,32 +216,50 @@ function displaySourceText(r: BenchRun): string {
                 </div>
             </div>
             <div class="b-kpis" aria-label="Database summary">
-                <div class="b-kpi"><strong>{Text.grouped(meta.verifiedRuns)}</strong><span>Verified runs</span></div>
-                <div class="b-kpi"><strong>{Text.grouped(meta.exactRuns)}</strong><span>Exact-pass runs</span></div>
-                <div class="b-kpi"><strong>{Text.grouped(meta.engines.length)}</strong><span>Inference engines</span></div>
-                <div class="b-kpi"><strong>{Text.grouped(meta.models.length)}</strong><span>LLM models</span></div>
+                <div class="b-kpi"><strong>{Text.grouped(meta.labRuns + meta.attestedRuns)}</strong><span>Lab &amp; Attested</span></div>
+                <div class="b-kpi"><strong>{Text.grouped(meta.citedRuns)}</strong><span>Cited external</span></div>
+                <div class="b-kpi"><strong>{Text.grouped(meta.engines.length)}</strong><span>Active engines</span></div>
+                <div class="b-kpi"><strong>{Text.grouped(meta.models.length)}</strong><span>Modern models</span></div>
                 <div class="b-kpi"><strong>{Text.grouped(meta.hardware.length)}</strong><span>Hardware profiles</span></div>
                 <div class="b-kpi"><strong>{Text.grouped(meta.totalRuns)}</strong><span>Total active runs</span></div>
             </div>
         </section>
 
         <div class="b-toolbar">
-            <div class="b-seg" role="tablist" aria-label="Leaderboard view mode">
-                <a class={!isMatrix ? "active" : ""} href={filterHref(f, f.sort, "table")} data-keep-scroll="" role="tab">Runs Table</a>
-                <a class={isMatrix ? "active" : ""} href={filterHref(f, f.sort, "matrix")} data-keep-scroll="" role="tab">Hardware × Engine Matrix</a>
+            <div class="b-toolbar-left">
+                <div class="b-seg" role="tablist" aria-label="Leaderboard view mode">
+                    <a class={!isMatrix ? "active" : ""} href={filterHref(f, f.sort, "table", "__keep")} data-keep-scroll="" role="tab">Runs Table</a>
+                    <a class={isMatrix ? "active" : ""} href={filterHref(f, f.sort, "matrix", "__keep")} data-keep-scroll="" role="tab">Hardware × Engine Matrix</a>
+                </div>
+                <div class="b-seg" role="group" aria-label="Concurrency scope">
+                    <a class={f.scope === "" ? "active" : ""} href={filterHref(f, f.sort, f.view, "")} data-keep-scroll="">All</a>
+                    <a class={f.scope === "solo" ? "active" : ""} href={filterHref(f, f.sort, f.view, "solo")} data-keep-scroll="">Solo (1×)</a>
+                    <a class={f.scope === "batched" ? "active" : ""} href={filterHref(f, f.sort, f.view, "batched")} data-keep-scroll="">Batched (4×+)</a>
+                </div>
             </div>
             <div class="muted small">
-                {string(rows.length) + (f.allVersions ? " matching runs (all versions)" : " matching runs (latest version per config)") + " · Open dataset Apache-2.0"}
+                {string(rows.length) + (f.allVersions ? " matching runs (all versions)" : " matching runs (latest per config)") + " · Open dataset Apache-2.0"}
             </div>
+        </div>
+
+        <div class="b-presets" aria-label="Quick views">
+            <span class="b-sort-label">Quick views:</span>
+            <a class={f.model === "qwen4-35b-a3b" && f.gpu === "NVIDIA GeForce RTX 5090" ? "active" : ""} href="/?model=qwen4-35b-a3b&gpu=NVIDIA+GeForce+RTX+5090&sort=solo" data-keep-scroll="">RTX 5090 H2H</a>
+            <a class={f.scope === "solo" && f.vramMaxGb === 24 ? "active" : ""} href="/?scope=solo&vram_max=24&sort=solo" data-keep-scroll="">Consumer ≤24 GB (1×)</a>
+            <a class={f.os === "macOS" ? "active" : ""} href="/?os=macOS&sort=solo" data-keep-scroll="">Apple Silicon</a>
+            <a class={f.backend === "ROCm/HIP" ? "active" : ""} href="/?backend=ROCm%2FHIP&sort=solo" data-keep-scroll="">AMD ROCm</a>
+            <a class={f.model === "deepseek-r1" ? "active" : ""} href="/?model=deepseek-r1&sort=agg" data-keep-scroll="">DeepSeek-R1</a>
+            <a class={f.model === "gpt-oss-120b" ? "active" : ""} href="/?model=gpt-oss-120b&sort=solo" data-keep-scroll="">gpt-oss-120b</a>
         </div>
 
         <form method="get" action="/" class="card b-filters" data-keep-scroll="" aria-label="Filter benchmarks">
             <input if={isMatrix} type="hidden" name="view" value="matrix"/>
+            <input if={f.scope !== ""} type="hidden" name="scope" value={f.scope}/>
             <div class="b-filter-grid">
             <div class="b-filter-row">
                 <input type="search" name="q" value={f.q} placeholder="Search model, GPU, engine, quant, version, @user, source…" aria-label="Search benchmarks"/>
                 <select name="model" aria-label="Filter by model" data-send="">
-                    <option value="">All models</option>
+                    <option value={isMatrix ? "all" : ""} selected={f.model === ""}>All models</option>
                     <option each={m of meta.models} value={m.slug} selected={m.slug === f.model}>{m.name}</option>
                 </select>
                 <select name="engine" aria-label="Filter by engine" data-send="">
@@ -244,10 +297,10 @@ function displaySourceText(r: BenchRun): string {
                 </select>
                 <select name="source" aria-label="Source provenance" data-send="">
                     <option value="">All sources</option>
-                    <option value="internal" selected={f.source === "internal"}>GizBench</option>
-                    <option value="cli" selected={f.source === "cli"}>CLI</option>
+                    <option value="internal" selected={f.source === "internal"}>Lab Run</option>
+                    <option value="cli" selected={f.source === "cli"}>CLI Attested</option>
                     <option value="monitor" selected={f.source === "monitor"}>/monitor</option>
-                    <option value="curated" selected={f.source === "curated"}>External</option>
+                    <option value="curated" selected={f.source === "curated"}>Cited External</option>
                 </select>
             </div>
             </div>
@@ -268,12 +321,11 @@ function displaySourceText(r: BenchRun): string {
                 </div>
                 <div class="b-sort-bar" aria-label="Sort benchmarks">
                     <span class="b-sort-label">Sort:</span>
-                    <a class={f.sort === "" || f.sort === "agg" ? "active" : ""} href={filterHref(f, "agg", f.view)} data-keep-scroll="">Aggregate tok/s</a>
-                    <a class={f.sort === "solo" ? "active" : ""} href={filterHref(f, "solo", f.view)} data-keep-scroll="">Solo tok/s</a>
-                    <a class={f.sort === "prefill" ? "active" : ""} href={filterHref(f, "prefill", f.view)} data-keep-scroll="">Prefill</a>
-                    <a class={f.sort === "tok_per_w" ? "active" : ""} href={filterHref(f, "tok_per_w", f.view)} data-keep-scroll="">tok/s/W</a>
-                    <a class={f.sort === "ttft" ? "active" : ""} href={filterHref(f, "ttft", f.view)} data-keep-scroll="">TTFT</a>
-                    <a class={f.sort === "newest" ? "active" : ""} href={filterHref(f, "newest", f.view)} data-keep-scroll="">Newest</a>
+                    <a class={f.sort === "" || f.sort === "agg" ? "active" : ""} href={filterHref(f, "agg", f.view, "__keep")} data-keep-scroll="">Aggregate tok/s</a>
+                    <a class={f.sort === "solo" ? "active" : ""} href={filterHref(f, "solo", f.view, "__keep")} data-keep-scroll="">Solo tok/s</a>
+                    <a class={f.sort === "prefill" ? "active" : ""} href={filterHref(f, "prefill", f.view, "__keep")} data-keep-scroll="">Prefill</a>
+                    <a class={f.sort === "ttft" ? "active" : ""} href={filterHref(f, "ttft", f.view, "__keep")} data-keep-scroll="">TTFT</a>
+                    <a class={f.sort === "newest" ? "active" : ""} href={filterHref(f, "newest", f.view, "__keep")} data-keep-scroll="">Newest</a>
                 </div>
                 <div class="b-filter-actions">
                     <input if={f.sort !== "" && f.sort !== "agg"} type="hidden" name="sort" value={f.sort}/>
@@ -292,6 +344,10 @@ function displaySourceText(r: BenchRun): string {
 
             <!-- Hardware × Engine Pivot Matrix View -->
             <section if={rows.length > 0 && isMatrix} class="card">
+                <div class="b-matrix-bar">
+                    <span if={f.model !== ""}>Comparing <strong>{modelNameForSlug(meta.models, f.model)}</strong> · Multi-engine hardware rows sorted first · <code>Best</code> shown only where ≥2 engines compete</span>
+                    <span if={f.model === ""}>Showing <strong>all models</strong> (model name shown in each cell) · Pick one model above for strict apples-to-apples comparisons</span>
+                </div>
                 <div class="b-scroll-hint">Swipe horizontally to compare engines →</div>
                 <div class="scrollx">
                     <table class="b-matrix" aria-label="Hardware by Engine comparison matrix">
@@ -317,11 +373,12 @@ function displaySourceText(r: BenchRun): string {
                                             <span class="b-mcell-val">{cellPrimaryValue(cell, matrix.metricKind)}</span>
                                             <span if={cell.isBest} class="b-pill b-verified">Best</span>
                                         </div>
+                                        <div if={f.model === "" && cell.modelName !== ""} class="b-mcell-model">{cell.modelName}</div>
                                         <div class="b-mcell-sub">
                                             {workloadLabel(cell.workload) + " · " + cell.quant}
                                             {matrix.metricKind === "newest" && cell.measuredDay !== "" ? " · " + cell.measuredDay : (cell.tokPerWX10 > 0 ? " · " + fmtTokPerW(cell.tokPerWX10) : "")}
                                         </div>
-                                        <div if={cell.pct > 0} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(cell.pct) + "%"}></span></div>
+                                        <div if={cell.pct > 0 && mr.populatedCount >= 2} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(cell.pct) + "%"}></span></div>
                                     </a>
                                     <div if={!cell.hasRun} class="b-mcell-empty">—</div>
                                 </td>
@@ -344,7 +401,6 @@ function displaySourceText(r: BenchRun): string {
                             <col class="col-solo"/>
                             <col class="col-agg"/>
                             <col class="col-pre"/>
-                            <col class="col-pwr"/>
                             <col class="col-src"/>
                         </colgroup>
                         <thead>
@@ -356,7 +412,6 @@ function displaySourceText(r: BenchRun): string {
                                 <th class="num">Solo</th>
                                 <th class="num">Aggregate</th>
                                 <th class="num">Prefill / TTFT</th>
-                                <th class="num">Power</th>
                                 <th>Source</th>
                             </tr>
                         </thead>
@@ -397,32 +452,29 @@ function displaySourceText(r: BenchRun): string {
                                 <td class="num b-metric c-metric" data-label="Aggregate">
                                     <strong>{fmtTpsShort(r.run.decodeAggX10)}</strong>
                                     <div if={r.run.decodeAggX10 > 0} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(barPct(r.run.decodeAggX10, maxAgg)) + "%"}></span></div>
+                                    <div if={r.run.watts > 0 || r.run.tokPerWX10 > 0} class="b-subline mono">{formatPowerDetail(r.run.watts, r.run.tokPerWX10)}</div>
                                 </td>
-                                <td class="num b-metric c-metric" data-label="Prefill / TTFT">
+                                <td class="num b-metric c-metric c-metric-wide" data-label="Prefill / TTFT">
                                     <div>{r.run.prefillX10 > 0 ? fmtTpsX10(r.run.prefillX10) : "—"}</div>
                                     <div class="b-subline mono">{r.run.ttftMs > 0 ? string(r.run.ttftMs) + " ms TTFT" : "—"}</div>
-                                </td>
-                                <td class="num b-metric c-metric" data-label="Power / Eff">
-                                    <div>{r.run.tokPerWX10 > 0 ? fmtTokPerW(r.run.tokPerWX10) : "—"}</div>
-                                    <div class="b-subline mono">{r.run.watts > 0 ? string(r.run.watts) + " W" : "—"}</div>
                                 </td>
                                 <td class="c-src">
                                     <template const={ghUser = githubLoginFromSubmitter(r.run.submitter)}/>
                                     <div class="b-badges">
-                                        <span class={statusBadgeClass(r.run.status)}>{statusLabel(r.run.status)}</span>
-                                        <span if={r.run.attested} class="b-pill b-attested" title="Verified by live server challenge + timing telemetry">Attested</span>
+                                        <span class={provenanceBadgeClass(r.run)}>{provenanceBadgeLabel(r.run)}</span>
+                                        <span if={r.run.status === "unverified" && !r.run.attested && r.run.sourceKind !== "internal" && r.run.sourceKind !== "curated"} class="b-pill b-unverified">Unverified</span>
                                     </div>
                                     <div class="b-subline">
-                                        <a if={ghUser !== ""} class="b-who-link" href={"https://github.com/" + ghUser} target="_blank" rel="noopener">
+                                        <a if={ghUser !== "" && r.run.sourceUrl === ""} class="b-who-link" href={"https://github.com/" + ghUser} target="_blank" rel="noopener">
                                             <img if={r.run.submitterAvatar !== ""} class="gb-avatar-xs" src={r.run.submitterAvatar} alt={ghUser} width="15" height="15"/>
                                             <span>{r.run.submitter}</span>
                                         </a>
-                                        <a if={ghUser === "" && r.run.sourceUrl !== ""} class="b-src-link" href={r.run.sourceUrl} target="_blank" rel="noopener nofollow">
+                                        <a if={r.run.sourceUrl !== ""} class="b-src-link" href={r.run.sourceUrl} target="_blank" rel="noopener nofollow">
                                             {displaySourceText(r.run) + " ↗"}
                                         </a>
                                         <span if={ghUser === "" && r.run.sourceUrl === ""} class={sourceBadgeClass(r.run.sourceKind)}>{displaySourceText(r.run)}</span>
                                     </div>
-                                    <div class="b-subline mono">{r.run.measuredDay + (ghUser === "" && r.run.submitter !== "" ? " · " + r.run.submitter : "")}</div>
+                                    <div class="b-subline mono">{r.run.measuredDay + (r.run.submitter !== "" && r.run.sourceUrl !== "" ? " · " + r.run.submitter : "")}</div>
                                 </td>
                             </tr>
                         </tbody>
@@ -450,14 +502,14 @@ function displaySourceText(r: BenchRun): string {
 </template>
 
 <!-- 2. Engine Advisor (/advisor) -->
-<template fn="advisorBody(meta: CatalogMeta, modelSlug: string, gpu: string, vramBudget: i64, os: string, backend: string, cards: Vec<AdvisorCard>)">
+<template fn="advisorBody(meta: CatalogMeta, modelSlug: string, gpu: string, vramBudget: i64, os: string, backend: string, useCase: string, cards: Vec<AdvisorCard>)">
     <div class="bench-hub">
         <section class="b-hero">
             <div class="b-hero-top">
                 <div>
                     <p class="b-eyebrow">Hardware &amp; Engine Advisor</p>
                     <h1>Find the Best Inference Engine for Your Hardware</h1>
-                    <p class="b-lede">Filter by target model, GPU or VRAM budget, and OS to compare verified engines side-by-side with honest trade-offs, throughput bars, and copyable launch commands.</p>
+                    <p class="b-lede">Pick a target model, GPU or VRAM budget, OS, and workload priority. Each engine card is anchored to one consistent hardware profile — never mixing metrics across different GPUs.</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn" href="/">Full Leaderboard</a>
@@ -487,9 +539,16 @@ function displaySourceText(r: BenchRun): string {
                     <option value="">Any backend</option>
                     <option each={b of backendOptions()} value={b} selected={b === backend}>{b}</option>
                 </select>
+                <select name="use_case" aria-label="Select workload priority" data-send="">
+                    <option each={uc of useCaseOptions()} value={uc.id} selected={uc.id === useCase}>{uc.label}</option>
+                </select>
                 <button class="btn pri" type="submit">Compare</button>
             </div>
         </form>
+
+        <div if={modelSlug === "" && cards.length > 0} class="callout" role="note">
+            <p><strong>Overview across all models:</strong> Choose a specific model and GPU/VRAM above for an apples-to-apples recommendation. Cards below show each engine's strongest single-hardware anchor.</p>
+        </div>
 
         <section if={cards.length === 0} class="card b-empty">
             <h3>No runs match this exact combination yet</h3>
@@ -506,7 +565,7 @@ function displaySourceText(r: BenchRun): string {
                                 <span class={c.recommended ? "b-rank b-rank-1" : "b-rank"}>{"#" + string(c.rank)}</span>
                                 <h3>{c.engine.name}</h3>
                                 <span if={c.recommended} class="b-pill b-verified">Recommended</span>
-                                <span if={c.verifiedCount > 0} class="b-pill b-src-internal">{string(c.verifiedCount) + " verified"}</span>
+                                <span class="b-pill b-src-internal">{string(c.totalCount) + (c.totalCount === 1 ? " run" : " runs")}</span>
                             </div>
                             <p class="muted small">{c.engine.runtimeStack !== "" ? c.engine.runtimeStack : c.engine.license}</p>
                         </div>
@@ -564,8 +623,8 @@ function displaySourceText(r: BenchRun): string {
     </div>
 </template>
 
-<template fn="advisorPage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, modelSlug: string, gpu: string, vramBudget: i64, os: string, backend: string, cards: Vec<AdvisorCard>)" export>
-    {Layout.chrome("advisor", user, isAdmin, advisorBody(meta, modelSlug, gpu, vramBudget, os, backend, cards))}
+<template fn="advisorPage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, modelSlug: string, gpu: string, vramBudget: i64, os: string, backend: string, useCase: string, cards: Vec<AdvisorCard>)" export>
+    {Layout.chrome("advisor", user, isAdmin, advisorBody(meta, modelSlug, gpu, vramBudget, os, backend, useCase, cards))}
 </template>
 
 <!-- 3. CLI & Open Data Guide (/cli) -->
@@ -623,6 +682,18 @@ function displaySourceText(r: BenchRun): string {
                 </div>
             </section>
         </div>
+
+        <section class="card b-section">
+            <div class="card-in">
+                <h3>Curation Policy &amp; Provenance Tiers</h3>
+                <ul class="b-guide-list">
+                    <li><strong>Modern Active Models Only:</strong> Curated defaults focus on 2025–2026 architectures (MoE, GQA/MLA, modern dense) rather than legacy 2023 baselines.</li>
+                    <li><strong>High-Trust Primary Sources:</strong> External citations accept only official engine benchmark docs/blogs or structured multi-metric benchmark repositories with exact commands and clickable permalinks — never GitHub bug reports, narrow PR diffs, or estimated midpoints.</li>
+                    <li><strong>Transparent Provenance:</strong> <code>Attested</code> is reserved strictly for live challenge-verified CLI/<code>/monitor</code> runs; <code>Lab Run</code> marks first-party controlled same-box runs; <code>Cited</code> marks external published sources.</li>
+                    <li><strong>Apples-to-Apples Views:</strong> Hardware × Engine Matrix defaults to a single model and only awards <code>Best</code> where ≥2 engines compete; Engine Advisor anchors every card to one consistent hardware profile.</li>
+                </ul>
+            </div>
+        </section>
 
         <section class="card b-section">
             <div class="card-in">
@@ -783,11 +854,12 @@ function displaySourceText(r: BenchRun): string {
                 </section>
                 <section class="card">
                     <div class="card-in">
-                        <h3>Trust Tiers</h3>
+                        <h3>Provenance Tiers</h3>
                         <ul class="b-guide-list">
-                            <li><span class="b-pill b-verified">Verified</span> — Official hardware lab runs, cited public reports, or admin-reviewed runs.</li>
-                            <li><span class="b-pill b-attested">Attested</span> — Live challenge-verified CLI or <code>/monitor</code> run tied to a GitHub user.</li>
-                            <li><span class="b-pill b-flagged">Flagged</span> — Statistical outlier (&gt;3× verified baseline) or reported by 2+ users.</li>
+                            <li><span class="b-pill b-attested">Attested</span> — Live challenge-verified CLI or <code>/monitor</code> run tied to a GitHub account.</li>
+                            <li><span class="b-pill b-src-internal">Lab Run</span> — First-party controlled same-hardware benchmark run.</li>
+                            <li><span class="b-pill b-src-curated">Cited</span> — Official engine docs or structured public benchmark report with clickable permalink.</li>
+                            <li><span class="b-pill b-flagged">Flagged</span> — Statistical outlier (&gt;3× baseline) or reported by 2+ users.</li>
                         </ul>
                     </div>
                 </section>
@@ -881,9 +953,8 @@ function displaySourceText(r: BenchRun): string {
                 <div class="b-detail-top">
                     <div>
                         <div class="b-badges">
-                            <span class={statusBadgeClass(r.status)}>{statusLabel(r.status)}</span>
-                            <span if={r.attested} class="b-pill b-attested">Live Attested</span>
-                            <span class={sourceBadgeClass(r.sourceKind)}>{displaySourceText(r)}</span>
+                            <span class={provenanceBadgeClass(r)}>{provenanceBadgeLabel(r)}</span>
+                            <span if={r.sourceKind === "curated" && r.sourceLabel !== "" && r.sourceLabel !== "Cited"} class="b-chip">{r.sourceLabel}</span>
                             <span if={r.exactPass > 0} class="b-pill b-exact">Exact Pass</span>
                             <span if={r.exactPass < 0} class="b-pill b-removed">Gate Failed</span>
                             <span class="b-chip">{r.quant}</span>

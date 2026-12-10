@@ -308,25 +308,37 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
         db.insertAll<BenchHardware>(seedHardware(), Query.Existing.keep());
         for (const e of engines) {
             const cur = db.from<BenchEngine>().filter((it) => it.slug === e.slug).first();
-            if (cur !== undefined && (cur!.backends !== e.backends || cur!.osList !== e.osList || cur!.website !== e.website || cur!.runtimeStack !== e.runtimeStack)) {
+            if (cur !== undefined && (cur!.backends !== e.backends || cur!.osList !== e.osList || cur!.website !== e.website
+                || cur!.runtimeStack !== e.runtimeStack || cur!.pros !== e.pros || cur!.cons !== e.cons)) {
                 db.from<BenchEngine>().filter((it) => it.slug === e.slug).update(() => ({
                     backends: e.backends,
                     osList: e.osList,
                     website: e.website,
-                    runtimeStack: e.runtimeStack
+                    runtimeStack: e.runtimeStack,
+                    pros: e.pros,
+                    cons: e.cons
                 }));
             }
         }
         const seeds = seedRuns();
         db.insertAll<BenchRun>(seeds, Query.Existing.keep());
-        // Refresh seed metadata (separated workloads + provenance labels) on pre-existing seed rows without touching user runs.
+        let seedIds = new Set<string>();
+        for (const s of seeds) { seedIds.add(s.id); }
+        // Sync seed metadata & numeric metrics and prune retired static `seed:*` entries without touching user CLI/monitor runs.
+        const existingRuns = db.from<BenchRun>().rows();
+        for (const r of existingRuns) {
+            if (r.dedupHash.startsWith("seed:") && !seedIds.has(r.id)) {
+                void(db.from<BenchRun>().filter((it) => it.id === r.id).remove());
+            }
+        }
         for (const s of seeds) {
             const cur = db.from<BenchRun>().filter((it) => it.id === s.id).first();
             if (cur !== undefined) {
                 const c = cur!;
                 if (c.workload !== s.workload || c.sourceKind !== s.sourceKind || c.sourceLabel !== s.sourceLabel
                     || c.sourceUrl !== s.sourceUrl || c.engineVersion !== s.engineVersion || c.attested !== s.attested
-                    || c.submitter !== s.submitter || c.notes !== s.notes) {
+                    || c.submitter !== s.submitter || c.notes !== s.notes || c.decodeSoloX10 !== s.decodeSoloX10
+                    || c.decodeAggX10 !== s.decodeAggX10 || c.prefillX10 !== s.prefillX10 || c.ttftMs !== s.ttftMs) {
                     db.from<BenchRun>().filter((it) => it.id === s.id).update(() => ({
                         workload: s.workload,
                         sourceKind: s.sourceKind,
@@ -335,7 +347,11 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
                         engineVersion: s.engineVersion,
                         attested: s.attested,
                         submitter: s.submitter,
-                        notes: s.notes
+                        notes: s.notes,
+                        decodeSoloX10: s.decodeSoloX10,
+                        decodeAggX10: s.decodeAggX10,
+                        prefillX10: s.prefillX10,
+                        ttftMs: s.ttftMs
                     }));
                 }
             }

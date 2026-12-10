@@ -62,18 +62,20 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
     try {
         const snap = Advisor.loadSnapshot(ctx.db);
         const meta = Advisor.catalogMeta(snap);
-        expect(meta.verifiedRuns >= 120).toBe(true);
-        expect(snap.models.size >= 20).toBe(true);
-        expect(meta.models.length >= 20).toBe(true);
-        expect(meta.engines.length).toBe(10);
+        expect(meta.verifiedRuns >= 40).toBe(true);
+        expect(meta.models.length >= 6).toBe(true);
+        expect(meta.engines.length >= 7).toBe(true);
         expect(meta.allEngines.length).toBe(10);
+        expect(meta.attestedRuns).toBe(0); // Static seeds must never falsely claim live attestation!
 
-        // Referential integrity, clickable source URLs, and zero duplicate curated slots.
+        // Referential integrity, modern-only curation, clickable source URLs, and zero duplicate curated slots.
         let seenCurated = new Set<string>();
         for (const r of snap.runs) {
             expect(snap.models.has(r.modelSlug)).toBe(true);
             expect(snap.engines.has(r.engineSlug)).toBe(true);
             expect(snap.hardware.has(r.hardwareSlug)).toBe(true);
+            expect(r.attested).toBe(false);
+            expect(r.modelSlug !== "llama-2-7b" && r.modelSlug !== "llama-2-70b" && r.modelSlug !== "codellama-34b").toBe(true);
             if (r.sourceKind === "curated") {
                 expect(r.sourceUrl.startsWith("https://")).toBe(true);
                 expect(r.sourceLabel.trim() !== "").toBe(true);
@@ -82,6 +84,26 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
                 seenCurated.add(key);
             }
         }
+
+        // Matrix only awards `Best` where >=2 engines competed, and sorts multi-engine rows first.
+        const q4Rows = Advisor.filterRuns(snap, {
+            q: "", model: "qwen4-35b-a3b", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
+            os: "", backend: "", quant: "", workload: "", source: "", verifiedOnly: false, exactOnly: false,
+            allVersions: false, scope: "", sort: "solo", view: "matrix"
+        });
+        const mat = Advisor.buildMatrix(q4Rows, "solo");
+        expect(mat.rows.length > 0 && mat.rows[0].populatedCount >= 2).toBe(true);
+        for (const mr of mat.rows) {
+            if (mr.populatedCount < 2) {
+                for (const c of mr.cells) { expect(c.isBest).toBe(false); }
+            }
+        }
+
+        // Advisor withholds `Recommended` on All models and anchors single-model cards cleanly to one GPU.
+        const allAdv = Advisor.advise(snap, "", "", 0, "", "", "balanced");
+        for (const c of allAdv) { expect(c.recommended).toBe(false); }
+        const q4Adv = Advisor.advise(snap, "qwen4-35b-a3b", "", 0, "", "", "solo");
+        expect(q4Adv.length >= 2 && q4Adv[0].recommended).toBe(true);
 
         // Default view (latest version per config) returns 9,170 JSONL WITHOUT stacking older 8,569 JSONL under it.
         const latestRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=5090&sort=agg", [], b""));

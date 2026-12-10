@@ -1,99 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Multi-source curated public benchmark dataset for GizBench.
-// Every record cites a primary public report (GitHub, Hugging Face, Reddit, official engine docs)
-// with exact permalink URLs and zero duplicate configuration slots.
+// Curated public benchmark dataset for GizBench.
+// Inclusion bar:
+//   1. Modern active models only (2025-2026 architectures; zero legacy 2023 baselines).
+//   2. High-trust primary sources only: official engine benchmark docs/blogs or structured
+//      multi-metric reproducible benchmark reports with exact clickable permalink URLs.
+//      Zero GitHub bug reports, zero narrow PR micro-diffs, zero vague midpoint estimates.
+//   3. Zero duplicate configuration slots; every curated row is transparently labeled `Cited`
+//      (never `Attested` and never conflated with first-party lab runs).
 import {BenchModel, BenchHardware, BenchRun} from "./schema.giz";
 
 const CURATED_TS: i64 = 1796911200000; // 2026-12-10T14:00:00Z
 
 export function curatedModels(): Vec<BenchModel> {
     return [
-        {
-            slug: "llama-2-7b", name: "Llama-2-7B", family: "Llama", architecture: "Dense",
-            paramsTotalM: 7000, paramsActiveM: 7000, hfRepo: "meta-llama/Llama-2-7b-hf", contextMax: 4096,
-            notes: "Classic 7B dense baseline used across official llama.cpp CUDA, ROCm, Vulkan, Metal, and ExLlamaV2 hardware scoreboards.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "llama-2-70b", name: "Llama-2-70B", family: "Llama", architecture: "Dense",
-            paramsTotalM: 70000, paramsActiveM: 70000, hfRepo: "meta-llama/Llama-2-70b-hf", contextMax: 4096,
-            notes: "70B dense reference model for ultra-low-bit 24 GB GPU quantization benchmarks.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "codellama-34b", name: "CodeLlama-34B", family: "Llama", architecture: "Dense",
-            paramsTotalM: 34000, paramsActiveM: 34000, hfRepo: "codellama/CodeLlama-34b-Instruct-hf", contextMax: 16384,
-            notes: "34B dense code model benchmarked at 4.0 bpw on 24 GB consumer NVIDIA GPUs.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "llama-3.1-8b", name: "Llama-3.1-8B", family: "Llama", architecture: "Dense (GQA)",
-            paramsTotalM: 8000, paramsActiveM: 8000, hfRepo: "meta-llama/Llama-3.1-8B-Instruct", contextMax: 131072,
-            notes: "Widely deployed 8B dense model targeting entry-level 8 GB GPUs and laptops.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "qwen3-30b-a3b", name: "Qwen3-30B-A3B", family: "Qwen", architecture: "MoE (128E, top-8)",
-            paramsTotalM: 30500, paramsActiveM: 3300, hfRepo: "Qwen/Qwen3-30B-A3B", contextMax: 131072,
-            notes: "30.5B sparse MoE with 3.3B active parameters popular on consumer GPUs, Apple Silicon, and datacenter nodes.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "qwen3-coder-30b-a3b", name: "Qwen3-Coder-30B-A3B", family: "Qwen", architecture: "MoE (128E, top-8)",
-            paramsTotalM: 30500, paramsActiveM: 3300, hfRepo: "Qwen/Qwen3-Coder-30B-A3B-Instruct", contextMax: 262144,
-            notes: "Coding-specialized 30.5B MoE (3.3B active) with 256K native context.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "qwen3-8b", name: "Qwen3-8B", family: "Qwen", architecture: "Dense (GQA)",
-            paramsTotalM: 8200, paramsActiveM: 8200, hfRepo: "Qwen/Qwen3-8B", contextMax: 131072,
-            notes: "8.2B dense model used for Vulkan, CUDA, and Hopper/Ampere serving benchmarks.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "qwen3.5-35b-a3b", name: "Qwen3.5-35B-A3B", family: "Qwen", architecture: "MoE (top-8)",
-            paramsTotalM: 35000, paramsActiveM: 3000, hfRepo: "Qwen/Qwen3.5-35B-A3B", contextMax: 262144,
-            notes: "35B sparse MoE (3B active) with native MTP drafting across Vulkan and Apple Silicon MLX.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "qwen3.5-27b", name: "Qwen3.5-27B", family: "Qwen", architecture: "Dense",
-            paramsTotalM: 27000, paramsActiveM: 27000, hfRepo: "Qwen/Qwen3.5-27B", contextMax: 262144,
-            notes: "27B dense model with native Multi-Token Prediction (MTP) speculative head.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "qwen3.6-35b-a3b", name: "Qwen3.6-35B-A3B", family: "Qwen", architecture: "MoE (top-8)",
-            paramsTotalM: 35000, paramsActiveM: 3000, hfRepo: "Qwen/Qwen3.6-35B-A3B", contextMax: 262144,
-            notes: "35B sparse MoE (3B active) evaluated on Blackwell consumer GPUs and Grace Blackwell GB10.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "qwen2.5-coder-7b", name: "Qwen2.5-Coder-7B", family: "Qwen", architecture: "Dense",
-            paramsTotalM: 7600, paramsActiveM: 7600, hfRepo: "Qwen/Qwen2.5-Coder-7B-Instruct", contextMax: 131072,
-            notes: "7.6B dense coding model benchmarked on unified-memory workstations.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "gemma-3-4b-it", name: "Gemma-3-4B-IT", family: "Gemma", architecture: "Dense (Multimodal)",
-            paramsTotalM: 4300, paramsActiveM: 4300, hfRepo: "google/gemma-3-4b-it", contextMax: 131072,
-            notes: "Compact 4.3B multimodal Gemma 3 model for desktop GPUs and edge systems.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "gemma-3-27b-it", name: "Gemma-3-27B-IT", family: "Gemma", architecture: "Dense (Multimodal)",
-            paramsTotalM: 27400, paramsActiveM: 27400, hfRepo: "google/gemma-3-27b-it", contextMax: 131072,
-            notes: "27.4B flagship dense Gemma 3 model targeting 24–32 GB GPUs.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "glm-4.7-flash", name: "GLM-4.7-Flash", family: "GLM", architecture: "MoE (30B-A3B)",
-            paramsTotalM: 30000, paramsActiveM: 3000, hfRepo: "zai-org/GLM-4.7-Flash", contextMax: 131072,
-            notes: "30B sparse MoE (3B active) benchmarked in llama.cpp DGX Spark reference runs.",
-            created: CURATED_TS, updated: CURATED_TS
-        },
         {
             slug: "deepseek-r1", name: "DeepSeek-R1", family: "DeepSeek", architecture: "MoE (256E + 1 shared, top-8, MLA)",
             paramsTotalM: 671000, paramsActiveM: 37000, hfRepo: "deepseek-ai/DeepSeek-R1", contextMax: 131072,
@@ -105,54 +26,11 @@ export function curatedModels(): Vec<BenchModel> {
 
 export function curatedHardware(): Vec<BenchHardware> {
     return [
-        // NVIDIA Consumer & Laptop
-        {
-            slug: "nvidia-rtx-5090-1x-32g-linux-vulkan", os: "Linux", osVersion: "Linux", backend: "Vulkan",
-            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5090", gpuArch: "sm_120", gpuCount: 1,
-            vramPerGpuMib: 32768, vramTotalMib: 32768, cpuModel: "x86-64 Host", hostRamMib: 65536,
-            topology: "PCIe Gen5 x16 (32 GB GDDR7, Vulkan backend)", created: CURATED_TS, updated: CURATED_TS
-        },
         {
             slug: "nvidia-rtx-5090-laptop-1x-24g-windows-cuda", os: "Windows", osVersion: "Windows 11", backend: "CUDA",
             gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5090 Laptop", gpuArch: "sm_120", gpuCount: 1,
             vramPerGpuMib: 24576, vramTotalMib: 24576, cpuModel: "Mobile x86-64", hostRamMib: 65536,
             topology: "24 GB GDDR7 Laptop GPU (Windows CUDA)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "nvidia-rtx-5080-1x-16g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
-            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5080", gpuArch: "sm_120", gpuCount: 1,
-            vramPerGpuMib: 16384, vramTotalMib: 16384, cpuModel: "x86-64 Host", hostRamMib: 65536,
-            topology: "PCIe Gen5 x16 (16 GB GDDR7, 960 GB/s)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "nvidia-rtx-5070-ti-1x-16g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
-            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5070 Ti", gpuArch: "sm_120", gpuCount: 1,
-            vramPerGpuMib: 16384, vramTotalMib: 16384, cpuModel: "x86-64 Host", hostRamMib: 65536,
-            topology: "PCIe Gen5 x16 (16 GB GDDR7, 896 GB/s)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "nvidia-rtx-5060-ti-1x-16g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
-            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5060 Ti", gpuArch: "sm_120", gpuCount: 1,
-            vramPerGpuMib: 16384, vramTotalMib: 16384, cpuModel: "x86-64 Host", hostRamMib: 65536,
-            topology: "16 GB GDDR7 (Blackwell sm_120)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "nvidia-rtx-4090-1x-24g-linux-vulkan", os: "Linux", osVersion: "Linux", backend: "Vulkan",
-            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4090", gpuArch: "sm_89", gpuCount: 1,
-            vramPerGpuMib: 24576, vramTotalMib: 24576, cpuModel: "x86-64 Host", hostRamMib: 65536,
-            topology: "PCIe Gen4 x16 (24 GB GDDR6X, Vulkan backend)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "nvidia-rtx-4080-super-1x-16g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
-            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4080 SUPER", gpuArch: "sm_89", gpuCount: 1,
-            vramPerGpuMib: 16384, vramTotalMib: 16384, cpuModel: "x86-64 Host", hostRamMib: 65536,
-            topology: "PCIe Gen4 x16 (16 GB GDDR6X, 736 GB/s)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "nvidia-rtx-4070-1x-12g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
-            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4070", gpuArch: "sm_89", gpuCount: 1,
-            vramPerGpuMib: 12288, vramTotalMib: 12288, cpuModel: "x86-64 Host", hostRamMib: 32768,
-            topology: "PCIe Gen4 x16 (12 GB GDDR6X, 504 GB/s)", created: CURATED_TS, updated: CURATED_TS
         },
         {
             slug: "nvidia-rtx-4060-ti-1x-16g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
@@ -161,53 +39,16 @@ export function curatedHardware(): Vec<BenchHardware> {
             topology: "PCIe Gen4 x8 (16 GB GDDR6, 288 GB/s)", created: CURATED_TS, updated: CURATED_TS
         },
         {
-            slug: "nvidia-rtx-3090-ti-1x-24g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
-            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 3090 Ti", gpuArch: "sm_86", gpuCount: 1,
-            vramPerGpuMib: 24576, vramTotalMib: 24576, cpuModel: "x86-64 Host", hostRamMib: 65536,
-            topology: "PCIe Gen4 x16 (24 GB GDDR6X, 1,008 GB/s)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
             slug: "nvidia-rtx-3090-1x-24g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
             gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 3090", gpuArch: "sm_86", gpuCount: 1,
             vramPerGpuMib: 24576, vramTotalMib: 24576, cpuModel: "x86-64 Host", hostRamMib: 65536,
             topology: "PCIe Gen4 x16 (24 GB GDDR6X, 936 GB/s)", created: CURATED_TS, updated: CURATED_TS
         },
         {
-            slug: "nvidia-rtx-3060-1x-12g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
-            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 3060", gpuArch: "sm_86", gpuCount: 1,
-            vramPerGpuMib: 12288, vramTotalMib: 12288, cpuModel: "x86-64 Host", hostRamMib: 32768,
-            topology: "PCIe Gen4 x16 (12 GB GDDR6, 360 GB/s)", created: CURATED_TS, updated: CURATED_TS
-        },
-        // NVIDIA Workstation, Grace Blackwell & Datacenter
-        {
-            slug: "nvidia-rtx-pro-6000-blackwell-1x-96g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
-            gpuVendor: "NVIDIA", gpuModel: "NVIDIA RTX PRO 6000 Blackwell", gpuArch: "sm_120", gpuCount: 1,
-            vramPerGpuMib: 98304, vramTotalMib: 98304, cpuModel: "Workstation x86-64", hostRamMib: 262144,
-            topology: "PCIe Gen5 x16 (96 GB GDDR7 ECC, 1,792 GB/s)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
             slug: "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
             gpuVendor: "NVIDIA", gpuModel: "NVIDIA GB10 (DGX Spark)", gpuArch: "sm_121", gpuCount: 1,
             vramPerGpuMib: 131072, vramTotalMib: 131072, cpuModel: "ARM Grace (20-core)", hostRamMib: 131072,
             topology: "128 GB Unified LPDDR5x (273 GB/s, Grace Blackwell)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "nvidia-a100-1x-80g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
-            gpuVendor: "NVIDIA", gpuModel: "NVIDIA A100 (80 GB)", gpuArch: "sm_80", gpuCount: 1,
-            vramPerGpuMib: 81920, vramTotalMib: 81920, cpuModel: "Datacenter x86-64", hostRamMib: 262144,
-            topology: "80 GB HBM2e (~2.0 TB/s)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "nvidia-h100-1x-80g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
-            gpuVendor: "NVIDIA", gpuModel: "NVIDIA H100 (80 GB)", gpuArch: "sm_90a", gpuCount: 1,
-            vramPerGpuMib: 81920, vramTotalMib: 81920, cpuModel: "Datacenter x86-64", hostRamMib: 262144,
-            topology: "80 GB HBM3 (3.35 TB/s)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "nvidia-h200-1x-141g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
-            gpuVendor: "NVIDIA", gpuModel: "NVIDIA H200 (141 GB)", gpuArch: "sm_90a", gpuCount: 1,
-            vramPerGpuMib: 144384, vramTotalMib: 144384, cpuModel: "Datacenter x86-64", hostRamMib: 524288,
-            topology: "141 GB HBM3e (4.8 TB/s)", created: CURATED_TS, updated: CURATED_TS
         },
         {
             slug: "nvidia-h200-8x-1128g-linux-cuda", os: "Linux", osVersion: "Linux", backend: "CUDA",
@@ -227,114 +68,16 @@ export function curatedHardware(): Vec<BenchHardware> {
             vramPerGpuMib: 196608, vramTotalMib: 1572864, cpuModel: "Datacenter x86-64", hostRamMib: 2097152,
             topology: "8× NVLink5 B200 (1.5 TB HBM3e total)", created: CURATED_TS, updated: CURATED_TS
         },
-        // AMD ROCm/HIP & Vulkan
-        {
-            slug: "amd-instinct-mi355x-1x-288g-linux-hip", os: "Linux", osVersion: "Ubuntu 24.04", backend: "ROCm/HIP",
-            gpuVendor: "AMD", gpuModel: "AMD Instinct MI355X", gpuArch: "gfx950", gpuCount: 1,
-            vramPerGpuMib: 294912, vramTotalMib: 294912, cpuModel: "AMD EPYC", hostRamMib: 1048576,
-            topology: "288 GB HBM3e (CDNA 4, ROCm)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "amd-instinct-mi300x-1x-192g-linux-hip", os: "Linux", osVersion: "Linux", backend: "ROCm/HIP",
-            gpuVendor: "AMD", gpuModel: "AMD Instinct MI300X", gpuArch: "gfx942", gpuCount: 1,
-            vramPerGpuMib: 196608, vramTotalMib: 196608, cpuModel: "AMD EPYC", hostRamMib: 1048576,
-            topology: "192 GB HBM3 (5.3 TB/s, CDNA 3)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "amd-radeon-pro-w7900-1x-48g-linux-hip", os: "Linux", osVersion: "Linux", backend: "ROCm/HIP",
-            gpuVendor: "AMD", gpuModel: "AMD Radeon PRO W7900", gpuArch: "gfx1100", gpuCount: 1,
-            vramPerGpuMib: 49152, vramTotalMib: 49152, cpuModel: "x86-64 Workstation", hostRamMib: 131072,
-            topology: "48 GB GDDR6 ECC (RDNA 3, 864 GB/s)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "amd-radeon-rx-7900-xtx-1x-24g-linux-hip", os: "Linux", osVersion: "Linux", backend: "ROCm/HIP",
-            gpuVendor: "AMD", gpuModel: "AMD Radeon RX 7900 XTX", gpuArch: "gfx1100", gpuCount: 1,
-            vramPerGpuMib: 24576, vramTotalMib: 24576, cpuModel: "x86-64 Host", hostRamMib: 65536,
-            topology: "24 GB GDDR6 (960 GB/s, ROCm/HIP)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "amd-radeon-rx-7900-xtx-1x-24g-linux-vulkan", os: "Linux", osVersion: "Linux", backend: "Vulkan",
-            gpuVendor: "AMD", gpuModel: "AMD Radeon RX 7900 XTX", gpuArch: "gfx1100", gpuCount: 1,
-            vramPerGpuMib: 24576, vramTotalMib: 24576, cpuModel: "x86-64 Host", hostRamMib: 65536,
-            topology: "24 GB GDDR6 (960 GB/s, Vulkan backend)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "amd-radeon-rx-9070-xt-1x-16g-linux-hip", os: "Linux", osVersion: "Linux", backend: "ROCm/HIP",
-            gpuVendor: "AMD", gpuModel: "AMD Radeon RX 9070 XT", gpuArch: "gfx1201", gpuCount: 1,
-            vramPerGpuMib: 16384, vramTotalMib: 16384, cpuModel: "x86-64 Host", hostRamMib: 65536,
-            topology: "16 GB GDDR6 (RDNA 4, ROCm/HIP)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "amd-radeon-rx-9070-xt-1x-16g-linux-vulkan", os: "Linux", osVersion: "Linux", backend: "Vulkan",
-            gpuVendor: "AMD", gpuModel: "AMD Radeon RX 9070 XT", gpuArch: "gfx1201", gpuCount: 1,
-            vramPerGpuMib: 16384, vramTotalMib: 16384, cpuModel: "x86-64 Host", hostRamMib: 65536,
-            topology: "16 GB GDDR6 (RDNA 4, Vulkan backend)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "amd-radeon-rx-6650-xt-1x-8g-windows-vulkan", os: "Windows", osVersion: "Windows 11", backend: "Vulkan",
-            gpuVendor: "AMD", gpuModel: "AMD Radeon RX 6650 XT", gpuArch: "gfx1032", gpuCount: 1,
-            vramPerGpuMib: 8192, vramTotalMib: 8192, cpuModel: "x86-64 Desktop", hostRamMib: 32768,
-            topology: "8 GB GDDR6 (RDNA 2, Windows Vulkan)", created: CURATED_TS, updated: CURATED_TS
-        },
-        // Apple Silicon (M1–M5 Metal)
-        {
-            slug: "apple-m5-ultra-1x-96g-macos-metal", os: "macOS", osVersion: "macOS 26", backend: "Metal",
-            gpuVendor: "Apple", gpuModel: "Apple M5 Ultra", gpuArch: "apple11", gpuCount: 1,
-            vramPerGpuMib: 98304, vramTotalMib: 98304, cpuModel: "Apple M5 Ultra (80-core GPU)", hostRamMib: 98304,
-            topology: "96 GB Unified Memory (Metal)", created: CURATED_TS, updated: CURATED_TS
-        },
         {
             slug: "apple-m5-max-1x-128g-macos-metal", os: "macOS", osVersion: "macOS 26", backend: "Metal",
             gpuVendor: "Apple", gpuModel: "Apple M5 Max", gpuArch: "apple11", gpuCount: 1,
             vramPerGpuMib: 131072, vramTotalMib: 131072, cpuModel: "Apple M5 Max (40-core GPU)", hostRamMib: 131072,
             topology: "128 GB Unified Memory (Metal)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "apple-m4-max-1x-64g-macos-metal", os: "macOS", osVersion: "macOS 15", backend: "Metal",
-            gpuVendor: "Apple", gpuModel: "Apple M4 Max", gpuArch: "apple10", gpuCount: 1,
-            vramPerGpuMib: 65536, vramTotalMib: 65536, cpuModel: "Apple M4 Max (40-core GPU)", hostRamMib: 65536,
-            topology: "64 GB Unified Memory (546 GB/s, Metal)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "apple-m4-pro-1x-24g-macos-metal", os: "macOS", osVersion: "macOS 26", backend: "Metal",
-            gpuVendor: "Apple", gpuModel: "Apple M4 Pro", gpuArch: "apple10", gpuCount: 1,
-            vramPerGpuMib: 24576, vramTotalMib: 24576, cpuModel: "Apple M4 Pro (16-core GPU)", hostRamMib: 24576,
-            topology: "24 GB Unified Memory (273 GB/s, Metal)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "apple-m3-ultra-1x-512g-macos-metal", os: "macOS", osVersion: "macOS 15", backend: "Metal",
-            gpuVendor: "Apple", gpuModel: "Apple M3 Ultra", gpuArch: "apple9", gpuCount: 1,
-            vramPerGpuMib: 524288, vramTotalMib: 524288, cpuModel: "Apple M3 Ultra (80-core GPU)", hostRamMib: 524288,
-            topology: "512 GB Unified Memory (819 GB/s, Metal)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "apple-m3-pro-1x-36g-macos-metal", os: "macOS", osVersion: "macOS 15", backend: "Metal",
-            gpuVendor: "Apple", gpuModel: "Apple M3 Pro", gpuArch: "apple9", gpuCount: 1,
-            vramPerGpuMib: 36864, vramTotalMib: 36864, cpuModel: "Apple M3 Pro", hostRamMib: 36864,
-            topology: "36 GB Unified Memory (150 GB/s, Metal)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "apple-m2-ultra-1x-192g-macos-metal", os: "macOS", osVersion: "macOS 15", backend: "Metal",
-            gpuVendor: "Apple", gpuModel: "Apple M2 Ultra", gpuArch: "apple8", gpuCount: 1,
-            vramPerGpuMib: 196608, vramTotalMib: 196608, cpuModel: "Apple M2 Ultra (76-core GPU)", hostRamMib: 196608,
-            topology: "192 GB Unified Memory (800 GB/s, Metal)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "apple-m2-max-1x-64g-macos-metal", os: "macOS", osVersion: "macOS 15", backend: "Metal",
-            gpuVendor: "Apple", gpuModel: "Apple M2 Max", gpuArch: "apple8", gpuCount: 1,
-            vramPerGpuMib: 65536, vramTotalMib: 65536, cpuModel: "Apple M2 Max", hostRamMib: 65536,
-            topology: "64 GB Unified Memory (400 GB/s, Metal)", created: CURATED_TS, updated: CURATED_TS
-        },
-        {
-            slug: "apple-m1-max-1x-32g-macos-metal", os: "macOS", osVersion: "macOS 15", backend: "Metal",
-            gpuVendor: "Apple", gpuModel: "Apple M1 Max", gpuArch: "apple7", gpuCount: 1,
-            vramPerGpuMib: 32768, vramTotalMib: 32768, cpuModel: "Apple M1 Max (32-core GPU)", hostRamMib: 32768,
-            topology: "32 GB Unified Memory (400 GB/s, Metal)", created: CURATED_TS, updated: CURATED_TS
         }
     ];
 }
 
-function cr(
+function cited(
     id: string, modelSlug: string, engineSlug: string, hardwareSlug: string, engineVersion: string,
     quant: string, kvFormat: string, draftMethod: string, workload: string,
     promptTokens: i64, outputTokens: i64, contextLen: i64, slots: i64,
@@ -354,486 +97,128 @@ function cr(
 }
 
 export function curatedRuns(): Vec<BenchRun> {
-    const lcCudaUrl = "https://github.com/ggml-org/llama.cpp/discussions/15013";
-    const lcHipUrl = "https://github.com/ggml-org/llama.cpp/discussions/15021";
-    const lcVkUrl = "https://github.com/ggml-org/llama.cpp/discussions/10879";
-    const lcMetalUrl = "https://github.com/ggml-org/llama.cpp/discussions/4167";
     const lcSparkUrl = "https://github.com/ggml-org/llama.cpp/blob/master/benches/dgx-spark/dgx-spark.md";
-    const exlUrl = "https://github.com/turboderp-org/exllamav2#performance";
     const unslothQ4Url = "https://unsloth.ai/docs/models/qwen4";
     const sparkRepoUrl = "https://github.com/tonyd2wild/Qwen4-35B-A3B-DGX-Spark";
-    const redditQ4Url = "https://www.reddit.com/r/LocalLLaMA/comments/1ygtn9k/";
     const trtDsR1Url = "https://github.com/NVIDIA/TensorRT-LLM/blob/main/docs/source/blogs/Best_perf_practice_on_DeepSeek-R1_in_TensorRT-LLM.md";
     const trtDsR1LatUrl = "https://github.com/NVIDIA/TensorRT-LLM/blob/main/docs/source/blogs/tech_blog/blog01_Pushing_Latency_Boundaries_Optimizing_DeepSeek-R1_Performance_on_NVIDIA_B200_GPUs.md";
     const trtGptOssUrl = "https://github.com/NVIDIA/TensorRT-LLM/blob/main/docs/source/blogs/tech_blog/blog09_Deploying_GPT_OSS_on_TRTLLM.md";
-    const mlxMtpUrl = "https://github.com/ml-explore/mlx-lm/pull/990";
-    const hfQ4Disc70 = "https://huggingface.co/Qwen/Qwen4-35B-A3B/discussions/70";
-    const lcBenchCmd = "llama-bench -m llama-2-7b.Q4_0.gguf -p 512 -n 128";
 
     return [
-        // ---- Official llama.cpp CUDA Scoreboard (Llama-2-7B Q4_0, pp512 / tg128) ----
-        cr("cur-lc-l2-7b-5090-cuda", "llama-2-7b", "llama.cpp", "nvidia-rtx-5090-1x-32g-linux-cuda", "8cf6b42",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 2900, 2900, 140734, 0, 4200,
-            lcBenchCmd, "Official llama.cpp CUDA scoreboard (pp512: 14,073.4 tok/s, tg128: 290.0 tok/s).",
-            "@totaldev", "GitHub", lcCudaUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-pro6000-cuda", "llama-2-7b", "llama.cpp", "nvidia-rtx-pro-6000-blackwell-1x-96g-linux-cuda", "79c1160",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 2742, 2742, 148546, 0, 4200,
-            lcBenchCmd, "Official llama.cpp CUDA scoreboard on RTX PRO 6000 Blackwell 96 GB (pp512: 14,854.6 tok/s, tg128: 274.2 tok/s).",
-            "@Tom94", "GitHub", lcCudaUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-h100-cuda", "llama-2-7b", "llama.cpp", "nvidia-h100-1x-80g-linux-cuda", "5143fa8",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 2678, 2678, 99183, 0, 4200,
-            lcBenchCmd, "Official llama.cpp CUDA scoreboard on H100 80 GB HBM3 (pp512: 9,918.3 tok/s, tg128: 267.8 tok/s).",
-            "@Hedede", "GitHub", lcCudaUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-a100-cuda", "llama-2-7b", "llama.cpp", "nvidia-a100-1x-80g-linux-cuda", "5143fa8",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1909, 1909, 48495, 0, 4200,
-            lcBenchCmd, "Official llama.cpp CUDA scoreboard on A100 80 GB HBM2e (pp512: 4,849.5 tok/s, tg128: 190.9 tok/s).",
-            "@Hedede", "GitHub", lcCudaUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-4090-cuda", "llama-2-7b", "llama.cpp", "nvidia-rtx-4090-1x-24g-linux-cuda", "2241453",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1862, 1862, 119927, 0, 4200,
-            lcBenchCmd, "Official llama.cpp CUDA scoreboard on RTX 4090 24 GB (pp512: 11,992.7 tok/s, tg128: 186.2 tok/s).",
-            "@lhl", "GitHub", lcCudaUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-5080-cuda", "llama-2-7b", "llama.cpp", "nvidia-rtx-5080-1x-16g-linux-cuda", "8a4280c",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1820, 1820, 82974, 0, 4200,
-            lcBenchCmd, "Official llama.cpp CUDA scoreboard on RTX 5080 16 GB (pp512: 8,297.4 tok/s, tg128: 182.0 tok/s).",
-            "@Hedede", "GitHub", lcCudaUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-5070ti-cuda", "llama-2-7b", "llama.cpp", "nvidia-rtx-5070-ti-1x-16g-linux-cuda", "933414c",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1769, 1769, 69524, 0, 4200,
-            lcBenchCmd, "Official llama.cpp CUDA scoreboard on RTX 5070 Ti 16 GB (pp512: 6,952.4 tok/s, tg128: 176.9 tok/s).",
-            "@TinyServal", "GitHub", lcCudaUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-3090-cuda", "llama-2-7b", "llama.cpp", "nvidia-rtx-3090-1x-24g-linux-cuda", "c76b420",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1582, 1582, 51747, 0, 4200,
-            lcBenchCmd, "Official llama.cpp CUDA scoreboard on RTX 3090 24 GB (pp512: 5,174.7 tok/s, tg128: 158.2 tok/s).",
-            "@m18coppola", "GitHub", lcCudaUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-4080s-cuda", "llama-2-7b", "llama.cpp", "nvidia-rtx-4080-super-1x-16g-linux-cuda", "81086cd",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1483, 1483, 81252, 0, 4200,
-            lcBenchCmd, "Official llama.cpp CUDA scoreboard on RTX 4080 SUPER 16 GB (pp512: 8,125.2 tok/s, tg128: 148.3 tok/s).",
-            "@zacharyarnaise", "GitHub", lcCudaUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-4070tis-cuda", "llama-2-7b", "llama.cpp", "nvidia-rtx-4070-ti-super-1x-16g-linux-cuda", "9c35706",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1323, 1323, 69245, 0, 4200,
-            lcBenchCmd, "Official llama.cpp CUDA scoreboard on RTX 4070 Ti SUPER 16 GB (pp512: 6,924.5 tok/s, tg128: 132.3 tok/s).",
-            "@Ristovski", "GitHub", lcCudaUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-5060ti-cuda", "llama-2-7b", "llama.cpp", "nvidia-rtx-5060-ti-1x-16g-linux-cuda", "89d10295",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 909, 909, 37373, 0, 4200,
-            lcBenchCmd, "Official llama.cpp CUDA scoreboard on RTX 5060 Ti 16 GB (pp512: 3,737.3 tok/s, tg128: 90.9 tok/s).",
-            "@mike-llamacpp", "GitHub", lcCudaUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-3060-cuda", "llama-2-7b", "llama.cpp", "nvidia-rtx-3060-1x-12g-linux-cuda", "baa9255",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 756, 756, 21375, 0, 4200,
-            lcBenchCmd, "Official llama.cpp CUDA scoreboard on RTX 3060 12 GB (pp512: 2,137.5 tok/s, tg128: 75.6 tok/s).",
-            "@QuantiusBenignus", "GitHub", lcCudaUrl, "2025-08-01"),
-
-        // ---- Official llama.cpp AMD ROCm/HIP Scoreboard (Llama-2-7B Q4_0) ----
-        cr("cur-lc-l2-7b-mi300x-hip", "llama-2-7b", "llama.cpp", "amd-instinct-mi300x-1x-192g-linux-hip", "ee3a9fc",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 2329, 2329, 114764, 0, 4200,
-            lcBenchCmd, "Official llama.cpp ROCm/HIP scoreboard on AMD Instinct MI300X 192 GB (pp512: 11,476.4 tok/s, tg128: 232.9 tok/s).",
-            "@yeahdongcn", "GitHub", lcHipUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-7900xtx-hip", "llama-2-7b", "llama.cpp", "amd-radeon-rx-7900-xtx-1x-24g-linux-hip", "2f0c2db",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1671, 1671, 35523, 0, 4200,
-            lcBenchCmd, "Official llama.cpp ROCm/HIP scoreboard on AMD RX 7900 XTX 24 GB (pp512: 3,552.3 tok/s, tg128: 167.1 tok/s).",
-            "@Diablo-D3", "GitHub", lcHipUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-w7900-hip", "llama-2-7b", "llama.cpp", "amd-radeon-pro-w7900-1x-48g-linux-hip", "8160b38",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1212, 1212, 32132, 0, 4200,
-            lcBenchCmd, "Official llama.cpp ROCm/HIP scoreboard on AMD Radeon PRO W7900 48 GB (pp512: 3,213.2 tok/s, tg128: 121.2 tok/s).",
-            "@65a", "GitHub", lcHipUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-9070xt-hip", "llama-2-7b", "llama.cpp", "amd-radeon-rx-9070-xt-1x-16g-linux-hip", "583cb83",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1013, 1013, 50552, 0, 4200,
-            lcBenchCmd, "Official llama.cpp ROCm/HIP scoreboard on AMD RX 9070 XT 16 GB (pp512: 5,055.2 tok/s, tg128: 101.3 tok/s).",
-            "@Hadrianneue", "GitHub", lcHipUrl, "2025-08-01"),
-
-        // ---- Official llama.cpp Vulkan Scoreboard (Llama-2-7B Q4_0) ----
-        cr("cur-lc-l2-7b-5090-vk", "llama-2-7b", "llama.cpp", "nvidia-rtx-5090-1x-32g-linux-vulkan", "ca71fb9",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 2636, 2636, 103816, 0, 4200,
-            lcBenchCmd, "Official llama.cpp Vulkan scoreboard on RTX 5090 32 GB (pp512: 10,381.6 tok/s, tg128: 263.6 tok/s).",
-            "llama.cpp Vulkan", "GitHub", lcVkUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-4090-vk", "llama-2-7b", "llama.cpp", "nvidia-rtx-4090-1x-24g-linux-vulkan", "4ae88d0",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1880, 1880, 94520, 0, 4200,
-            lcBenchCmd, "Official llama.cpp Vulkan scoreboard on RTX 4090 24 GB (pp512: 9,452.0 tok/s, tg128: 188.0 tok/s).",
-            "llama.cpp Vulkan", "GitHub", lcVkUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-7900xtx-vk", "llama-2-7b", "llama.cpp", "amd-radeon-rx-7900-xtx-1x-24g-linux-vulkan", "304665f",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1826, 1826, 37270, 0, 4200,
-            lcBenchCmd, "Official llama.cpp Vulkan scoreboard on AMD RX 7900 XTX 24 GB (pp512: 3,727.0 tok/s, tg128: 182.6 tok/s — outpaces ROCm).",
-            "llama.cpp Vulkan", "GitHub", lcVkUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-9070xt-vk", "llama-2-7b", "llama.cpp", "amd-radeon-rx-9070-xt-1x-16g-linux-vulkan", "e5cd6e3",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1385, 1385, 60062, 0, 4200,
-            lcBenchCmd, "Official llama.cpp Vulkan scoreboard on AMD RX 9070 XT 16 GB (pp512: 6,006.2 tok/s, tg128: 138.5 tok/s — outpaces ROCm).",
-            "llama.cpp Vulkan", "GitHub", lcVkUrl, "2025-08-01"),
-
-        // ---- Official llama.cpp Apple Silicon Metal Scoreboard (Llama-2-7B Q4_0) ----
-        cr("cur-lc-l2-7b-m5ultra-metal", "llama-2-7b", "llama.cpp", "apple-m5-ultra-1x-96g-macos-metal", "c1d0e7a",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1791, 1791, 49447, 0, 4200,
-            lcBenchCmd, "Official llama.cpp Apple Silicon Metal scoreboard on M5 Ultra 80-core GPU (pp512: 4,944.7 tok/s, tg128: 179.1 tok/s).",
-            "llama.cpp Metal", "GitHub", lcMetalUrl, "2026-06-01"),
-        cr("cur-lc-l2-7b-m5max-metal", "llama-2-7b", "llama.cpp", "apple-m5-max-1x-128g-macos-metal", "c1d0e7a",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1199, 1199, 32200, 0, 4200,
-            lcBenchCmd, "Official llama.cpp Apple Silicon Metal scoreboard on M5 Max 40-core GPU (pp512: 3,220.0 tok/s, tg128: 119.9 tok/s).",
-            "llama.cpp Metal", "GitHub", lcMetalUrl, "2026-06-01"),
-        cr("cur-lc-l2-7b-m2ultra-metal", "llama-2-7b", "llama.cpp", "apple-m2-ultra-1x-192g-macos-metal", "8e672ef",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 943, 943, 12385, 0, 4200,
-            lcBenchCmd, "Official llama.cpp Apple Silicon Metal scoreboard on M2 Ultra 76-core GPU (pp512: 1,238.5 tok/s, tg128: 94.3 tok/s).",
-            "llama.cpp Metal", "GitHub", lcMetalUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-m3ultra-metal", "llama-2-7b", "llama.cpp", "apple-m3-ultra-1x-512g-macos-metal", "8e672ef",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 921, 921, 14712, 0, 4200,
-            lcBenchCmd, "Official llama.cpp Apple Silicon Metal scoreboard on M3 Ultra 80-core GPU (pp512: 1,471.2 tok/s, tg128: 92.1 tok/s).",
-            "llama.cpp Metal", "GitHub", lcMetalUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-m4max-metal", "llama-2-7b", "llama.cpp", "apple-m4-max-1x-64g-macos-metal", "8e672ef",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 831, 831, 8857, 0, 4200,
-            lcBenchCmd, "Official llama.cpp Apple Silicon Metal scoreboard on M4 Max 40-core GPU (pp512: 885.7 tok/s, tg128: 83.1 tok/s).",
-            "llama.cpp Metal", "GitHub", lcMetalUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-m1max-metal", "llama-2-7b", "llama.cpp", "apple-m1-max-1x-32g-macos-metal", "8e672ef",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 612, 612, 5301, 0, 4200,
-            lcBenchCmd, "Official llama.cpp Apple Silicon Metal scoreboard on M1 Max 32-core GPU (pp512: 530.1 tok/s, tg128: 61.2 tok/s).",
-            "llama.cpp Metal", "GitHub", lcMetalUrl, "2025-08-01"),
-        cr("cur-lc-l2-7b-m4pro-metal", "llama-2-7b", "llama.cpp", "apple-m4-pro-1x-48g-macos-metal", "8e672ef",
-            "Q4_0", "F16", "none", "solo-ar", 512, 128, 4096, 1, 507, 507, 4398, 0, 4200,
-            lcBenchCmd, "Official llama.cpp Apple Silicon Metal scoreboard on M4 Pro 20-core GPU (pp512: 439.8 tok/s, tg128: 50.7 tok/s).",
-            "llama.cpp Metal", "GitHub", lcMetalUrl, "2025-08-01"),
-
-        // ---- Official llama.cpp NVIDIA DGX Spark GB10 Multi-Model Benchmarks ----
-        cr("cur-lc-gptoss20-gb10-solo", "gpt-oss-20b", "llama.cpp", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "b7946 (3795cc1e8)",
+        // ---- Official llama.cpp DGX Spark GB10 (gpt-oss-20b & gpt-oss-120b) ----
+        cited("cur-lc-gptoss20-gb10-solo", "gpt-oss-20b", "llama.cpp", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "b7946 (3795cc1e8)",
             "MXFP4", "F16", "none", "solo-ar", 2048, 128, 32768, 1, 834, 834, 45058, 0, 12300,
             "llama-bench -m gpt-oss-20b-MXFP4.gguf -fa 1 -p 2048 -n 128",
             "Official llama.cpp NVIDIA DGX Spark GB10 benchmark (pp2048: 4,505.8 tok/s, tg128: 83.4 tok/s, CUDA 13.0).",
-            "llama.cpp DGX Spark", "GitHub", lcSparkUrl, "2026-02-05"),
-        cr("cur-lc-gptoss20-gb10-c32", "gpt-oss-20b", "llama.cpp", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "b7946 (3795cc1e8)",
+            "llama.cpp Docs", "Official Docs", lcSparkUrl, "2026-02-05"),
+        cited("cur-lc-gptoss20-gb10-c32", "gpt-oss-20b", "llama.cpp", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "b7946 (3795cc1e8)",
             "MXFP4", "F16", "none", "parallel-32x", 512, 128, 32768, 32, 213, 6815, 0, 0, 16384,
             "llama-batched-bench -m gpt-oss-20b-MXFP4.gguf -np 32 -p 512 -n 128",
             "Official llama.cpp NVIDIA DGX Spark GB10 32x batched benchmark (681.5 tok/s agg, 21.3 tok/s/stream).",
-            "llama.cpp DGX Spark", "GitHub", lcSparkUrl, "2026-02-05"),
-        cr("cur-lc-gptoss120-gb10-solo", "gpt-oss-120b", "llama.cpp", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "b7946 (3795cc1e8)",
+            "llama.cpp Docs", "Official Docs", lcSparkUrl, "2026-02-05"),
+        cited("cur-lc-gptoss120-gb10-solo", "gpt-oss-120b", "llama.cpp", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "b7946 (3795cc1e8)",
             "MXFP4", "F16", "none", "solo-ar", 2048, 128, 32768, 1, 587, 587, 24439, 0, 60436,
             "llama-bench -m gpt-oss-120b-MXFP4.gguf -fa 1 -p 2048 -n 128",
             "Official llama.cpp NVIDIA DGX Spark GB10 120B benchmark (59.02 GiB weights, pp2048: 2,443.9 tok/s, tg128: 58.7 tok/s).",
-            "llama.cpp DGX Spark", "GitHub", lcSparkUrl, "2026-02-05"),
-        cr("cur-lc-q3coder30-gb10-solo", "qwen3-coder-30b-a3b", "llama.cpp", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "b7946 (3795cc1e8)",
-            "Q8_0", "F16", "none", "solo-ar", 2048, 128, 32768, 1, 611, 611, 29870, 0, 30976,
-            "llama-bench -m Qwen3-Coder-30B-A3B-Q8_0.gguf -fa 1 -p 2048 -n 128",
-            "Official llama.cpp NVIDIA DGX Spark GB10 benchmark (30.25 GiB Q8_0, pp2048: 2,987.0 tok/s, tg128: 61.1 tok/s).",
-            "llama.cpp DGX Spark", "GitHub", lcSparkUrl, "2026-02-05"),
-        cr("cur-lc-q25coder7-gb10-solo", "qwen2.5-coder-7b", "llama.cpp", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "b7946 (3795cc1e8)",
-            "Q8_0", "F16", "none", "solo-ar", 2048, 128, 32768, 1, 294, 294, 22503, 0, 7721,
-            "llama-bench -m Qwen2.5-Coder-7B-Q8_0.gguf -fa 1 -p 2048 -n 128",
-            "Official llama.cpp NVIDIA DGX Spark GB10 benchmark (7.54 GiB Q8_0, pp2048: 2,250.3 tok/s, tg128: 29.4 tok/s).",
-            "llama.cpp DGX Spark", "GitHub", lcSparkUrl, "2026-02-05"),
-        cr("cur-lc-gemma3-4b-gb10-solo", "gemma-3-4b-it", "llama.cpp", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "b7946 (3795cc1e8)",
-            "Q4_0", "F16", "none", "solo-ar", 2048, 128, 32768, 1, 811, 811, 59487, 0, 2406,
-            "llama-bench -m gemma-3-4b-it-Q4_0.gguf -fa 1 -p 2048 -n 128",
-            "Official llama.cpp NVIDIA DGX Spark GB10 benchmark (2.35 GiB Q4_0, pp2048: 5,948.7 tok/s, tg128: 81.1 tok/s).",
-            "llama.cpp DGX Spark", "GitHub", lcSparkUrl, "2026-02-05"),
-        cr("cur-lc-glm47f-gb10-solo", "glm-4.7-flash", "llama.cpp", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "b7946 (3795cc1e8)",
-            "Q8_0", "F16", "none", "solo-ar", 2048, 128, 32768, 1, 487, 487, 23642, 0, 30362,
-            "llama-bench -m GLM-4.7-Flash-Q8_0.gguf -fa 1 -p 2048 -n 128",
-            "Official llama.cpp NVIDIA DGX Spark GB10 benchmark (29.65 GiB Q8_0, pp2048: 2,364.2 tok/s, tg128: 48.7 tok/s).",
-            "llama.cpp DGX Spark", "GitHub", lcSparkUrl, "2026-02-05"),
+            "llama.cpp Docs", "Official Docs", lcSparkUrl, "2026-02-05"),
 
-        // ---- llama.cpp Vulkan & Metal Qwen3 / Qwen3.5 / Qwen3.6 PR Benchmarks ----
-        cr("cur-lc-q3-30b-5090-vk", "qwen3-30b-a3b", "llama.cpp", "nvidia-rtx-5090-1x-32g-linux-vulkan", "PR #34011",
-            "Q4_K_M", "F16", "none", "solo-ar", 512, 128, 8192, 1, 3774, 3774, 0, 0, 19000,
-            "llama-bench -m Qwen3-30B-A3B-Q4_K_M.gguf",
-            "llama.cpp Vulkan command-buffer replay PR #34011 on RTX 5090 (377.4 tok/s vs 364.6 replay off).",
-            "llama.cpp PR #34011", "GitHub", "https://github.com/ggml-org/llama.cpp/pull/34011", "2026-11-20"),
-        cr("cur-lc-q3-8b-5090-vk", "qwen3-8b", "llama.cpp", "nvidia-rtx-5090-1x-32g-linux-vulkan", "PR #34011",
-            "Q4_K_M", "F16", "none", "solo-ar", 512, 128, 8192, 1, 2609, 2609, 0, 0, 5600,
-            "llama-bench -m Qwen3-8B-Q4_K_M.gguf",
-            "llama.cpp Vulkan command-buffer replay PR #34011 on RTX 5090 (260.9 tok/s).",
-            "llama.cpp PR #34011", "GitHub", "https://github.com/ggml-org/llama.cpp/pull/34011", "2026-11-20"),
-        cr("cur-lc-q36-35b-5090-vk", "qwen3.6-35b-a3b", "llama.cpp", "nvidia-rtx-5090-1x-32g-linux-vulkan", "PR #34011",
-            "UD-Q3_K_M", "F16", "none", "solo-ar", 512, 128, 8192, 1, 2774, 2774, 0, 0, 18000,
-            "llama-bench -m Qwen3.6-35B-A3B-UD-Q3_K_M.gguf",
-            "llama.cpp Vulkan command-buffer replay PR #34011 on RTX 5090 (277.4 tok/s).",
-            "llama.cpp PR #34011", "GitHub", "https://github.com/ggml-org/llama.cpp/pull/34011", "2026-11-20"),
-        cr("cur-lc-q35-35b-5090-vk", "qwen3.5-35b-a3b", "llama.cpp", "nvidia-rtx-5090-1x-32g-linux-vulkan", "PR #33745",
-            "Q4_K_M", "F16", "none", "solo-ar", 512, 128, 8192, 1, 2519, 2519, 0, 0, 21000,
-            "llama-bench -m Qwen3.5-35B-A3B-Q4_K_M.gguf",
-            "llama.cpp Vulkan fused MoE expert kernel PR #33745 on RTX 5090 (251.9 tok/s).",
-            "llama.cpp PR #33745", "GitHub", "https://github.com/ggml-org/llama.cpp/pull/33745", "2026-11-15"),
-        cr("cur-lc-q35-35b-5090-vk-nv4", "qwen3.5-35b-a3b", "llama.cpp", "nvidia-rtx-5090-1x-32g-linux-vulkan", "PR #33745",
-            "NVFP4", "F16", "none", "solo-ar", 512, 128, 8192, 1, 2288, 2288, 0, 0, 20000,
-            "llama-bench -m Qwen3.5-35B-A3B-NVFP4.gguf",
-            "llama.cpp Vulkan fused MoE expert kernel PR #33745 on RTX 5090 (228.8 tok/s, +10.1% vs baseline).",
-            "llama.cpp PR #33745", "GitHub", "https://github.com/ggml-org/llama.cpp/pull/33745", "2026-11-15"),
-        cr("cur-lc-q3-30b-m3pro-metal", "qwen3-30b-a3b", "llama.cpp", "apple-m3-pro-1x-36g-macos-metal", "PR #23440",
-            "Q6_K", "F16", "none", "solo-ar", 512, 128, 8192, 1, 419, 419, 0, 0, 24166,
-            "llama-bench -m Qwen3-30B-A3B-Q6_K.gguf",
-            "llama.cpp Metal baseline on Apple M3 Pro 36 GB (41.9 tok/s, 23.6 GiB RAM).",
-            "llama.cpp PR #23440", "GitHub", "https://github.com/ggml-org/llama.cpp/pull/23440", "2026-09-01"),
-
-        // ---- ExLlamaV2 Official & Community Benchmarks ----
-        cr("cur-exl-l2-7b-4090", "llama-2-7b", "exllamav2", "nvidia-rtx-4090-1x-24g-linux-cuda", "v0.2",
-            "EXL2 4.0bpw", "F16", "none", "solo-ar", 512, 128, 4096, 1, 2110, 2110, 0, 0, 4800,
-            "python test_inference.py -m Llama-2-7B-EXL2-4.0bpw",
-            "Official ExLlamaV2 README benchmark on RTX 4090 24 GB (211 tok/s at 4.0 bpw).",
-            "turboderp-org", "GitHub", exlUrl, "2025-06-01"),
-        cr("cur-exl-l2-7b-3090ti", "llama-2-7b", "exllamav2", "nvidia-rtx-3090-ti-1x-24g-linux-cuda", "v0.2",
-            "EXL2 4.0bpw", "F16", "none", "solo-ar", 512, 128, 4096, 1, 1850, 1850, 0, 0, 4800,
-            "python test_inference.py -m Llama-2-7B-EXL2-4.0bpw",
-            "Official ExLlamaV2 README benchmark on RTX 3090 Ti 24 GB (185 tok/s at 4.0 bpw).",
-            "turboderp-org", "GitHub", exlUrl, "2025-06-01"),
-        cr("cur-exl-cl34-4090", "codellama-34b", "exllamav2", "nvidia-rtx-4090-1x-24g-linux-cuda", "v0.2",
-            "EXL2 4.0bpw", "F16", "none", "solo-ar", 512, 128, 4096, 1, 500, 500, 0, 0, 19200,
-            "python test_inference.py -m CodeLlama-34B-EXL2-4.0bpw",
-            "Official ExLlamaV2 README benchmark on RTX 4090 24 GB (50 tok/s at 4.0 bpw).",
-            "turboderp-org", "GitHub", exlUrl, "2025-06-01"),
-        cr("cur-exl-cl34-3090ti", "codellama-34b", "exllamav2", "nvidia-rtx-3090-ti-1x-24g-linux-cuda", "v0.2",
-            "EXL2 4.0bpw", "F16", "none", "solo-ar", 512, 128, 4096, 1, 440, 440, 0, 0, 19200,
-            "python test_inference.py -m CodeLlama-34B-EXL2-4.0bpw",
-            "Official ExLlamaV2 README benchmark on RTX 3090 Ti 24 GB (44 tok/s at 4.0 bpw).",
-            "turboderp-org", "GitHub", exlUrl, "2025-06-01"),
-        cr("cur-exl-l2-70b-4090", "llama-2-70b", "exllamav2", "nvidia-rtx-4090-1x-24g-linux-cuda", "v0.2",
-            "EXL2 2.5bpw", "F16", "none", "solo-ar", 512, 128, 4096, 1, 380, 380, 0, 0, 22500,
-            "python test_inference.py -m Llama-2-70B-EXL2-2.5bpw",
-            "Official ExLlamaV2 README benchmark on 1x RTX 4090 24 GB (38 tok/s at 2.5 bpw).",
-            "turboderp-org", "GitHub", exlUrl, "2025-06-01"),
-        cr("cur-exl-l2-70b-3090ti", "llama-2-70b", "exllamav2", "nvidia-rtx-3090-ti-1x-24g-linux-cuda", "v0.2",
-            "EXL2 2.5bpw", "F16", "none", "solo-ar", 512, 128, 4096, 1, 330, 330, 0, 0, 22500,
-            "python test_inference.py -m Llama-2-70B-EXL2-2.5bpw",
-            "Official ExLlamaV2 README benchmark on 1x RTX 3090 Ti 24 GB (33 tok/s at 2.5 bpw).",
-            "turboderp-org", "GitHub", exlUrl, "2025-06-01"),
-        cr("cur-exl-q4-2x3090", "qwen4-35b-a3b", "exllamav2", "nvidia-rtx-3090-2x-48g-linux-cuda", "TabbyAPI / EXL3",
-            "EXL3 5.13bpw", "FP8", "none", "solo-prose", 4096, 512, 65536, 1, 1500, 1500, 73330, 0, 42000,
-            "tabbyapi --model-name Qwen4-35B-A3B-EXL3-5.13bpw",
-            "LlamaPerf 2x RTX 3090 48 GB benchmark (150.0 tok/s decode, 7,333 tok/s prefill).",
-            "LlamaPerf", "LlamaPerf", "https://llamaperf.com/report/ff85ada4-b70f-41a4-8570-09ee351b8923", "2026-12-06"),
-
-        // ---- TensorRT-LLM Official NVIDIA Blackwell & Hopper Benchmarks ----
-        cr("cur-trt-gptoss120-8xb200", "gpt-oss-120b", "tensorrt-llm", "nvidia-b200-8x-1536g-linux-cuda", "PyTorch backend",
+        // ---- Official NVIDIA TensorRT-LLM Benchmarks (gpt-oss-120b & DeepSeek-R1 on 8x B200 / 8x H200) ----
+        cited("cur-trt-gptoss120-8xb200", "gpt-oss-120b", "tensorrt-llm", "nvidia-b200-8x-1536g-linux-cuda", "PyTorch backend",
             "MXFP4", "FP8", "none", "solo-prose", 1024, 2048, 32768, 1, 4200, 4200, 0, 0, 0,
             "trtllm-serve openai/gpt-oss-120b --tp_size 8 --max_batch_size 1",
-            "Official NVIDIA TensorRT-LLM blog09 low-latency run on 8x B200 (420 tok/s/user at batch size 1, ISL 1K / OSL 2K).",
-            "NVIDIA TensorRT-LLM", "TensorRT-LLM", trtGptOssUrl, "2025-08-15"),
-        cr("cur-trt-dsr1-8xb200-mtp3", "deepseek-r1", "tensorrt-llm", "nvidia-b200-8x-1536g-linux-cuda", "PyTorch backend",
+            "Official NVIDIA TensorRT-LLM blog09 low-latency run on 8x B200 (420.0 tok/s/user at B=1, ISL 1K / OSL 2K).",
+            "NVIDIA TensorRT-LLM", "Official Docs", trtGptOssUrl, "2025-08-15"),
+        cited("cur-trt-dsr1-8xb200-mtp3", "deepseek-r1", "tensorrt-llm", "nvidia-b200-8x-1536g-linux-cuda", "PyTorch backend",
             "NVFP4", "BF16", "MTP3", "solo-prose", 1024, 2048, 32768, 1, 2747, 2747, 0, 0, 0,
             "trtllm-bench --model deepseek-ai/DeepSeek-R1 throughput --concurrency 1 --tp 8",
-            "Official NVIDIA TensorRT-LLM B200 min-latency recipe on 8x B200 (274.7 tok/s/user at B=1, ISL 1K / OSL 2K, NVFP4 + MTP3).",
-            "NVIDIA TensorRT-LLM", "TensorRT-LLM", trtDsR1Url, "2025-07-01"),
-        cr("cur-trt-dsr1-8xb200-ar", "deepseek-r1", "tensorrt-llm", "nvidia-b200-8x-1536g-linux-cuda", "PyTorch backend",
+            "Official NVIDIA TensorRT-LLM reproducible B200 min-latency run on 8x B200 (274.7 tok/s/user, ISL 1K / OSL 2K, NVFP4 + MTP3).",
+            "NVIDIA TensorRT-LLM", "Official Docs", trtDsR1Url, "2025-07-01"),
+        cited("cur-trt-dsr1-8xb200-ar", "deepseek-r1", "tensorrt-llm", "nvidia-b200-8x-1536g-linux-cuda", "PyTorch backend",
             "NVFP4", "BF16", "none", "solo-ar", 1024, 2048, 32768, 1, 1110, 1110, 0, 0, 0,
             "trtllm-bench --model deepseek-ai/DeepSeek-R1 throughput --concurrency 1 --tp 8",
-            "Official NVIDIA TensorRT-LLM blog01 baseline without MTP on 8x B200 (111 tok/s/user at B=1, ISL 1K / OSL 2K).",
-            "NVIDIA TensorRT-LLM", "TensorRT-LLM", trtDsR1LatUrl, "2025-06-01"),
-        cr("cur-trt-dsr1-8xh200-mtp3", "deepseek-r1", "tensorrt-llm", "nvidia-h200-8x-1128g-linux-cuda", "PyTorch backend",
+            "Official NVIDIA TensorRT-LLM blog01 baseline without MTP on 8x B200 (111.0 tok/s/user, ISL 1K / OSL 2K).",
+            "NVIDIA TensorRT-LLM", "Official Docs", trtDsR1LatUrl, "2025-06-01"),
+        cited("cur-trt-dsr1-8xh200-mtp3", "deepseek-r1", "tensorrt-llm", "nvidia-h200-8x-1128g-linux-cuda", "PyTorch backend",
             "FP8", "BF16", "MTP3", "solo-prose", 1024, 2048, 32768, 1, 1581, 1581, 0, 0, 0,
             "trtllm-bench --model deepseek-ai/DeepSeek-R1 throughput --concurrency 1 --tp 8",
-            "Official NVIDIA TensorRT-LLM H200 min-latency recipe on 8x H200 (158.1 tok/s/user at B=1, ISL 1K / OSL 2K).",
-            "NVIDIA TensorRT-LLM", "TensorRT-LLM", trtDsR1Url, "2025-07-01"),
-        cr("cur-trt-dsr1-8xh200-c1024", "deepseek-r1", "tensorrt-llm", "nvidia-h200-8x-1128g-linux-cuda", "PyTorch backend",
+            "Official NVIDIA TensorRT-LLM reproducible H200 min-latency run on 8x H200 (158.1 tok/s/user, ISL 1K / OSL 2K).",
+            "NVIDIA TensorRT-LLM", "Official Docs", trtDsR1Url, "2025-07-01"),
+        cited("cur-trt-dsr1-8xh200-c1024", "deepseek-r1", "tensorrt-llm", "nvidia-h200-8x-1128g-linux-cuda", "PyTorch backend",
             "FP8", "FP8", "none", "parallel-1024x", 1024, 2048, 32768, 1024, 113, 114893, 0, 0, 0,
             "trtllm-bench --model deepseek-ai/DeepSeek-R1 throughput --concurrency 1024 --ep 8",
             "Official NVIDIA TensorRT-LLM H200 max-throughput recipe on 8x H200 (11,489.3 tok/s aggregate, 1,436.2 tok/s/GPU, 11.3 tok/s/user).",
-            "NVIDIA TensorRT-LLM", "TensorRT-LLM", trtDsR1Url, "2025-07-01"),
+            "NVIDIA TensorRT-LLM", "Official Docs", trtDsR1Url, "2025-07-01"),
 
-        // ---- Ollama Verified GitHub Reports ----
-        cr("cur-ol-gemma3-4b-5090", "gemma-3-4b-it", "ollama", "nvidia-rtx-5090-1x-32g-linux-cuda", "0.6.x",
-            "Q4_K_M", "F16", "none", "solo-prose", 128, 256, 8192, 1, 1300, 1300, 0, 0, 3400,
-            "ollama run gemma3:4b --verbose",
-            "Ollama GitHub report #9701 on RTX 5090 Ubuntu (100% GPU, default Q4 quantization, ~130 tok/s).",
-            "ollama#9701", "GitHub", "https://github.com/ollama/ollama/issues/9701", "2025-03-14"),
-        cr("cur-ol-gemma3-27b-5090", "gemma-3-27b-it", "ollama", "nvidia-rtx-5090-1x-32g-linux-cuda", "0.6.x",
-            "Q4_K_M", "F16", "none", "solo-prose", 128, 256, 8192, 1, 500, 500, 0, 0, 18000,
-            "ollama run gemma3:27b --verbose",
-            "Ollama GitHub report #9701 on RTX 5090 Ubuntu (100% GPU, default Q4 quantization, ~50 tok/s).",
-            "ollama#9701", "GitHub", "https://github.com/ollama/ollama/issues/9701", "2025-03-14"),
-        cr("cur-ol-l31-8b-rx6650xt-win", "llama-3.1-8b", "ollama", "amd-radeon-rx-6650-xt-1x-8g-windows-vulkan", "0.30.7",
-            "Q4_K_M", "F16", "none", "solo-prose", 128, 256, 8192, 1, 520, 520, 0, 0, 5600,
-            "ollama run llama3.1:8b --verbose",
-            "Ollama 0.30.7 Windows Vulkan on AMD RX 6650 XT 8 GB (33/33 layers 100% GPU via system Vulkan loader, 52.0 tok/s).",
-            "ollama#16677", "GitHub", "https://github.com/ollama/ollama/issues/16677", "2026-06-15"),
-
-        // ---- MLX Apple Silicon Benchmarks ----
-        cr("cur-mlx-q4-m5max", "qwen4-35b-a3b", "mlx", "apple-m5-max-1x-128g-macos-metal", "mlx-lm",
-            "4-bit", "F16", "none", "solo-prose", 4096, 512, 32768, 1, 750, 750, 39770, 0, 22500,
-            "mlx_lm.generate --model unsloth/Qwen4-35B-A3B-MLX-4bit",
-            "Unsloth Qwen4 MLX benchmark on Apple M5 Max 128 GB (75.0 tok/s decode, 3,977 tok/s 4K prefill).",
-            "Unsloth Docs", "Unsloth Docs", unslothQ4Url, "2026-12-06"),
-        cr("cur-mlx-q4-m3ultra", "qwen4-35b-a3b", "mlx", "apple-m3-ultra-1x-512g-macos-metal", "Rapid-MLX 1.1.4",
-            "4-bit", "F16", "MTP", "solo-prose", 512, 512, 32768, 1, 666, 666, 0, 0, 23000,
-            "rapid-mlx serve Qwen4-35B-A3B-4bit --mtp",
-            "Rapid-MLX 1.1.4 benchmark on Apple M3 Ultra 512 GB (66.6 tok/s with MTP).",
-            "Rapid-MLX", "MLX Docs", "https://rapidmlx.com/changelog/1.1.4", "2026-12-07"),
-        cr("cur-mlx-q4-m2max", "qwen4-35b-a3b", "mlx", "apple-m2-max-1x-64g-macos-metal", "oMLX v0.8.5",
-            "oQ4e", "F16", "MTP", "solo-prose", 512, 512, 32768, 1, 731, 731, 0, 0, 22000,
-            "omlx serve mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
-            "oMLX v0.8.5 benchmark on Apple M2 Max 64 GB (73.1 tok/s with oQ4e + MTP).",
-            "oMLX", "oMLX", "https://omlx.ai/benchmarks/performance/4lksohfl", "2026-12-07"),
-        cr("cur-mlx-q35-27b-m4pro-ar", "qwen3.5-27b", "mlx", "apple-m4-pro-1x-48g-macos-metal", "mlx-lm PR #990",
-            "4-bit", "F16", "none", "solo-ar", 256, 512, 32768, 1, 153, 153, 0, 0, 16500,
-            "mlx_lm.generate --model Qwen3.5-27B-4bit",
-            "mlx-lm PR #990 8-prompt average on Apple M4 Pro without MTP (15.3 tok/s baseline).",
-            "mlx-lm PR #990", "GitHub", mlxMtpUrl, "2026-08-10"),
-        cr("cur-mlx-q35-27b-m4pro-mtp", "qwen3.5-27b", "mlx", "apple-m4-pro-1x-48g-macos-metal", "mlx-lm PR #990",
-            "4-bit", "F16", "MTP", "solo-prose", 256, 512, 32768, 1, 240, 240, 0, 0, 17000,
-            "mlx_lm.generate --model Qwen3.5-27B-4bit --mtp",
-            "mlx-lm PR #990 8-prompt average on Apple M4 Pro with native MTP (24.0 tok/s, 1.57x speedup, 85.2% acceptance).",
-            "mlx-lm PR #990", "GitHub", mlxMtpUrl, "2026-08-10"),
-        cr("cur-mlx-q35-35b-m4pro-ar", "qwen3.5-35b-a3b", "mlx", "apple-m4-pro-1x-48g-macos-metal", "mlx-lm PR #990",
-            "4-bit", "F16", "none", "solo-ar", 256, 512, 32768, 1, 853, 853, 0, 0, 20500,
-            "mlx_lm.generate --model Qwen3.5-35B-A3B-4bit",
-            "mlx-lm PR #990 8-prompt average on Apple M4 Pro without MTP (85.3 tok/s baseline).",
-            "mlx-lm PR #990", "GitHub", mlxMtpUrl, "2026-08-10"),
-        cr("cur-mlx-q35-35b-m4pro-mtp", "qwen3.5-35b-a3b", "mlx", "apple-m4-pro-1x-48g-macos-metal", "mlx-lm PR #990",
-            "4-bit", "F16", "MTP", "solo-prose", 256, 512, 32768, 1, 879, 879, 0, 0, 21000,
-            "mlx_lm.generate --model Qwen3.5-35B-A3B-4bit --mtp",
-            "mlx-lm PR #990 8-prompt average on Apple M4 Pro with native MTP (87.9 tok/s, 1.04x speedup).",
-            "mlx-lm PR #990", "GitHub", mlxMtpUrl, "2026-08-10"),
-        cr("cur-mlx-ink2mini-m3ultra", "inkling-2-mini", "mlx", "apple-m3-ultra-1x-512g-macos-metal", "mlx-lm PR #2086",
-            "BF16", "BF16", "none", "solo-prose", 23, 383, 32768, 1, 343, 343, 1230, 0, 20160,
-            "mlx_lm.generate --model thinkingmachines/Inkling-2-Mini -m 1024",
-            "mlx-lm PR #2086 benchmark on Apple M3 Ultra 512 GB (34.3 tok/s generation, 19.69 GB peak memory).",
-            "mlx-lm PR #2086", "GitHub", "https://github.com/ml-explore/mlx-lm/pull/2086", "2026-11-25"),
-
-        // ---- Cross-Engine Community, Hugging Face & GitHub Benchmarks (vLLM, SGLang, Basalt, Strata, llama.cpp, GizInfer) ----
-        cr("cur-vl-q4-2x5060ti-hf", "qwen4-35b-a3b", "vllm", "nvidia-rtx-5060-ti-2x-32g-linux-cuda", "0.29.0",
-            "NVFP4", "FP8", "none", "solo-prose", 512, 512, 131072, 1, 1308, 1308, 0, 0, 23962,
-            "vllm bench serve --model local-inference-lab/Qwen4-35B-A3B-NVFP4 --tensor-parallel-size 2",
-            "Hugging Face Qwen4 discussion #140 on 2x RTX 5060 Ti 32 GB (23.4 GiB weights, 130.8 tok/s).",
-            "@Mausbiber", "Hugging Face", "https://huggingface.co/Qwen/Qwen4-35B-A3B/discussions/140", "2026-12-08"),
-        cr("cur-vl-q4-2x3090-w4a16", "qwen4-35b-a3b", "vllm", "nvidia-rtx-3090-2x-48g-linux-cuda", "vLLM + DFlash 2",
-            "W4A16", "FP8", "DFlash 2", "solo-code", 512, 512, 65536, 1, 3294, 3294, 0, 0, 36000,
-            "vllm serve Qwen4-35B-A3B-W4A16 --tensor-parallel-size 2 --speculative-config dflash2",
-            "Community 2x RTX 3090 48 GB benchmark (329.4 tok/s code, 152.2 tok/s prose with DFlash 2).",
-            "@tonyd2wild", "GitHub", "https://github.com/tonyd2wild/Qwen4-35B-A3B-RTX3090", "2026-12-06"),
-        cr("cur-vl-q4-gb10-solo", "qwen4-35b-a3b", "vllm", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "vLLM NVFP4",
-            "NVFP4", "FP8", "MTP1", "solo-prose", 9000, 512, 131072, 1, 481, 481, 0, 1793, 28000,
-            "vllm serve Qwen4-35B-A3B-NVFP4 --num-speculative-tokens 1",
-            "DGX Spark GB10 128 GB comparison: vLLM NVFP4 + MTP1 (48.1 tok/s solo, 1,793 ms 9K TTFT).",
-            "@tonyd2wild", "GitHub", sparkRepoUrl, "2026-12-06"),
-        cr("cur-vl-q4-gb10-c4", "qwen4-35b-a3b", "vllm", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "vLLM NVFP4",
-            "NVFP4", "FP8", "MTP1", "parallel-4x", 9000, 512, 131072, 4, 352, 1409, 0, 1793, 30000,
-            "vllm serve Qwen4-35B-A3B-NVFP4 --num-speculative-tokens 1",
-            "DGX Spark GB10 128 GB comparison: vLLM NVFP4 + MTP1 at 4x concurrency (140.9 tok/s agg).",
-            "@tonyd2wild", "GitHub", sparkRepoUrl, "2026-12-06"),
-        cr("cur-vl-q36-gb10-hf", "qwen3.6-35b-a3b", "vllm", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "vLLM NVFP4",
-            "NVFP4", "FP8", "DFlash 2", "solo-prose", 512, 384, 262144, 1, 1064, 1064, 19710, 0, 28000,
-            "vllm serve nvidia/Qwen3.6-35B-A3B-NVFP4 --speculative-model incoai/Qwen3.6-35B-A3B-DFlash2",
-            "Hugging Face GB10 (ASUS Ascent GX10 128 GB) benchmark: 106.4 tok/s solo median, 1,971 tok/s @ 251K prefill.",
-            "HF GB10 #70", "Hugging Face", hfQ4Disc70, "2026-12-04"),
-        cr("cur-vl-q36-gb10-c4-hf", "qwen3.6-35b-a3b", "vllm", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "vLLM NVFP4",
-            "NVFP4", "FP8", "DFlash 2", "parallel-4x", 512, 384, 262144, 4, 600, 2402, 0, 0, 30000,
-            "vllm serve nvidia/Qwen3.6-35B-A3B-NVFP4 --speculative-model incoai/Qwen3.6-35B-A3B-DFlash2",
-            "Hugging Face GB10 (ASUS Ascent GX10 128 GB) 4x parallel streaming benchmark (240.2 tok/s agg).",
-            "HF GB10 #70", "Hugging Face", hfQ4Disc70, "2026-12-03"),
-        cr("cur-vl-q3-30b-a100", "qwen3-30b-a3b", "vllm", "nvidia-a100-1x-80g-linux-cuda", "0.33.0 (PR #70993)",
-            "BF16", "BF16", "n-gram", "solo-prose", 16384, 128, 32768, 1, 4083, 4083, 0, 0, 65000,
-            "vllm serve Qwen/Qwen3-30B-A3B --speculative-config ngram",
-            "vLLM PR #70993 FlashInfer SM80 spec-decode on 1x A100 80 GB (L=16K, ngram K=5, 408.3 tok/s est decode, 2.22x speedup).",
-            "vLLM PR #70993", "GitHub", "https://github.com/vllm-project/vllm/pull/70993", "2026-11-18"),
-        cr("cur-vl-q3-8b-a100", "qwen3-8b", "vllm", "nvidia-a100-1x-80g-linux-cuda", "0.33.0 (PR #70993)",
-            "BF16", "BF16", "n-gram", "solo-prose", 16384, 128, 32768, 1, 4290, 4290, 0, 0, 20000,
-            "vllm serve Qwen/Qwen3-8B --speculative-config ngram",
-            "vLLM PR #70993 FlashInfer SM80 spec-decode on 1x A100 80 GB (L=16K, ngram K=5, 429.0 tok/s est decode, 1.91x speedup).",
-            "vLLM PR #70993", "GitHub", "https://github.com/vllm-project/vllm/pull/70993", "2026-11-18"),
-        cr("cur-vl-q3-8b-h200", "qwen3-8b", "vllm", "nvidia-h200-1x-141g-linux-cuda", "PR #68361",
-            "BF16", "BF16", "none", "parallel-128x", 256, 64, 16384, 128, 151, 19364, 0, 0, 28000,
-            "VLLM_BATCH_INVARIANT=1 vllm serve Qwen/Qwen3-8B",
-            "vLLM PR #68361 batch-invariant Hopper benchmark on 1x H200 141 GB (mixed128: 1,936.4 tok/s aggregate, bitwise exact).",
-            "vLLM PR #68361", "GitHub", "https://github.com/vllm-project/vllm/pull/68361", "2026-11-12"),
-        cr("cur-sg-q4-gb10-solo", "qwen4-35b-a3b", "sglang", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "SGLang NVFP4",
-            "NVFP4", "FP8", "DFlash 2", "solo-prose", 9000, 512, 131072, 1, 491, 491, 0, 2151, 28000,
-            "python -m sglang.launch_server --model-path Qwen4-35B-A3B-NVFP4 --speculative-algorithm DFLASH",
-            "DGX Spark GB10 128 GB comparison: SGLang NVFP4 + DFlash 2 (49.1 tok/s solo, 2,151 ms 9K TTFT).",
-            "@tonyd2wild", "GitHub", sparkRepoUrl, "2026-12-06"),
-        cr("cur-sg-q4-gb10-c4", "qwen4-35b-a3b", "sglang", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "SGLang NVFP4",
-            "NVFP4", "FP8", "DFlash 2", "parallel-4x", 9000, 512, 131072, 4, 289, 1156, 0, 2151, 30000,
-            "python -m sglang.launch_server --model-path Qwen4-35B-A3B-NVFP4 --speculative-algorithm DFLASH",
-            "DGX Spark GB10 128 GB comparison: SGLang NVFP4 + DFlash 2 at 4x concurrency (115.6 tok/s agg).",
-            "@tonyd2wild", "GitHub", sparkRepoUrl, "2026-12-06"),
-        cr("cur-sg-q4-mi355x-solo", "qwen4-35b-a3b", "sglang", "amd-instinct-mi355x-1x-288g-linux-hip", "sgl-amd PR #254",
-            "BF16", "BF16", "EAGLE", "solo-prose", 1024, 512, 65536, 1, 4943, 4943, 0, 0, 78000,
-            "python -m sglang.launch_server --model-path Qwen/Qwen4-35B-A3B --speculative-algorithm EAGLE",
-            "AMD Instinct MI355X 288 GB (gfx950) SGLang PR #254 benchmark (494.3 tok/s solo with EAGLE).",
-            "sgl-amd PR #254", "GitHub", "https://github.com/sgl-project/sgl-amd-mono/pull/254", "2026-12-05"),
-        cr("cur-sg-q4-mi355x-c4", "qwen4-35b-a3b", "sglang", "amd-instinct-mi355x-1x-288g-linux-hip", "sgl-amd PR #254",
-            "BF16", "BF16", "EAGLE", "parallel-4x", 1024, 512, 65536, 4, 2520, 10078, 0, 0, 82000,
-            "python -m sglang.launch_server --model-path Qwen/Qwen4-35B-A3B --speculative-algorithm EAGLE",
-            "AMD Instinct MI355X 288 GB (gfx950) SGLang PR #254 4x concurrency (1,007.8 tok/s agg).",
-            "sgl-amd PR #254", "GitHub", "https://github.com/sgl-project/sgl-amd-mono/pull/254", "2026-12-05"),
-        cr("cur-sg-q4-mi355x-c8", "qwen4-35b-a3b", "sglang", "amd-instinct-mi355x-1x-288g-linux-hip", "sgl-amd PR #254",
-            "BF16", "BF16", "EAGLE", "parallel-8x", 1024, 512, 65536, 8, 1953, 15620, 0, 0, 88000,
-            "python -m sglang.launch_server --model-path Qwen/Qwen4-35B-A3B --speculative-algorithm EAGLE",
-            "AMD Instinct MI355X 288 GB (gfx950) SGLang PR #254 8x concurrency (1,562.0 tok/s agg).",
-            "sgl-amd PR #254", "GitHub", "https://github.com/sgl-project/sgl-amd-mono/pull/254", "2026-12-05"),
-        cr("cur-st-q4-m5ultra", "qwen4-35b-a3b", "strata", "apple-m5-ultra-1x-96g-macos-metal", "Strata PR #7774",
-            "UD-IQ4_XS", "Q8", "MTP", "solo-prose", 512, 512, 65536, 1, 2150, 2150, 47000, 0, 23000,
-            "strata-server --model Qwen4-35B-A3B-UD-IQ4_XS.gguf",
-            "Strata PR #7774 Apple M5 Ultra 96 GB Metal benchmark (215.0 tok/s decode, 4,700 tok/s prefill).",
-            "Strata PR #7774", "GitHub", "https://github.com/Niko1221/Strata/pull/7774#issuecomment-7400735313", "2026-12-07"),
-        cr("cur-st-q4-m4pro24-hf", "qwen4-35b-a3b", "strata", "apple-m4-pro-1x-24g-macos-metal", "Strata-Metal v0.1.0",
-            "IQ3_XXS", "K4V4", "DFlash 2", "solo-prose", 256, 512, 194000, 1, 1040, 1040, 0, 0, 13824,
-            "strata-server --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf",
-            "Hugging Face discussion #116 on 24 GB Apple M4 Pro (93–104 tok/s at 0K in ~13.5 GB RAM; 29–36 tok/s at 194K).",
-            "@izmirural", "Hugging Face", "https://huggingface.co/Qwen/Qwen4-35B-A3B/discussions/116", "2026-12-08"),
-        cr("cur-st-q4-gb10-hf", "qwen4-35b-a3b", "strata", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "a8f4598",
-            "UD-IQ4_XS", "Q8_0", "MTP2", "solo-prose", 512, 384, 262144, 1, 979, 979, 0, 0, 22000,
-            "strata-server --model Qwen4-35B-A3B-UD-IQ4_XS.gguf --mtp 2",
-            "Hugging Face GB10 (ASUS Ascent GX10 128 GB) benchmark: Strata UD-IQ4_XS + MTP2 (97.9 tok/s median).",
-            "HF GB10 #70", "Hugging Face", hfQ4Disc70, "2026-12-04"),
-        cr("cur-st-q4-4070-hf", "qwen4-35b-a3b", "strata", "nvidia-rtx-4070-1x-12g-linux-cuda", "0.1.77 (v0.2.29)",
-            "IQ3_XXS", "Q8", "DFlash 2", "solo-prose", 512, 512, 131072, 1, 2040, 2040, 42500, 0, 11800,
-            "strata-server --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf",
-            "Hugging Face discussion #125 on 12 GB RTX 4070 (204 tok/s decode, 4,250 tok/s prefill, 128K context).",
-            "@Arnaud3013", "Hugging Face", "https://huggingface.co/Qwen/Qwen4-35B-A3B/discussions/125", "2026-12-07"),
-        cr("cur-ba-q4-2x5060ti-reddit", "qwen4-35b-a3b", "basalt", "nvidia-rtx-5060-ti-2x-32g-linux-cuda", "v0.7.2",
-            "NVFP4", "INT8", "DFlash 2", "prefill-16k", 16384, 512, 920000, 1, 1600, 1600, 72000, 0, 29000,
-            "basalt serve Qwen4-35B-A3B-NVFP4.basalt --gpu-mode peer --kv int8 --max-running 8",
-            "Reddit r/LocalLLaMA ThinkStation P920 2x RTX 5060 Ti 16 GB (PCIe 3.0 x8): ~160 tok/s solo decode, ~7,200 tok/s 16K prefill.",
-            "u/Dry-Handle-1421", "Reddit", redditQ4Url, "2026-12-10"),
-        cr("cur-ba-q4-5060ti-chat", "qwen4-35b-a3b", "basalt", "nvidia-rtx-5060-ti-1x-16g-linux-cuda", "PR #1263",
-            "NVFP4", "INT8", "MTP", "solo-conv", 256, 512, 32768, 1, 1040, 1040, 0, 0, 15400,
-            "basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8",
-            "Basalt PR #1263 benchmark on 1x RTX 5060 Ti 16 GB (104.0 tok/s chat).",
-            "Basalt PR #1263", "GitHub", "https://github.com/jesdga95/basalt/pull/1263", "2026-12-05"),
-        cr("cur-ba-q4-5060ti-json", "qwen4-35b-a3b", "basalt", "nvidia-rtx-5060-ti-1x-16g-linux-cuda", "PR #1263",
-            "NVFP4", "INT8", "MTP", "solo-json", 256, 512, 32768, 1, 1390, 1390, 0, 0, 15400,
-            "basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8",
-            "Basalt PR #1263 benchmark on 1x RTX 5060 Ti 16 GB (139.0 tok/s structured JSON).",
-            "Basalt PR #1263", "GitHub", "https://github.com/jesdga95/basalt/pull/1263", "2026-12-05"),
-        cr("cur-ba-q4-4060ti-prose", "qwen4-35b-a3b", "basalt", "nvidia-rtx-4060-ti-1x-16g-linux-cuda", "0.5.7",
-            "UD-Q4_K_XL", "INT8", "MTP", "solo-prose", 8192, 512, 32768, 1, 657, 657, 32140, 0, 15200,
-            "basalt serve Qwen4-35B-A3B-UD-Q4_K_XL --kv int8",
-            "Community RTX 4060 Ti 16 GB benchmark (65.7 tok/s prose, 114.3 JSON, 3,214 tok/s 8K prefill).",
-            "lifeidle/Qwen4", "GitHub", "https://github.com/lifeidle/Qwen4-35B-A3B-Benchmarks/blob/main/assets/community/rtx4060ti-16gb-basalt/README.md", "2026-12-05"),
-        cr("cur-ba-q4-4060ti-code", "qwen4-35b-a3b", "basalt", "nvidia-rtx-4060-ti-1x-16g-linux-cuda", "0.5.7",
-            "UD-Q4_K_XL", "INT8", "MTP", "solo-code", 512, 512, 32768, 1, 996, 996, 0, 0, 15200,
-            "basalt serve Qwen4-35B-A3B-UD-Q4_K_XL --kv int8",
-            "Community RTX 4060 Ti 16 GB code benchmark (99.6 tok/s).",
-            "lifeidle/Qwen4", "GitHub", "https://github.com/lifeidle/Qwen4-35B-A3B-Benchmarks/blob/main/assets/community/rtx4060ti-16gb-basalt/README.md", "2026-12-05"),
-        cr("cur-lc-q4-5090m-win-code", "qwen4-35b-a3b", "llama.cpp", "nvidia-rtx-5090-laptop-1x-24g-windows-cuda", "b12973",
-            "UD-IQ4_XS", "Q8", "MTP1", "solo-code", 16384, 512, 65536, 1, 1573, 1573, 40087, 0, 22500,
-            "llama-server -m Qwen4-35B-A3B-UD-IQ4_XS.gguf -ngl 99 -fa on -ctk q8_0 -ctv q8_0",
-            "Windows 11 RTX 5090 Laptop 24 GB benchmark (157.3 tok/s code, 4,008.7 tok/s 16K prefill).",
-            "@lifeidle", "GitHub", "https://github.com/lifeidle/Qwen4-35B-A3B-5090-Laptop-24GB", "2026-12-06"),
-        cr("cur-lc-q4-5090m-win-c4", "qwen4-35b-a3b", "llama.cpp", "nvidia-rtx-5090-laptop-1x-24g-windows-cuda", "b12973",
-            "UD-IQ4_XS", "Q8", "MTP1", "parallel-4x", 512, 512, 65536, 4, 391, 1563, 0, 0, 23000,
-            "llama-server -m Qwen4-35B-A3B-UD-IQ4_XS.gguf -ngl 99 -fa on -np 4 -ctk q8_0 -ctv q8_0",
-            "Windows 11 RTX 5090 Laptop 24 GB 4x parallel benchmark (156.3 tok/s aggregate).",
-            "@lifeidle", "GitHub", "https://github.com/lifeidle/Qwen4-35B-A3B-5090-Laptop-24GB", "2026-12-06"),
-        cr("cur-lc-q4-b200", "qwen4-35b-a3b", "llama.cpp", "nvidia-b200-1x-192g-linux-cuda", "llama.cpp",
-            "UD-Q4_K_XL", "F16", "none", "solo-prose", 4096, 512, 65536, 1, 1673, 1673, 75330, 0, 26000,
-            "llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL -ngl 99 -fa on",
-            "Unsloth Qwen4 docs benchmark on 1x NVIDIA B200 192 GB (167.3 tok/s solo, 7,533 tok/s prefill).",
-            "Unsloth Docs", "Unsloth Docs", unslothQ4Url, "2026-12-06"),
-        cr("cur-lc-q4-5090-mtp-code", "qwen4-35b-a3b", "llama.cpp", "nvidia-rtx-5090-1x-32g-linux-cuda", "llama.cpp + MTP",
+        // ---- Qwen4-35B-A3B Official Docs & Structured Cross-Engine Suites ----
+        cited("cur-lc-q4-5090-mtp-code", "qwen4-35b-a3b", "llama.cpp", "nvidia-rtx-5090-1x-32g-linux-cuda", "llama.cpp + MTP",
             "UD-Q4_K_XL", "F16", "MTP", "solo-code", 512, 512, 65536, 1, 2240, 2240, 0, 0, 26500,
             "llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL -ngl 99 -fa on",
-            "Unsloth Qwen4 docs RTX 5090 benchmark with MTP (224.0 tok/s code, 205.3 tok/s prose).",
+            "Unsloth official Qwen4 docs benchmark on RTX 5090 with MTP (224.0 tok/s code, 205.3 tok/s prose).",
             "Unsloth Docs", "Unsloth Docs", unslothQ4Url, "2026-12-06"),
-        cr("cur-lc-q4-4090-mtp", "qwen4-35b-a3b", "llama.cpp", "nvidia-rtx-4090-1x-24g-linux-cuda", "b12973",
+        cited("cur-lc-q4-b200", "qwen4-35b-a3b", "llama.cpp", "nvidia-b200-1x-192g-linux-cuda", "llama.cpp",
+            "UD-Q4_K_XL", "F16", "none", "solo-prose", 4096, 512, 65536, 1, 1673, 1673, 75330, 0, 26000,
+            "llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL -ngl 99 -fa on",
+            "Unsloth official Qwen4 docs benchmark on 1x NVIDIA B200 192 GB (167.3 tok/s solo, 7,533 tok/s prefill).",
+            "Unsloth Docs", "Unsloth Docs", unslothQ4Url, "2026-12-06"),
+        cited("cur-mlx-q4-m5max", "qwen4-35b-a3b", "mlx", "apple-m5-max-1x-128g-macos-metal", "mlx-lm",
+            "4-bit", "F16", "none", "solo-prose", 4096, 512, 32768, 1, 750, 750, 39770, 0, 22500,
+            "mlx_lm.generate --model unsloth/Qwen4-35B-A3B-MLX-4bit",
+            "Unsloth official Qwen4 docs MLX benchmark on Apple M5 Max 128 GB (75.0 tok/s decode, 3,977 tok/s 4K prefill).",
+            "Unsloth Docs", "Unsloth Docs", unslothQ4Url, "2026-12-06"),
+        cited("cur-lc-q4-4090-mtp", "qwen4-35b-a3b", "llama.cpp", "nvidia-rtx-4090-1x-24g-linux-cuda", "b12973",
             "UD-Q4_K_XL", "Q8", "MTP1", "solo-prose", 4096, 512, 65536, 1, 1496, 1496, 52330, 0, 22800,
             "llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL -ngl 99 -fa on",
-            "LlamaPerf RTX 4090 24 GB benchmark (149.6 tok/s decode, 5,233 tok/s prefill).",
+            "LlamaPerf structured RTX 4090 24 GB benchmark (149.6 tok/s decode, 5,233 tok/s prefill).",
             "LlamaPerf", "LlamaPerf", "https://llamaperf.com/report/5e26a1ef-0321-4e6a-b057-3aef937a5cdf", "2026-12-06"),
-        cr("cur-lc-q4-3090-mtp", "qwen4-35b-a3b", "llama.cpp", "nvidia-rtx-3090-1x-24g-linux-cuda", "b12973",
+        cited("cur-lc-q4-3090-mtp", "qwen4-35b-a3b", "llama.cpp", "nvidia-rtx-3090-1x-24g-linux-cuda", "b12973",
             "UD-IQ4_XS", "Q8", "MTP", "solo-prose", 4096, 512, 65536, 1, 1476, 1476, 21790, 0, 22000,
             "llama-server -m Qwen4-35B-A3B-UD-IQ4_XS.gguf -ngl 99 -fa on",
-            "Community RTX 3090 24 GB benchmark (147.6 tok/s with MTP vs 109.6 baseline; 2,179 tok/s prefill).",
+            "Structured RTX 3090 24 GB MTP benchmark repo (147.6 tok/s with MTP vs 109.6 baseline; 2,179 tok/s prefill).",
             "@UnsignedChad", "GitHub", "https://github.com/UnsignedChad/qwen4-freetoken-mtp", "2026-12-06"),
-        cr("cur-lc-q4-strix-hip", "qwen4-35b-a3b", "llama.cpp", "amd-radeon-8060s-strix-halo-1x-uma-linux-hip", "ROCm",
+        cited("cur-vl-q4-2x3090-w4a16", "qwen4-35b-a3b", "vllm", "nvidia-rtx-3090-2x-48g-linux-cuda", "vLLM + DFlash 2",
+            "W4A16", "FP8", "DFlash 2", "solo-code", 512, 512, 65536, 1, 3294, 3294, 0, 0, 36000,
+            "vllm serve Qwen4-35B-A3B-W4A16 --tensor-parallel-size 2 --speculative-config dflash2",
+            "Structured 2x RTX 3090 48 GB benchmark repo (329.4 tok/s code, 152.2 tok/s prose with DFlash 2).",
+            "@tonyd2wild", "GitHub", "https://github.com/tonyd2wild/Qwen4-35B-A3B-RTX3090", "2026-12-06"),
+        cited("cur-vl-q4-gb10-solo", "qwen4-35b-a3b", "vllm", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "vLLM NVFP4",
+            "NVFP4", "FP8", "MTP1", "solo-prose", 9000, 512, 131072, 1, 481, 481, 0, 1793, 28000,
+            "vllm serve Qwen4-35B-A3B-NVFP4 --num-speculative-tokens 1",
+            "Same-box DGX Spark GB10 128 GB comparison: vLLM NVFP4 + MTP1 (48.1 tok/s solo, 1,793 ms 9K TTFT).",
+            "@tonyd2wild", "GitHub", sparkRepoUrl, "2026-12-06"),
+        cited("cur-vl-q4-gb10-c4", "qwen4-35b-a3b", "vllm", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "vLLM NVFP4",
+            "NVFP4", "FP8", "MTP1", "parallel-4x", 9000, 512, 131072, 4, 352, 1409, 0, 1793, 30000,
+            "vllm serve Qwen4-35B-A3B-NVFP4 --num-speculative-tokens 1",
+            "Same-box DGX Spark GB10 128 GB comparison: vLLM NVFP4 + MTP1 at 4x concurrency (140.9 tok/s agg).",
+            "@tonyd2wild", "GitHub", sparkRepoUrl, "2026-12-06"),
+        cited("cur-sg-q4-gb10-solo", "qwen4-35b-a3b", "sglang", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "SGLang NVFP4",
+            "NVFP4", "FP8", "DFlash 2", "solo-prose", 9000, 512, 131072, 1, 491, 491, 0, 2151, 28000,
+            "python -m sglang.launch_server --model-path Qwen4-35B-A3B-NVFP4 --speculative-algorithm DFLASH",
+            "Same-box DGX Spark GB10 128 GB comparison: SGLang NVFP4 + DFlash 2 (49.1 tok/s solo, 2,151 ms 9K TTFT).",
+            "@tonyd2wild", "GitHub", sparkRepoUrl, "2026-12-06"),
+        cited("cur-sg-q4-gb10-c4", "qwen4-35b-a3b", "sglang", "nvidia-dgx-spark-gb10-1x-128g-linux-cuda", "SGLang NVFP4",
+            "NVFP4", "FP8", "DFlash 2", "parallel-4x", 9000, 512, 131072, 4, 289, 1156, 0, 2151, 30000,
+            "python -m sglang.launch_server --model-path Qwen4-35B-A3B-NVFP4 --speculative-algorithm DFLASH",
+            "Same-box DGX Spark GB10 128 GB comparison: SGLang NVFP4 + DFlash 2 at 4x concurrency (115.6 tok/s agg).",
+            "@tonyd2wild", "GitHub", sparkRepoUrl, "2026-12-06"),
+        cited("cur-lc-q4-strix-hip", "qwen4-35b-a3b", "llama.cpp", "amd-radeon-8060s-strix-halo-1x-uma-linux-hip", "ROCm",
             "Q4_K_M", "F16", "none", "solo-prose", 512, 512, 32768, 1, 425, 425, 0, 0, 23000,
             "llama-server -m Qwen4-35B-A3B-Q4_K_M.gguf -ngl 99 -fa on",
-            "AMD Ryzen AI Max+ 395 Strix Halo 128 GB llama.cpp ROCm reference benchmark (42.5 tok/s).",
+            "Same-hardware AMD Strix Halo 128 GB llama.cpp ROCm reference benchmark (42.5 tok/s).",
             "gufo-org", "GitHub", "https://github.com/gufo-org/gufo/blob/616aafff9f1a7f34e5614e7b950dbad840685812/docs/models/qwen4-35b-a3b.md", "2026-12-07"),
-        cr("cur-gi-q4-5060ti-1x-reddit", "qwen4-35b-a3b", "gizinfer", "nvidia-rtx-5060-ti-1x-16g-linux-cuda", "0.1.0-preview.20261209.26",
-            "NVFP4", "Q8", "DFlash 2", "solo-prose", 256, 512, 32768, 1, 1055, 1055, 0, 0, 15200,
-            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --device gpu:0 --slots 16 --kv 8",
-            "Reddit r/LocalLLaMA 1x RTX 5060 Ti 16 GB (PCIe 3.0 x8, 124/257 hot experts in VRAM): 105.5 tok/s solo prose, 113.2 tok/s solo JSON.",
-            "u/Dry-Handle-1421", "Reddit", redditQ4Url, "2026-12-09")
+        cited("cur-ba-q4-4060ti-prose", "qwen4-35b-a3b", "basalt", "nvidia-rtx-4060-ti-1x-16g-linux-cuda", "0.5.7",
+            "UD-Q4_K_XL", "INT8", "MTP", "solo-prose", 8192, 512, 32768, 1, 657, 657, 32140, 0, 15200,
+            "basalt serve Qwen4-35B-A3B-UD-Q4_K_XL --kv int8",
+            "Structured RTX 4060 Ti 16 GB benchmark repo (65.7 tok/s prose, 99.6 code, 114.3 JSON, 3,214 tok/s 8K prefill).",
+            "@lifeidle", "GitHub", "https://github.com/lifeidle/Qwen4-35B-A3B-Benchmarks/blob/main/assets/community/rtx4060ti-16gb-basalt/README.md", "2026-12-05"),
+        cited("cur-lc-q4-5090m-win-code", "qwen4-35b-a3b", "llama.cpp", "nvidia-rtx-5090-laptop-1x-24g-windows-cuda", "b12973",
+            "UD-IQ4_XS", "Q8", "MTP1", "solo-code", 16384, 512, 65536, 1, 1573, 1573, 40087, 0, 22500,
+            "llama-server -m Qwen4-35B-A3B-UD-IQ4_XS.gguf -ngl 99 -fa on -ctk q8_0 -ctv q8_0",
+            "Structured Windows 11 RTX 5090 Laptop 24 GB repo (157.3 tok/s code, 4,008.7 tok/s 16K prefill).",
+            "@lifeidle", "GitHub", "https://github.com/lifeidle/Qwen4-35B-A3B-5090-Laptop-24GB", "2026-12-06"),
+        cited("cur-lc-q4-5090m-win-c4", "qwen4-35b-a3b", "llama.cpp", "nvidia-rtx-5090-laptop-1x-24g-windows-cuda", "b12973",
+            "UD-IQ4_XS", "Q8", "MTP1", "parallel-4x", 512, 512, 65536, 4, 391, 1563, 0, 0, 23000,
+            "llama-server -m Qwen4-35B-A3B-UD-IQ4_XS.gguf -ngl 99 -fa on -np 4 -ctk q8_0 -ctv q8_0",
+            "Structured Windows 11 RTX 5090 Laptop 24 GB 4x parallel repo (156.3 tok/s aggregate).",
+            "@lifeidle", "GitHub", "https://github.com/lifeidle/Qwen4-35B-A3B-5090-Laptop-24GB", "2026-12-06")
     ];
 }

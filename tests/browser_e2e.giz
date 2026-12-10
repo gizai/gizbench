@@ -118,17 +118,18 @@ function verifyDesktop(b: mut Browser): void throws string {
     b.require("window.__spaAlive === 42");
     console.log("SPA popstate focused input/checkbox sync ok");
 
-    // Verify Engine Advisor 'All models' dropdown works (does not snap back to qwen4-35b-a3b)
+    // Verify Engine Advisor 'All models' dropdown works, does not snap back, and withholds 'Recommended'
     b.goto(`http://${HOST}/advisor`);
     b.until("document.querySelector('select[name=\"model\"]').value === 'qwen4-35b-a3b'", 10000);
     void(b.eval("const s = document.querySelector('select[name=\"model\"]'); s.value = 'all'; s.dispatchEvent(new Event('change', { bubbles: true }));"));
     b.until("location.search.includes('model=all') && document.querySelector('select[name=\"model\"]').value === 'all'", 10000);
-    console.log("Advisor All models ok");
+    b.require("!document.querySelector('.b-adv-card.b-adv-top')");
+    console.log("Advisor All models (honest no-Recommended) ok");
 
-    // Verify Matrix TTFT sort renders ms values and excludes prefill-only runs from agg
+    // Verify Matrix defaults to Qwen4-35B-A3B apples-to-apples, TTFT renders ms, and Solo scope filters C=1 cleanly
     b.goto(`http://${HOST}/?view=matrix&sort=ttft`);
-    b.until("!!document.querySelector('.b-matrix') && document.querySelector('.b-mcell-val').textContent.includes('ms')", 10000);
-    console.log("Matrix TTFT mode ok");
+    b.until("!!document.querySelector('.b-matrix') && document.querySelector('select[name=\"model\"]').value === 'qwen4-35b-a3b' && document.querySelector('.b-mcell-val').textContent.includes('ms')", 10000);
+    console.log("Matrix single-model default + TTFT mode ok");
 
     // Verify cross-page SPA click to Run Detail page
     b.goto(`http://${HOST}/`);

@@ -191,9 +191,12 @@ function parseI64Or(raw: string, fallback: i64): i64 {
 function filterFromQuery(q: Http.Params): Advisor.Filter {
     const viewRaw = q.get("view").trim().toLowerCase();
     const verRaw = q.get("versions").trim().toLowerCase();
+    const scopeRaw = q.get("scope").trim().toLowerCase();
+    const rawModel = q.get("model").trim();
+    const model = rawModel === "all" ? "" : rawModel;
     return {
         q: q.get("q").trim(),
-        model: q.get("model").trim(),
+        model,
         engine: q.get("engine").trim(),
         gpu: q.get("gpu").trim(),
         gpuCountMin: parseI64Or(q.get("multi"), 0),
@@ -207,6 +210,7 @@ function filterFromQuery(q: Http.Params): Advisor.Filter {
         verifiedOnly: q.get("verified") === "1" || q.get("verified") === "true",
         exactOnly: q.get("exact") === "1" || q.get("exact") === "true",
         allVersions: verRaw === "all" || verRaw === "1" || verRaw === "true",
+        scope: scopeRaw === "solo" || scopeRaw === "batched" ? scopeRaw : "",
         sort: q.get("sort").trim().toLowerCase(),
         view: viewRaw === "matrix" ? "matrix" : "table"
     };
@@ -639,9 +643,12 @@ function handleApi(ctx: AppContext, request: Request, path: string, user: Option
     if ((path === "/api/v1/advisor" || path === "/api/benchmarks/advisor") && request.method === "GET") {
         const snap = Advisor.loadSnapshot(ctx.db);
         const q = Http.query(request).valueOr(Http.Params([], []));
+        const rawModel = q.get("model").trim();
+        const model = rawModel === "all" ? "" : rawModel;
+        const useCase = q.get("use_case").trim().toLowerCase();
         const cards = Advisor.advise(
-            snap, q.get("model").trim(), q.get("gpu").trim(), parseI64Or(q.get("vram"), 0),
-            q.get("os").trim(), q.get("backend").trim()
+            snap, model, q.get("gpu").trim(), parseI64Or(q.get("vram"), 0),
+            q.get("os").trim(), q.get("backend").trim(), useCase
         );
         return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
             ["count", "recommendations"],
@@ -798,7 +805,11 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         const snap = Advisor.loadSnapshot(ctx.db);
         const meta = Advisor.catalogMeta(snap);
         const q = Http.query(request).valueOr(Http.Params([], []));
-        const f = filterFromQuery(q);
+        let f = filterFromQuery(q);
+        // Matrix compares engines apples-to-apples on one model by default unless the user explicitly chooses "All models".
+        if (f.view === "matrix" && f.model === "" && !hasQueryKey(q, "model")) {
+            f.model = "qwen4-35b-a3b";
+        }
         const rows = Advisor.filterRuns(snap, f);
         const matrix = Advisor.buildMatrix(rows, f.sort);
         const notice = authNoticeMessage(q.get("auth_notice").trim());
@@ -818,8 +829,10 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         const vram = parseI64Or(q.get("vram"), 0);
         const os = q.get("os").trim();
         const backend = q.get("backend").trim();
-        const cards = Advisor.advise(snap, model, gpu, vram, os, backend);
-        return ssrPage(ctx, request, "Engine Advisor · GizBench", View.advisorPage(user, admin, meta, model, gpu, vram, os, backend, cards).markup);
+        const rawUc = q.get("use_case").trim().toLowerCase();
+        const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
+        const cards = Advisor.advise(snap, model, gpu, vram, os, backend, useCase);
+        return ssrPage(ctx, request, "Engine Advisor · GizBench", View.advisorPage(user, admin, meta, model, gpu, vram, os, backend, useCase, cards).markup);
     }
 
     if (path === "/cli") {

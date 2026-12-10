@@ -328,10 +328,10 @@ export function validStatus(s: string): bool {
 }
 
 export function sourceLabel(kind: string): string {
-    if (kind === "internal") { return "GizBench"; }
+    if (kind === "internal") { return "Lab Run"; }
     if (kind === "cli") { return "CLI"; }
     if (kind === "monitor") { return "/monitor"; }
-    if (kind === "curated") { return "External"; }
+    if (kind === "curated") { return "Cited"; }
     return "Community";
 }
 
