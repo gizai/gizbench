@@ -264,7 +264,7 @@ function tailSnippet(text: string): string {
 
 function streamChatOnce(
     baseUrl: string, apiKey: string, model: string, prompt: string, maxTokens: i64, includeUsage: bool, noThinking: bool,
-    slotIdx: i64 = -1, events: Option<Task.Queue<LiveEvent>> = undefined
+    slotIdx: i64 = -1, events: Option<Task.Queue<LiveEvent>> = undefined, temperature: f64 = 0.0
 ): StreamSample {
     let u: Http.Url;
     try {
@@ -277,7 +277,7 @@ function streamChatOnce(
         Json.string(model),
         Json.array([Json.object(["role", "content"], [Json.string("user"), Json.string(prompt)])]),
         Json.number(f64(maxTokens)),
-        Json.number(0.0),
+        Json.number(temperature),
         Json.boolean(true)
     ];
     if (includeUsage) {
@@ -413,14 +413,14 @@ function streamChatOnce(
     };
 }
 
-/** Streams one POST /v1/chat/completions call (`stream: true`, `temperature: 0`), automatically falling back if the server rejects `stream_options`. */
+/** Streams one POST /v1/chat/completions call (`stream: true`, `temperature` 0 by default), automatically falling back if the server rejects `stream_options`. */
 export function streamChat(
     baseUrl: string, apiKey: string, model: string, prompt: string, maxTokens: i64, noThinking: bool = false,
-    slotIdx: i64 = -1, events: Option<Task.Queue<LiveEvent>> = undefined
+    slotIdx: i64 = -1, events: Option<Task.Queue<LiveEvent>> = undefined, temperature: f64 = 0.0
 ): StreamSample {
-    const first = streamChatOnce(baseUrl, apiKey, model, prompt, maxTokens, true, noThinking, slotIdx, events);
+    const first = streamChatOnce(baseUrl, apiKey, model, prompt, maxTokens, true, noThinking, slotIdx, events, temperature);
     if (!first.ok && (first.status === 400 || first.status === 422)) {
-        return streamChatOnce(baseUrl, apiKey, model, prompt, maxTokens, false, noThinking, slotIdx, events);
+        return streamChatOnce(baseUrl, apiKey, model, prompt, maxTokens, false, noThinking, slotIdx, events, temperature);
     }
     return first;
 }
@@ -491,7 +491,15 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
         const nt = noThinking;
         const evq = opts.events;
         const slotIdx = i;
-        tasks.push(Task.spawn(() => streamChat(url, key, mdl, prompt, maxT, nt, slotIdx, evq)));
+        // Agents: each lane starts on its own (AGENT_STAGGER_MS apart) and samples at T=0.7, as independent agents do;
+        // a parallel run starts every lane at once at T=0.
+        const agents = spec.kind === "agents";
+        const delay = agents ? i * Suite.AGENT_STAGGER_MS : 0;
+        const temp = agents ? 0.7 : 0.0;
+        tasks.push(Task.spawn((): StreamSample => {
+            if (delay > 0) { Task.sleep(delay); }
+            return streamChat(url, key, mdl, prompt, maxT, nt, slotIdx, evq, temp);
+        }));
     }
     const stopSampler = Task.lasting<i64>(0);
     const monUrl = opts.url;

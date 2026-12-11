@@ -300,6 +300,9 @@ export function workloadLabel(id: string): string {
     if (id.startsWith("parallel-") && id.endsWith("x")) {
         return `${id.slice(9, id.length - 1)}× Parallel`;
     }
+    if (id.startsWith("agents-") && id.endsWith("x")) {
+        return `${id.slice(7, id.length - 1)}× Agents`;
+    }
     return id === "" ? "Custom" : id;
 }
 

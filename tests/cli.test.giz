@@ -301,6 +301,7 @@ test("swarm suite scales dynamically to any concurrency up to MAX_SLOTS with uni
     expect(Schema.defaultWorkloadForSlots(256)).toBe("parallel-256x");
     expect(Schema.defaultWorkloadForSlots(96)).toBe("parallel-96x");
     expect(Schema.workloadLabel("parallel-512x")).toBe("512× Parallel");
+    expect(Schema.workloadLabel("agents-32x")).toBe("32× Agents");
 
     const seeds = Seed.seedRuns();
     let ids = new Map<string, bool>();
@@ -344,4 +345,13 @@ test("live studio computes adaptive grids for any concurrency and serves live st
     } finally {
         expect(Studio.finishStudio(h)).toBe("");
     }
+});
+test("the full suite ends with agents: every lane its own prompt, at the largest count", () => {
+    const full = Suite.buildSuite("full", [4, 8]);
+    const last = full[full.length - 1];
+    expect(last.id).toBe("agents-8x");
+    expect(last.kind).toBe("agents");
+    const seen = new Set<string>();
+    for (const p of last.prompts) { expect(seen.add(p.byteSlice(0, 40))).toBe(true); }
+    expect(Suite.buildSuite("quick", [4]).some(w => w.kind === "agents")).toBe(false);
 });

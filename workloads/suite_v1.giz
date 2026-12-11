@@ -372,5 +372,33 @@ export function buildSuite(
             prompts: distinctPromptsFor(c, promptSet)
         });
     }
+    // The full suite ends with agents: the largest count of lanes, each its own kind of request, started apart and
+    // sampled, as independent agents run (a parallel run starts every lane at once with T=0).
+    let most: i64 = 0;
+    for (const c of useConcs) { if (c > 1 && c <= MAX_SLOTS && c > most) { most = c; } }
+    if (isFull && most > 1) {
+        list.push({
+            id: `agents-${most}x`, label: `${most}× Agents`, kind: "agents", slots: most,
+            promptTokensApprox: 300, maxTokens: concTok, warmRepeat: false, prompts: agentPrompts(most)
+        });
+    }
     return list;
+}
+
+/** The time between the starts of two agent lanes (an agents workload). */
+export const AGENT_STAGGER_MS: i64 = 250;
+/** N agent prompts, each lane its own kind of request (chat, prose, code, JSON, or a 1K to 2K-token context to read)
+ * and its own words, so no two lanes share a prompt or its prefix. */
+export function agentPrompts(n: i64): Vec<string> {
+    let out: Vec<string> = [];
+    for (const i of range(0, n)) {
+        const head = `Agent ${i + 1} of ${n}, task ${i * 7919 % 1000}. `;
+        const kind = i % 5;
+        if (kind === 0) { out.push(head + soloConvPrompt()); }
+        else if (kind === 1) { out.push(head + soloProsePrompt()); }
+        else if (kind === 2) { out.push(head + soloCodePrompt()); }
+        else if (kind === 3) { out.push(head + soloJsonPrompt()); }
+        else { out.push(head + buildLongContextPrompt(1024 + (i % 4) * 256)); }
+    }
+    return out;
 }
