@@ -445,8 +445,11 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
         const decSec = f64(cold.decodeMs) / 1000.0;
         const soloTps = decSec > 0.0 ? decTok / decSec : 0.0;
         let prefillTps = 0.0;
-        if (spec.kind === "prefill" && cold.promptTokens > 0 && cold.ttftMs > 0) {
-            prefillTps = f64(cold.promptTokens) / (f64(cold.ttftMs) / 1000.0);
+        // Only the tokens the server read: a prompt it kept from an earlier run (2,761 of 2,766 tokens) made 41,284
+        // tok/s of a 9,000 tok/s card.
+        const fresh = cold.promptTokens - cold.cachedTokens;
+        if (spec.kind === "prefill" && fresh > 0 && cold.ttftMs > 0) {
+            prefillTps = f64(fresh) / (f64(cold.ttftMs) / 1000.0);
         }
         let warmTtft: i64 = 0;
         let speedup = 0.0;
