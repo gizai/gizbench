@@ -138,7 +138,8 @@ export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarge
         if (mon.ok && mon.json !== undefined) {
             const j = mon.json!;
             const mdl = j.field("model").text().trim();
-            const hasGiFields = j.get("slots") !== undefined || j.get("kv_capacity") !== undefined || j.get("vram_used_mb") !== undefined || mdl !== "";
+            const hasGiFields = j.get("slots") !== undefined || j.get("kv_capacity") !== undefined
+                || j.get("vram_used_mb") !== undefined || j.get("models") !== undefined || mdl !== "";
             if (hasGiFields) {
                 out.engine = "GizInfer";
                 if (out.model === "" && mdl !== "") { out.model = mdl; }

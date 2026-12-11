@@ -145,14 +145,16 @@ export function visibleNvidia(visible: string, order: string): string {
     return "";
 }
 
-function probeNvidia(): GpuProbe {
-    let args = [
-        "--query-gpu=name,memory.total,power.draw,temperature.gpu,compute_cap,driver_version",
-        "--format=csv,noheader,nounits"
-    ];
+/** nvidia-smi's arguments for `query` (CSV, no header or units) of the GPUs visibleNvidia leaves. */
+function nvidiaQuery(query: string): Vec<string> {
+    let args = [`--query-gpu=${query}`, "--format=csv,noheader,nounits"];
     const only = visibleNvidia(sys.environment("CUDA_VISIBLE_DEVICES") ?? "", sys.environment("CUDA_DEVICE_ORDER") ?? "");
     if (only !== "") { args.push(`--id=${only}`); }
-    const r = runCmd("nvidia-smi", args);
+    return args;
+}
+
+function probeNvidia(): GpuProbe {
+    const r = runCmd("nvidia-smi", nvidiaQuery("name,memory.total,power.draw,temperature.gpu,compute_cap,driver_version"));
     if (!r.ok || r.out === "") { return emptyGpuProbe(); }
     const lines = r.out.split("\n").map(s => s.trim()).filter(s => s !== "");
     if (lines.length === 0) { return emptyGpuProbe(); }
@@ -368,10 +370,7 @@ function probeWindowsGpu(): GpuProbe {
 
 /** Samples live GPU power draw (W), temperature (°C), and used VRAM (MiB) if available. */
 export function samplePower(): PowerSample {
-    const nv = runCmd("nvidia-smi", [
-        "--query-gpu=power.draw,temperature.gpu,memory.used",
-        "--format=csv,noheader,nounits"
-    ], 2500);
+    const nv = runCmd("nvidia-smi", nvidiaQuery("power.draw,temperature.gpu,memory.used"), 2500);
     if (nv.ok && nv.out !== "") {
         let watts = 0.0;
         let maxTemp: i64 = 0;

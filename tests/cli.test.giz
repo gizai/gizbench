@@ -94,7 +94,8 @@ test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and GizInfer 
         try {
             Http.serve(l3, (req: Request): Response => {
                 if (Http.pathOf(req) === "/monitor/data") {
-                    return Http.json(200, utf8(`{"model":"Qwen4-35B-A3B-Gizlang-NV4","slots":1,"models":[{"id":"q","draft_mode":"DFlash 2"}]}`));
+                    // As GizInfer writes it: no model or slots at the top, the served models in rows.
+                    return Http.json(200, utf8(`{"model":"","gpus":[],"models":[{"id":"q","slots_total":1,"draft_mode":"DFlash 2"}]}`));
                 }
                 return Http.text(404, "not found");
             });
