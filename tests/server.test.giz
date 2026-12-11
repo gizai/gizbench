@@ -13,7 +13,7 @@ import {Request, Header} from "gizlang/http";
 import * as JsonMod from "gizlang/json";
 import * as Store from "../web/store.giz";
 import {engineSpecs} from "../web/engines.giz";
-import * as Advisor from "../web/advisor.giz";
+import * as Query from "../web/query.giz";
 import * as Auth from "../web/auth.giz";
 import * as WebHttp from "../web/http.giz";
 
@@ -61,8 +61,8 @@ function getFreshChallenge(ctx: WebHttp.AppContext): JsonMod.Json {
 test("bootstrap separates 32x sub-workloads and default view collapses older versions cleanly", () => {
     const { ctx, dbPath } = freshContext("seed");
     try {
-        const snap = Advisor.loadSnapshot(ctx.db);
-        const meta = Advisor.catalogMeta(snap);
+        const snap = Query.loadSnapshot(ctx.db);
+        const meta = Query.catalogMeta(snap);
         expect(meta.verifiedRuns >= 40).toBe(true);
         expect(meta.models.length >= 6).toBe(true);
         expect(meta.engines.length >= 7).toBe(true);
@@ -92,12 +92,12 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         }
 
         // Matrix only awards `Best` where >=2 engines competed, and sorts multi-engine rows first.
-        const q4Rows = Advisor.filterRuns(snap, {
+        const q4Rows = Query.filterRuns(snap, {
             q: "", model: "qwen4-35b-a3b", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", sort: "solo", view: "matrix"
         });
-        const mat = Advisor.buildMatrix(q4Rows, "solo");
+        const mat = Query.buildMatrix(q4Rows, "solo");
         expect(mat.rows.length > 0 && mat.rows[0].populatedCount >= 2).toBe(true);
         for (const mr of mat.rows) {
             if (mr.populatedCount < 2) {
@@ -106,20 +106,20 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         }
 
         // Advisor withholds `Recommended` on All models and anchors single-model cards cleanly to one GPU.
-        const allAdv = Advisor.advise(snap, "", "", 0, "", "", "balanced");
+        const allAdv = Query.advise(snap, "", "", 0, "", "", "balanced");
         for (const c of allAdv) { expect(c.recommended).toBe(false); }
-        const q4Adv = Advisor.advise(snap, "qwen4-35b-a3b", "", 0, "", "", "solo");
+        const q4Adv = Query.advise(snap, "qwen4-35b-a3b", "", 0, "", "", "solo");
         expect(q4Adv.length >= 2 && q4Adv[0].recommended).toBe(true);
 
         // Default view (latest version per config) returns 9,170 JSONL WITHOUT stacking older 8,569 JSONL under it.
-        const latestRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=5090&sort=agg", [], b""));
+        const latestRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=nvidia-geforce-rtx-5090&sort=agg", [], b""));
         expect(latestRes.status).toBe(200);
         const latestDoc = JsonMod.parseBytes(latestRes.body)!;
         expect(latestDoc.field("count").integer()).toBe(1);
         expect(latestDoc.field("runs").list()[0].field("decode_agg_tps").numberOr(0.0) >= 9170.0).toBe(true);
 
         // With versions=all, BOTH 35976fdf2 (9,170) and older ca6a6b112 (8,569) appear!
-        const allRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=5090&versions=all&sort=agg", [], b""));
+        const allRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=nvidia-geforce-rtx-5090&versions=all&sort=agg", [], b""));
         expect(allRes.status).toBe(200);
         expect(JsonMod.parseBytes(allRes.body)!.field("count").integer()).toBe(2);
 
@@ -134,7 +134,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
 
         // Re-running bootstrap is idempotent.
         Store.bootstrap(ctx.db, "");
-        expect(Advisor.catalogMeta(Advisor.loadSnapshot(ctx.db)).totalRuns).toBe(meta.totalRuns);
+        expect(Query.catalogMeta(Query.loadSnapshot(ctx.db)).totalRuns).toBe(meta.totalRuns);
     } finally {
         cleanupDb(dbPath);
     }
@@ -276,11 +276,7 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
         expect(j3.field("updated").boolean()).toBe(false);
         expect(j3.field("id").text()).not.toBe(id1);
 
-        // 9. User filter (?user=alice / ?user=@Alice / /u/alice) and interactive table links work properly.
-        const uRedir = WebHttp.handleRequest(ctx, Request("GET", "/u/alice", [], b""));
-        expect(uRedir.status).toBe(303);
-        expect(Http.header(uRedir.headers, "location") ?? "").toBe("/?user=alice");
-
+        // 9. The submitter's contributor page lists their runs, links GitHub once, and links every entity to its page.
         const uApi = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?user=@Alice&versions=all", [], b""));
         expect(uApi.status).toBe(200);
         const uDoc = JsonMod.parseBytes(uApi.body)!;
@@ -289,14 +285,19 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
             expect(it.field("submitter").text()).toBe("@alice");
         }
 
-        const uPage = WebHttp.handleRequest(ctx, Request("GET", "/?user=alice", [], b""));
-        expect(uPage.status).toBe(200);
-        const uHtml = string(uPage.body);
-        expect(uHtml.includes("b-user-banner")).toBe(true);
-        expect(uHtml.includes("https://github.com/alice")).toBe(true);
-        expect(uHtml.includes("href=\"/?user=alice\"")).toBe(true);
-        expect(uHtml.includes("href=\"/?engine=llama.cpp")).toBe(true);
-        expect(uHtml.includes("href=\"/advisor?model=")).toBe(false);
+        for (const p of ["/users/alice", "/users/Alice"]) {
+            const uPage = WebHttp.handleRequest(ctx, Request("GET", p, [], b""));
+            expect(uPage.status).toBe(200);
+            const uHtml = string(uPage.body);
+            expect(uHtml.includes("href=\"https://github.com/alice\"")).toBe(true);
+            expect(uHtml.includes("href=\"/engines/llama.cpp\"")).toBe(true);
+            expect(uHtml.includes("href=\"/models/qwen4-35b-a3b\"")).toBe(true);
+            expect(uHtml.includes("href=\"/gpus/nvidia-geforce-rtx-4080\"")).toBe(true);
+            expect(uHtml.includes(`href="/runs/${j3.field("id").text()}"`)).toBe(true);
+        }
+        const home = string(WebHttp.handleRequest(ctx, Request("GET", "/", [], b"")).body);
+        expect(home.includes("href=\"/users/alice\"")).toBe(true);
+        expect(home.includes("github.com/alice")).toBe(false);
     } finally {
         cleanupDb(dbPath);
     }
@@ -306,13 +307,34 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
     const { ctx, dbPath } = freshContext("ui");
     try {
         // Every page renders via GizApp Server.shell with kernel script attached automatically.
-        for (const p of ["/", "/?view=matrix", "/advisor?model=qwen4-35b-a3b", "/submit", "/cli"]) {
+        const pages = [
+            "/", "/?view=matrix", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology",
+            "/models", "/engines", "/gpus", "/users",
+            "/models/qwen4-35b-a3b", "/models/qwen4-35b-a3b?view=matrix", "/engines/llama.cpp", "/engines/exllamav2",
+            "/gpus/nvidia-geforce-rtx-5090", "/gpus/nvidia-geforce-rtx-5090?sort=solo&quant=NVFP4"
+        ];
+        for (const p of pages) {
             const r = WebHttp.handleRequest(ctx, Request("GET", p, [], b""));
-            expect(r.status).toBe(200);
+            expect(`${p} ${r.status}`).toBe(`${p} 200`);
             const html = string(r.body);
             expect(html.includes(ctx.shell.style.path)).toBe(true);
             expect(html.includes(ctx.shell.kernel.path)).toBe(true);
             expect(html.includes("/assets/logo-light.svg")).toBe(true);
+        }
+
+        // Entity pages carry their own facts and keep their filters on their own path.
+        const eng = string(WebHttp.handleRequest(ctx, Request("GET", "/engines/llama.cpp", [], b"")).body);
+        expect(eng.includes("Strengths")).toBe(true);
+        expect(eng.includes("action=\"/engines/llama.cpp\"")).toBe(true);
+        expect(eng.includes("href=\"/engines/llama.cpp?sort=solo\"")).toBe(true);
+        const gpu = string(WebHttp.handleRequest(ctx, Request("GET", "/gpus/nvidia-geforce-rtx-5090", [], b"")).body);
+        expect(gpu.includes("NVIDIA GeForce RTX 5090")).toBe(true);
+        expect(gpu.includes("href=\"/engines/gizinfer\"")).toBe(true);
+
+        // Unknown entities and retired paths answer 404.
+        for (const p of ["/models/no-such-model", "/gpus/no-such-gpu", "/users/nobody", "/cli", "/benchmarks", "/u/alice", "/api/benchmarks", "/api/inference/benchmarks"]) {
+            const r = WebHttp.handleRequest(ctx, Request("GET", p, [], b""));
+            expect(`${p} ${r.status}`).toBe(`${p} 404`);
         }
         for (const assetPath of [ctx.shell.style.path, ctx.shell.kernel.path, "/assets/logo-light.svg", "/assets/logo-dark.svg", "/assets/mark.svg", "/install.sh", "/health"]) {
             const r = WebHttp.handleRequest(ctx, Request("GET", assetPath, [], b""));

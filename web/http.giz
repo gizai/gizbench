@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Standalone GizBench HTTP server router built directly on GizApp (@giz/app/server):
-// - Zero-reload SPA DOM-morphing SSR pages via Server.shell + Server.identity + Server.page
+// - Zero-reload SPA DOM-morphing SSR pages via Server.shell + Server.identity + Server.page:
+//   / (leaderboard), /models|/engines|/gpus|/users (index) and /<kind>/<key> (entity page), /runs/<id>,
+//   /advisor, /methodology, /submit, /moderate
 // - GitHub-only OAuth 2.0 + revocable personal CLI tokens (`gb_*`) + browser CLI / /monitor handoff
 // - Anti-tamper live challenge-attested ingestion (`POST /api/v1/challenge` -> `POST /api/v1/runs`, `/api/v1/ingest/monitor`)
 // - Open Data NDJSON export (`/api/v1/export.jsonl`), `/install.sh`, and `/health`
@@ -16,7 +18,7 @@ import * as Text from "gizlang/text";
 import * as Data from "@giz/model/data";
 import {BenchRun, workloads, defaultWorkloadForSlots} from "./schema.giz";
 import * as Store from "./store.giz";
-import * as Advisor from "./advisor.giz";
+import * as Query from "./query.giz";
 import * as Auth from "./auth.giz";
 import {AuthConfig, User} from "./auth.giz";
 import * as Attest from "./attest.giz";
@@ -193,7 +195,7 @@ function normalizeUserFilter(raw: string): string {
     return t.startsWith("@") ? t.byteSlice(1, t.byteLength).trim() : t;
 }
 
-function filterFromQuery(q: Http.Params): Advisor.Filter {
+function filterFromQuery(q: Http.Params): Query.Filter {
     const viewRaw = q.get("view").trim().toLowerCase();
     const verRaw = q.get("versions").trim().toLowerCase();
     const scopeRaw = q.get("scope").trim().toLowerCase();
@@ -365,17 +367,13 @@ function handleRunWeb(ctx: AppContext, request: Request, path: string, user: Opt
         }
     }
 
-    const snap = Advisor.loadSnapshot(ctx.db);
+    const snap = Query.loadSnapshot(ctx.db);
     let found: Option<BenchRun> = undefined;
     for (const r of snap.runs) { if (r.id === id) { found = r; break; } }
     if (found === undefined || (found!.status === "removed" && !admin)) {
-        return ssrPage(
-            ctx, request, "Run Not Found · GizBench",
-            View.notFoundPage(user, admin, "Benchmark run not found", "This benchmark run does not exist or has been removed.").markup,
-            Http.STATUS_NOT_FOUND
-        );
+        return notFound(ctx, request, user, admin, "Benchmark run not found", "This benchmark run does not exist or has been removed.");
     }
-    const v = Advisor.hydrate(snap, found!);
+    const v = Query.hydrate(snap, found!);
     const q = Http.query(request).valueOr(Http.Params([], []));
     let banner = "";
     let bannerKind = "note";
@@ -384,17 +382,17 @@ function handleRunWeb(ctx: AppContext, request: Request, path: string, user: Opt
     else if (q.get("flagged") === "1") { banner = "Thank you — your report has been logged for moderation review."; }
     else if (q.get("flag_err") !== "") { banner = flagErrorMessage(q.get("flag_err").trim()); bannerKind = "warning"; }
     else if (q.get("moderated") !== "") { banner = moderationNoticeMessage(q.get("moderated").trim()); }
-    const flags = admin ? Advisor.flagsOf(ctx.db, v.run.id) : [];
+    const flags = admin ? Query.flagsOf(ctx.db, v.run.id) : [];
     return ssrPage(ctx, request, `${v.model.name} · ${v.engine.name} · GizBench`, View.detailPage(user, admin, v, flags, banner, bannerKind).markup);
 }
 
 function handleApiRunsPath(ctx: AppContext, request: Request, runId: string, op: string, user: Option<User>, admin: bool): Response {
     if (runId === "") { return errJson(Http.STATUS_NOT_FOUND, "Run ID missing."); }
     if (op === "" && request.method === "GET") {
-        const snap = Advisor.loadSnapshot(ctx.db);
+        const snap = Query.loadSnapshot(ctx.db);
         for (const r of snap.runs) {
             if (r.id === runId && (r.status !== "removed" || admin)) {
-                return corsJson(Http.STATUS_OK, JsonMod.encode(Advisor.runToJson(Advisor.hydrate(snap, r))));
+                return corsJson(Http.STATUS_OK, JsonMod.encode(Query.runToJson(Query.hydrate(snap, r))));
             }
         }
         return errJson(Http.STATUS_NOT_FOUND, "Benchmark run not found.");
@@ -582,7 +580,7 @@ function handleApi(ctx: AppContext, request: Request, path: string, user: Option
 
     // ---- Open Data NDJSON download ----
     if (path === "/api/v1/export.jsonl" && (request.method === "GET" || request.method === "HEAD")) {
-        const dump = Advisor.exportJsonl(ctx.db);
+        const dump = Query.exportJsonl(ctx.db);
         return Response(Http.STATUS_OK, corsHeaders([
             Header("content-type", "application/x-ndjson; charset=utf-8"),
             Header("content-disposition", "attachment; filename=\"gizbench-runs.jsonl\""),
@@ -591,25 +589,25 @@ function handleApi(ctx: AppContext, request: Request, path: string, user: Option
     }
 
     // ---- Summary widget & /monitor attested ingest ----
-    if ((path === "/api/v1/summary" || path === "/api/inference/benchmarks") && request.method === "GET") {
-        return corsJson(Http.STATUS_OK, JsonMod.encode(Advisor.inferenceSummaryJson(ctx.db)));
+    if (path === "/api/v1/summary" && request.method === "GET") {
+        return corsJson(Http.STATUS_OK, JsonMod.encode(Query.inferenceSummaryJson(ctx.db)));
     }
-    if ((path === "/api/v1/ingest/monitor" || path === "/api/inference/benchmarks") && request.method === "POST") {
+    if (path === "/api/v1/ingest/monitor" && request.method === "POST") {
         return handleAttestedSubmission(ctx, request, "monitor", user, admin);
     }
 
     // ---- Runs list & attested CLI submit ----
-    if (path === "/api/v1/runs" || path === "/api/benchmarks") {
+    if (path === "/api/v1/runs") {
         if (request.method === "GET") {
-            const snap = Advisor.loadSnapshot(ctx.db);
+            const snap = Query.loadSnapshot(ctx.db);
             const q = Http.query(request).valueOr(Http.Params([], []));
             const f = filterFromQuery(q);
             const limit = Math.maxI64(1, Math.minI64(500, parseI64Or(q.get("limit"), 200)));
-            const rows = Advisor.filterRuns(snap, f);
+            const rows = Query.filterRuns(snap, f);
             const sliced = rows.length > limit ? rows.slice(0, limit) : rows;
             return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
                 ["total", "count", "runs"],
-                [Json.number(f64(rows.length)), Json.number(f64(sliced.length)), Json.array(sliced.map(Advisor.runToJson))]
+                [Json.number(f64(rows.length)), Json.number(f64(sliced.length)), Json.array(sliced.map(Query.runToJson))]
             )));
         }
         if (request.method === "POST") {
@@ -619,9 +617,9 @@ function handleApi(ctx: AppContext, request: Request, path: string, user: Option
     }
 
     // ---- Catalog meta ----
-    if ((path === "/api/v1/meta" || path === "/api/benchmarks/meta") && request.method === "GET") {
-        const snap = Advisor.loadSnapshot(ctx.db);
-        const meta = Advisor.catalogMeta(snap);
+    if (path === "/api/v1/meta" && request.method === "GET") {
+        const snap = Query.loadSnapshot(ctx.db);
+        const meta = Query.catalogMeta(snap);
         const modelsJson = meta.models.map(m => Json.object(
             ["slug", "name", "family", "architecture", "params_total_m", "params_active_m", "hf_repo"],
             [Json.string(m.slug), Json.string(m.name), Json.string(m.family), Json.string(m.architecture),
@@ -646,24 +644,24 @@ function handleApi(ctx: AppContext, request: Request, path: string, user: Option
     }
 
     // ---- Engine Advisor API ----
-    if ((path === "/api/v1/advisor" || path === "/api/benchmarks/advisor") && request.method === "GET") {
-        const snap = Advisor.loadSnapshot(ctx.db);
+    if (path === "/api/v1/advisor" && request.method === "GET") {
+        const snap = Query.loadSnapshot(ctx.db);
         const q = Http.query(request).valueOr(Http.Params([], []));
         const rawModel = q.get("model").trim();
         const model = rawModel === "all" ? "" : rawModel;
         const useCase = q.get("use_case").trim().toLowerCase();
-        const cards = Advisor.advise(
+        const cards = Query.advise(
             snap, model, q.get("gpu").trim(), parseI64Or(q.get("vram"), 0),
             q.get("os").trim(), q.get("backend").trim(), useCase
         );
         return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
             ["count", "recommendations"],
-            [Json.number(f64(cards.length)), Json.array(cards.map(Advisor.advisorCardToJson))]
+            [Json.number(f64(cards.length)), Json.array(cards.map(Query.advisorCardToJson))]
         )));
     }
 
     // ---- Verified admin/CI batch ingest ----
-    if (path === "/api/v1/ingest" || path === "/api/benchmarks/ingest") {
+    if (path === "/api/v1/ingest") {
         if (request.method !== "POST") { return errJson(Http.STATUS_METHOD_NOT_ALLOWED, "Method not allowed."); }
         if (!Auth.isAdminBearer(ctx.auth, request)) {
             return errJson(Http.STATUS_FORBIDDEN, "Admin Bearer token required for verified ingestion.");
@@ -697,13 +695,6 @@ function handleApi(ctx: AppContext, request: Request, path: string, user: Option
         const op = slash >= 0 ? rest.byteSlice(slash + 1, rest.byteLength) : "";
         return handleApiRunsPath(ctx, request, runId, op, user, admin);
     }
-    if (path.startsWith("/api/benchmarks/runs/")) {
-        const rest = path.byteSlice(21, path.byteLength);
-        const slash = rest.byteIndexOf("/");
-        const runId = slash >= 0 ? rest.byteSlice(0, slash) : rest;
-        const op = slash >= 0 ? rest.byteSlice(slash + 1, rest.byteLength) : "";
-        return handleApiRunsPath(ctx, request, runId, op, user, admin);
-    }
 
     return errJson(Http.STATUS_NOT_FOUND, "Unknown GizBench API endpoint.");
 }
@@ -718,8 +709,8 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
 
     // Health check probe.
     if (path === "/health") {
-        const snap = Advisor.loadSnapshot(ctx.db);
-        const meta = Advisor.catalogMeta(snap);
+        const snap = Query.loadSnapshot(ctx.db);
+        const meta = Query.catalogMeta(snap);
         return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
             ["ok", "service", "runs", "verified"],
             [Json.boolean(true), Json.string("gizbench"), Json.number(f64(meta.totalRuns)), Json.number(f64(meta.verifiedRuns))]
@@ -806,34 +797,26 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         return handleApi(ctx, request, path, user, admin);
     }
 
-    // Web UI routes.
-    if (path === "/" || path === "/benchmarks") {
-        const snap = Advisor.loadSnapshot(ctx.db);
-        const meta = Advisor.catalogMeta(snap);
-        const q = Http.query(request).valueOr(Http.Params([], []));
-        let f = filterFromQuery(q);
-        // Matrix compares engines apples-to-apples on one model by default unless the user explicitly chooses "All models".
-        if (f.view === "matrix" && f.model === "" && !hasQueryKey(q, "model")) {
-            f.model = "qwen4-35b-a3b";
+    // Web UI routes: the leaderboard, then one index and one page per entity kind (/models, /engines, /gpus, /users).
+    if (path === "/") {
+        return explorerPage(ctx, request, user, admin, "", "");
+    }
+    const segEnd = path.byteIndexOf("/", 1);
+    const kind = Query.kindOfPath(segEnd < 0 ? path.byteSlice(1, path.byteLength) : path.byteSlice(1, segEnd));
+    if (kind !== "") {
+        const rawKey = segEnd < 0 ? "" : path.byteSlice(segEnd + 1, path.byteLength);
+        if (rawKey === "") {
+            const rows = Query.entityIndex(Query.loadSnapshot(ctx.db), kind);
+            return ssrPage(ctx, request, `${Query.kindLabel(kind, true)} · GizBench`, View.indexPage(user, admin, kind, rows).markup);
         }
-        const rows = Advisor.filterRuns(snap, f);
-        const matrix = Advisor.buildMatrix(rows, f.sort);
-        const notice = authNoticeMessage(q.get("auth_notice").trim());
-        const pageTitle = f.user !== "" ? `@${f.user} · GizBench` : "GizBench · Open LLM Inference Benchmarks";
-        return ssrPage(ctx, request, pageTitle, View.leaderboardPage(user, admin, meta, f, rows, matrix, notice).markup);
+        if (!rawKey.includes("/")) {
+            return explorerPage(ctx, request, user, admin, kind, Http.decode(rawKey, false) ?? rawKey);
+        }
     }
 
-    if (path.startsWith("/u/") || path.startsWith("/users/")) {
-        const prefixLen = path.startsWith("/u/") ? 3 : 7;
-        const rest = path.byteSlice(prefixLen, path.byteLength);
-        const slash = rest.byteIndexOf("/");
-        const handle = normalizeUserFilter(slash >= 0 ? rest.byteSlice(0, slash) : rest);
-        return Http.redirect(Http.STATUS_SEE_OTHER, handle !== "" ? `/?user=${Http.encode(handle)}` : "/");
-    }
-
-    if (path === "/advisor" || path === "/benchmarks/advisor") {
-        const snap = Advisor.loadSnapshot(ctx.db);
-        const meta = Advisor.catalogMeta(snap);
+    if (path === "/advisor") {
+        const snap = Query.loadSnapshot(ctx.db);
+        const meta = Query.catalogMeta(snap);
         const q = Http.query(request).valueOr(Http.Params([], []));
         const rawModel = q.get("model").trim();
         const explicitModel = hasQueryKey(q, "model");
@@ -846,18 +829,17 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         const backend = q.get("backend").trim();
         const rawUc = q.get("use_case").trim().toLowerCase();
         const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
-        const cards = Advisor.advise(snap, model, gpu, vram, os, backend, useCase);
+        const cards = Query.advise(snap, model, gpu, vram, os, backend, useCase);
         return ssrPage(ctx, request, "Engine Advisor · GizBench", View.advisorPage(user, admin, meta, model, gpu, vram, os, backend, useCase, cards).markup);
     }
 
-    if (path === "/cli") {
-        const snap = Advisor.loadSnapshot(ctx.db);
-        const meta = Advisor.catalogMeta(snap);
-        return ssrPage(ctx, request, "CLI & Open Data · GizBench", View.cliPage(user, admin, ctx.auth.origin, meta).markup);
+    if (path === "/methodology") {
+        const meta = Query.catalogMeta(Query.loadSnapshot(ctx.db));
+        return ssrPage(ctx, request, "Methodology & Open Data · GizBench", View.methodologyPage(user, admin, meta).markup);
     }
 
-    // Official-tool Submit Hub + personal CLI token management (manual form submission retired).
-    if (path === "/submit" || path === "/benchmarks/submit") {
+    // Official-tool Submit Hub + personal CLI token management (no manual number entry).
+    if (path === "/submit") {
         if (request.method === "POST") {
             return Http.text(Http.STATUS_METHOD_NOT_ALLOWED, "Manual web form submission is disabled. Sign in with GitHub and submit via `gizbench run --url <server> --submit` or GizInfer /monitor.");
         }
@@ -945,7 +927,7 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         }
     }
 
-    if (path === "/moderate" || path === "/benchmarks/moderate") {
+    if (path === "/moderate") {
         if (!admin) {
             if (user === undefined) {
                 return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/moderate");
@@ -968,8 +950,8 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
                 return Http.text(Http.STATUS_BAD_REQUEST, why);
             }
         }
-        const snap = Advisor.loadSnapshot(ctx.db);
-        const meta = Advisor.catalogMeta(snap);
+        const snap = Query.loadSnapshot(ctx.db);
+        const meta = Query.catalogMeta(snap);
         const q = Http.query(request).valueOr(Http.Params([], []));
         const tabRaw = q.get("state").trim().toLowerCase();
         const tab = (tabRaw === "unverified" || tabRaw === "removed" || tabRaw === "all") ? tabRaw : "flagged";
@@ -979,7 +961,7 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         for (const r of snap.runs) {
             const matchTab = tab === "all" || r.status === tab || (tab === "flagged" && r.flagCount > 0 && r.status !== "removed");
             if (!matchTab) { continue; }
-            items.push({ view: Advisor.hydrate(snap, r), flags: Advisor.flagsOf(ctx.db, r.id) });
+            items.push({ view: Query.hydrate(snap, r), flags: Query.flagsOf(ctx.db, r.id) });
         }
         items.sort((a, b) => a.view.run.updated > b.view.run.updated);
         return ssrPage(ctx, request, "Moderation · GizBench", View.moderatePage(user, admin, meta, tab, items, banner).markup);
@@ -988,13 +970,43 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
     if (path.startsWith("/runs/")) {
         return handleRunWeb(ctx, request, path, user, admin);
     }
-    if (path.startsWith("/benchmarks/runs/")) {
-        return Http.redirect(Http.STATUS_MOVED_PERMANENTLY, `/runs/${path.byteSlice(17, path.byteLength)}`);
-    }
+    return notFound(ctx, request, user, admin, "Page not found", "The page you requested does not exist on GizBench.");
+}
 
+function notFound(ctx: AppContext, request: Request, user: Option<User>, admin: bool, heading: string, detail: string): Response {
+    return ssrPage(ctx, request, `${heading} · GizBench`, View.notFoundPage(user, admin, heading, detail).markup, Http.STATUS_NOT_FOUND);
+}
+
+/** The run explorer: the leaderboard (kind "") or one entity page, whose path fixes that entity's filter. */
+function explorerPage(ctx: AppContext, request: Request, user: Option<User>, admin: bool, kind: string, key: string): Response {
+    const snap = Query.loadSnapshot(ctx.db);
+    const meta = Query.catalogMeta(snap);
+    const q = Http.query(request).valueOr(Http.Params([], []));
+    let f = filterFromQuery(q);
+    if (kind === "") {
+        // The matrix compares engines on one model unless the reader picks "All models".
+        if (f.view === "matrix" && f.model === "" && !hasQueryKey(q, "model")) { f.model = "qwen4-35b-a3b"; }
+        f.user = "";
+        const rows = Query.filterRuns(snap, f);
+        const notice = authNoticeMessage(q.get("auth_notice").trim());
+        return ssrPage(
+            ctx, request, "GizBench · Open LLM Inference Benchmarks",
+            View.leaderboardPage(user, admin, meta, f, rows, Query.buildMatrix(rows, f.sort), notice).markup
+        );
+    }
+    const page = Query.entityPage(snap, kind, key);
+    if (page === undefined) {
+        const what = Query.kindLabel(kind, false);
+        return notFound(ctx, request, user, admin, `${what} not found`, `No ${what.toLowerCase()} named "${key}" has benchmark runs on GizBench.`);
+    }
+    const e = page!;
+    if (kind === "model") { f.model = e.key; }
+    else if (kind === "engine") { f.engine = e.key; }
+    else if (kind === "gpu") { f.gpu = e.key; }
+    else { f.user = e.key; }
+    const rows = Query.filterRuns(snap, f);
     return ssrPage(
-        ctx, request, "Page Not Found · GizBench",
-        View.notFoundPage(user, admin, "Page not found", "The page you requested does not exist on GizBench.").markup,
-        Http.STATUS_NOT_FOUND
+        ctx, request, `${e.title} · GizBench`,
+        View.entityPage(user, admin, meta, e, f, rows, Query.buildMatrix(rows, f.sort)).markup
     );
 }

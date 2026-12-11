@@ -7,7 +7,8 @@
 // - GizApp SPA DOM-morphing navigation: ZERO full page reload (`window.__spaAlive` survives!),
 //   URL updates cleanly via pushState, ZERO scroll jump on tab/sort/filter clicks, and ZERO table column jitter!
 // - Theme toggle via GizApp g.appearance cookie persists across SPA morphs
-// - Official-tool-only /submit hub (manual web form retired)
+// - Official-tool-only /submit hub (no manual number entry)
+// - Entity names open model/engine/GPU pages whose filters stay on their own path
 import * as Http from "gizlang/http";
 import * as Task from "gizlang/task";
 import * as JsonMod from "gizlang/json";
@@ -22,7 +23,7 @@ const HOST = "gizbench.localhost";
 
 function verifyDesktop(b: mut Browser): void throws string {
     // 1. Verify every core route loads cleanly with zero horizontal overflow + GizBench brand logo loaded.
-    for (const path of ["/", "/?view=matrix", "/advisor?model=qwen4-35b-a3b", "/submit", "/cli"]) {
+    for (const path of ["/", "/?view=matrix", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology", "/models", "/engines/llama.cpp", "/gpus/nvidia-geforce-rtx-5090"]) {
         b.goto(`http://${HOST}${path}`);
         b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
         b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
@@ -131,17 +132,21 @@ function verifyDesktop(b: mut Browser): void throws string {
     b.until("!!document.querySelector('.b-matrix') && document.querySelector('select[name=\"model\"]').value === 'qwen4-35b-a3b' && document.querySelector('.b-mcell-val').textContent.includes('ms')", 10000);
     console.log("Matrix single-model default + TTFT mode ok");
 
-    // Verify clicking Engine name & GPU name in Runs Table filters the leaderboard in place (zero reload)
+    // Verify entity names open entity pages (zero reload), and a filter there stays on the entity page.
     b.goto(`http://${HOST}/`);
     b.until("!!document.querySelector('a.b-eng-name') && !!document.querySelector('a.b-hw-title')", 10000);
     void(b.eval("window.__spaAlive = 42;"));
     b.tap("a.b-eng-name");
-    b.until("location.pathname === '/' && location.search.includes('engine=')", 10000);
+    b.until("location.pathname.startsWith('/engines/') && !!document.querySelector('.b-facets')", 10000);
+    b.require("window.__spaAlive === 42");
+    b.tap(".b-sort-bar a[href*='sort=solo']");
+    b.until("location.pathname.startsWith('/engines/') && location.search.includes('sort=solo')", 10000);
     b.require("window.__spaAlive === 42");
     b.tap("a.b-hw-title");
-    b.until("location.pathname === '/' && location.search.includes('gpu=')", 10000);
+    b.until("location.pathname.startsWith('/gpus/') && !!document.querySelector('.b-facets')", 10000);
     b.require("window.__spaAlive === 42");
-    console.log("SPA engine & GPU cell filter links ok");
+    b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
+    console.log("SPA engine & GPU entity page links ok");
 
     // Verify cross-page SPA click to Run Detail page
     b.goto(`http://${HOST}/`);
@@ -160,7 +165,11 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string): Ve
         { path: "/?view=matrix", slug: "matrix" },
         { path: "/advisor?model=qwen4-35b-a3b", slug: "advisor" },
         { path: "/submit", slug: "submit" },
-        { path: "/cli", slug: "cli" },
+        { path: "/methodology", slug: "methodology" },
+        { path: "/models", slug: "models" },
+        { path: "/models/qwen4-35b-a3b", slug: "model" },
+        { path: "/engines/llama.cpp", slug: "engine" },
+        { path: "/gpus/nvidia-geforce-rtx-5090", slug: "gpu" },
         { path: "/runs/seed-gi-q4-5090-3597-c32-jsonl", slug: "detail" }
     ];
     let issues: Vec<string> = [];

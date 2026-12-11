@@ -3,9 +3,9 @@
 <script>
 // GizBench page chrome rendered inside GizApp's Server.shell / Server.page SPA morphing kernel.
 // Zero duplicated <html>/<head> boilerplate and zero custom JavaScript.
-import * as Http from "gizlang/http";
 import {Html} from "gizlang/html";
 import {User, repoStars} from "./auth.giz";
+import {entityHref} from "./query.giz";
 
 function navClass(active: string, name: string): string {
     return active === name ? "gb-link active" : "gb-link";
@@ -44,7 +44,7 @@ function formatStars(n: i64): string {
                     </button>
                     <div if={user !== undefined} class="gb-user-chip">
                         <img if={user!.avatarUrl !== ""} class="gb-avatar" src={user!.avatarUrl} alt={user!.login} width="20" height="20"/>
-                        <a href={"/?user=" + Http.encode(user!.login)} title="View your submitted benchmarks">{"@" + user!.login}</a>
+                        <a href={entityHref("user", user!.login)} title="Your contributor page">{"@" + user!.login}</a>
                         <form method="post" action="/auth/logout" class="gb-logout-form" data-hard="">
                             <button type="submit" class="gb-link-btn">Sign out</button>
                         </form>
@@ -57,8 +57,12 @@ function formatStars(n: i64): string {
             </div>
             <nav class="gb-links" aria-label="Primary navigation">
                 <a class={navClass(activeNav, "leaderboard")} href="/">Leaderboard</a>
-                <a class={navClass(activeNav, "advisor")} href="/advisor"><span class="gb-hide-xs">Engine </span>Advisor</a>
-                <a class={navClass(activeNav, "cli")} href="/cli">CLI &amp; <span class="gb-hide-xs">Open </span>Data</a>
+                <a class={navClass(activeNav, "models")} href="/models">Models</a>
+                <a class={navClass(activeNav, "engines")} href="/engines">Engines</a>
+                <a class={navClass(activeNav, "gpus")} href="/gpus">GPUs</a>
+                <a class={navClass(activeNav, "users")} href="/users">Contributors</a>
+                <a class={navClass(activeNav, "advisor")} href="/advisor">Advisor</a>
+                <a class={navClass(activeNav, "methodology")} href="/methodology">Methodology</a>
                 <a class={navClass(activeNav, "submit")} href="/submit">Submit</a>
                 <a if={isAdmin} class={navClass(activeNav, "moderate")} href="/moderate">Moderate</a>
             </nav>
@@ -72,8 +76,8 @@ function formatStars(n: i64): string {
             <div><strong>GizBench</strong> · Open-Source LLM Inference Benchmark Platform (Apache-2.0)</div>
             <div class="gb-footer-links">
                 <a href="/api/v1/export.jsonl" download="gizbench-runs.jsonl" data-hard="">Open Data (JSONL)</a>
-                <a href="/api/v1/runs" data-hard="">REST API</a>
-                <a href="/cli">Methodology &amp; CLI</a>
+                <a href="/methodology#api">REST API</a>
+                <a href="/methodology">Methodology</a>
                 <a href="https://github.com/gizai/gizbench" target="_blank" rel="noopener">github.com/gizai/gizbench</a>
             </div>
         </div>

@@ -14,7 +14,10 @@ Written end-to-end in [Gizlang](https://github.com/gizai/gizlang) (Apache-2.0) a
 - **Automatic Hardware & Power Telemetry (`gizbench probe`)**: Detects OS, CPU, RAM, GPU vendor/model/architecture/VRAM/multi-GPU count, and live GPU wattage (`tok/s/W`) and temperature across Linux, macOS, and Windows.
 - **Public Leaderboard & Engine Advisor (`gizbench serve`)**:
   - Zero-reload SPA morphing UI powered by `@giz/app` with fixed table geometry (zero scroll jump, zero column jitter)
-  - Interactive **Runs Table**, **Hardware × Engine Pivot Matrix**, and **Engine Advisor**
+  - One run explorer (**Runs Table** + **Hardware × Engine Matrix**) on the leaderboard and on every entity page
+  - Entity pages with an index each: `/models/<slug>`, `/engines/<slug>`, `/gpus/<slug>`, and contributor pages `/users/<github-login>` (with the GitHub link)
+  - One link rule: an entity name opens its page, a metric opens its run (`/runs/<id>`), an attribute (quant, workload, OS, backend, source) filters the current list
+  - **Engine Advisor** (`/advisor`), **Methodology & API** (`/methodology`), and the official-tool **Submit** hub (`/submit`)
   - **Open Dataset Export** (`/api/v1/export.jsonl` NDJSON dump of every active public run)
 
 ## Quick Start
@@ -87,7 +90,7 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 | Method & Route | Description |
 | --- | --- |
 | `GET /api/v1/export.jsonl` | ClickBench-style NDJSON dump of all active public runs |
-| `GET /api/v1/runs` | Filterable, sortable JSON leaderboard (`model`, `engine`, `gpu`, `os`, `backend`, `workload`, `verified`, `exact`, `versions`, `sort`) |
+| `GET /api/v1/runs` | Filterable, sortable JSON leaderboard (`model`, `engine`, `gpu`, `user`, `os`, `backend`, `workload`, `verified`, `exact`, `versions`, `sort`); `model`, `engine`, `gpu`, and `user` take the keys of the entity page URLs |
 | `POST /api/v1/challenge` | Issue a single-use HMAC live attestation challenge (nonce + dynamic correctness gates) |
 | `POST /api/v1/runs` | Submit an attested CLI run batch (requires `Authorization: Bearer gb_...` + live challenge proof) |
 | `POST /api/v1/ingest/monitor` | Submit an attested run from an inference `/monitor` console (requires GitHub `gb_...` token + live challenge proof) |
