@@ -10,6 +10,8 @@ import {Header, Request, Incoming} from "gizlang/http";
 import * as Tls from "gizlang/tls";
 import * as Task from "gizlang/task";
 import * as JsonMod from "gizlang/json";
+import * as Text from "gizlang/text";
+import * as Crypto from "gizlang/crypto";
 import {Json} from "gizlang/json";
 import * as Suite from "../workloads/suite_v1.giz";
 import {GateCheckResult, WorkloadSpec} from "../workloads/suite_v1.giz";
@@ -633,8 +635,12 @@ function servedHardware(hw: Probe.HardwareProfile, baseUrl: string, apiKey: stri
     const gpus = doc!.field("gpus").list();
     if (gpus.length === 0) { return hw; }
     const g = gpus[0]; const name = g.field("name").text();
-    // The server's card is this machine's (a local run): the probe's fuller profile stands.
-    if (name === "" || hw.gpuModel.includes(name) || name.includes(hw.gpuModel)) { return hw; }
+    // The server runs on this machine (its digest of the host name is this one's; a server before it, a card of the same
+    // name): the probe's fuller profile stands. A name alone missed a local AMD card that the two name differently.
+    const machine = doc!.field("machine").text();
+    let here = ""; try { here = Text.hexEncode(Crypto.sha256(utf8(sys.hostname()))).byteSlice(0, 16); } catch {}
+    const local = machine !== "" ? machine === here : (hw.gpuModel.includes(name) || name.includes(hw.gpuModel));
+    if (name === "" || local) { return hw; }
     const kind = g.field("kind").text();
     const vram = g.field("total_bytes").integerOr(0) / 1048576;
     let out = hw;
