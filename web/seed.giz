@@ -5,13 +5,14 @@
 // engine descriptions, controlled same-hardware Lab H2H runs, and high-trust cited benchmarks.
 // Note: static seed entries always carry `attested: false`; live `Attested` badges are reserved
 // strictly for challenge-verified CLI and /monitor submissions.
-import {BenchModel, BenchEngine, BenchHardware, BenchRun} from "./schema.giz";
+import {BenchModel, BenchEngine, BenchHardware, BenchRun, ENGINE_BENCH} from "./schema.giz";
 import {engineSpecs} from "./engines.giz";
 import {curatedModels, curatedHardware, curatedRuns} from "./curated.giz";
 
 const SEED_TS: i64 = 1796860800000; // 2026-12-10T00:00:00Z
 const LATEST_TS: i64 = 1796904000000; // 2026-12-10T12:00:00Z
 const LATEST_4090_TS: i64 = 1796965200000; // 2026-12-11T05:00:00Z
+const H100P_TS: i64 = 1796998800000; // 2026-12-11T14:20:00Z
 
 export function seedModels(): Vec<BenchModel> {
     let out: Vec<BenchModel> = [
@@ -99,6 +100,12 @@ export function seedHardware(): Vec<BenchHardware> {
             topology: "PCIe Gen5 x16 · 94 GB HBM3e (3.9 TB/s)", created: SEED_TS, updated: SEED_TS
         },
         {
+            slug: "nvidia-h100-pcie-1x-80g-linux-cuda", os: "Linux", osVersion: "Ubuntu 22.04", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA H100 PCIe (80 GB)", gpuArch: "sm_90a", gpuCount: 1,
+            vramPerGpuMib: 81559, vramTotalMib: 81559, cpuModel: "Intel Xeon (Sapphire Rapids)", hostRamMib: 128806,
+            topology: "Rented cloud instance · 80 GB HBM3 · 32 vCPU", created: SEED_TS, updated: SEED_TS
+        },
+        {
             slug: "nvidia-rtx-3090-2x-48g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
             gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 3090", gpuArch: "sm_86", gpuCount: 2,
             vramPerGpuMib: 24576, vramTotalMib: 49152, cpuModel: "Multi-GPU Host", hostRamMib: 131072,
@@ -153,6 +160,9 @@ export function seedRuns(): Vec<BenchRun> {
     const strix = "amd-radeon-8060s-strix-halo-1x-uma-linux-hip";
     const r4060m = "nvidia-rtx-4060-laptop-1x-8g-linux-cuda";
     const h100 = "nvidia-h100-nvl-1x-94g-linux-cuda";
+    const h100p = "nvidia-h100-pcie-1x-80g-linux-cuda";
+    const vH100p = "0.1.0-preview (6a9dcac9f)";
+    const ossServe = "giz serve openai/gpt-oss-20b --port 8000 --slots 64";
     const r3090x2 = "nvidia-rtx-3090-2x-48g-linux-cuda";
     const q4 = "qwen4-35b-a3b";
     const q4Cmd5090 = "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 64 --kv 8";
@@ -332,7 +342,7 @@ export function seedRuns(): Vec<BenchRun> {
             1406, 1406, 65598, 159860, 23398, 11520,
             "llm-bench needle gizai/Qwen4-35B-A3B-Gizlang-NV4 hay.txt 1048576 50 --kv=2 --drafts=0 --rows=512 --reserve=134217728",
             "1M context on one 24 GB RTX 4090 (stock 450 W): a 1,048,651-token prompt, RULER needle at 50% answered right; 6,560 tok/s prefill, 140.6 tok/s decode, 22.85 GiB VRAM peak, every expert on the card. Q2-RHT NIAH also right at 128K, 256K and 512K (13,200 / 12,548 / 11,008 tok/s prefill; 194 / 197 / 162 tok/s decode with DFlash 2).",
-            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 0, 0, 1, LATEST_4090_TS),
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", ENGINE_BENCH, 0, 0, 1, LATEST_4090_TS),
         run("seed-gi-q4-4090-solo-json", q4, "gizinfer", r4090, "0.1.0-preview",
             "NVFP4", "Q4", "DFlash 2", "solo-json", 256, 0, 512, 16384, 1,
             4491, 4491, 0, 41, 22016, 15360,
@@ -345,6 +355,25 @@ export function seedRuns(): Vec<BenchRun> {
             "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 2 --context 8192 --kv 4 --drafts 0",
             "Pure autoregressive baseline on RTX 4090 24 GB (212.6 tok/s, 20.6 GiB VRAM).",
             "", "internal", "Lab Run", q4InfUrl, "2026-12-08"),
+        // The asked-context plan (6a9dcac9f) and the Hopper check (79db77d6f), by the engine bench.
+        runEx("seed-gi-q4-4090-6a9d-context-1m", q4, "gizinfer", r4090, "0.1.0-preview (6a9dcac9f)",
+            "NVFP4", "Q4", "DFlash 2", "custom", 4171, 0, 96, 1048576, 1,
+            914, 914, 15682, 2660, 23206, 3466,
+            "llm-bench needle gizai/Qwen4-35B-A3B-Gizlang-NV4 hay.txt 4096 50 --context=1048576",
+            "An asked 1,048,576-token context on one 24 GB RTX 4090 with no --kv: the plan keeps the KV at 4 bits and moves 51 of 257 experts a layer to pinned RAM (3.4 GiB). A 4,171-token prompt at 1,568 tok/s, needle right, 91.4 tok/s decode. The same prompt at --context=688128: 2,955 tok/s and 144.7 tok/s; at 589824: 3,728 and 147.1; at 1,048,576 with --kv=2 (19 experts in RAM): 3,727 and 137.8. 22.7 GiB VRAM peak.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", ENGINE_BENCH, 0, 0, 1, H100P_TS),
+        runEx("seed-gi-q4-h100-79db-solo-code", q4, "gizinfer", h100, "0.1.0-preview (79db77d6f)",
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "solo-code", 32, 0, 256, 288, 1,
+            2990, 2990, 0, 39, 0, 0,
+            "llm-bench chat gizai/Qwen4-35B-A3B-Gizlang-NV4 \"Write a quicksort in Python with comments.\" 256",
+            "Engine bench on 1x H100 NVL, one run: 256 tokens at 299.0 tok/s decode (286.9 with the 39 ms prompt), 188 of 264 drafts kept. The GPU agrees with the host's logits at 300 and 600 tokens (`check`).",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", ENGINE_BENCH, 0, 0, 1, H100P_TS),
+        runEx("seed-gi-q4-h100-79db-prefill-40k", q4, "gizinfer", h100, "0.1.0-preview (79db77d6f)",
+            "NVFP4", "FP8 (Q8)", "DFlash 2", "prefill-40k", 262219, 0, 96, 262352, 1,
+            1535, 1535, 38121, 68786, 27515, 0,
+            "llm-bench needle gizai/Qwen4-35B-A3B-Gizlang-NV4 hay.txt 262144 50",
+            "Engine bench on 1x H100 NVL, a correctness run on a fresh install (no recorded kernel tunings): a 262,219-token prompt at 3,812 tok/s, needle at 50% right, 153.5 tok/s decode. With --kv=2: 3,770 tok/s and 153.2 tok/s, right. At 65,611 tokens: right, 209.3 tok/s decode.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", ENGINE_BENCH, 0, 0, 1, H100P_TS),
 
         // ---- RTX 4070 Ti SUPER (16 GB, Tiered LFU VRAM + Pinned RAM) — Qwen4-35B-A3B ----
         runEx("seed-gi-q4-4070tis-solo", q4, "gizinfer", r4070tis, "0.1.0-preview",
@@ -408,31 +437,106 @@ export function seedRuns(): Vec<BenchRun> {
             "8x concurrent dense 27B serving with 742K NVFP4 KV pool (31,602 MiB VRAM).",
             "", "internal", "Lab Run", q4InfUrl, "2026-12-08"),
 
-        // ---- NVIDIA H100 NVL (94 GB) & AMD Strix Halo — gpt-oss-20b & gpt-oss-120b ----
-        run("seed-gi-gptoss20-h100-c64", "gpt-oss-20b", "gizinfer", h100, "0.1.0-preview (970cb44ac)",
+        // ---- NVIDIA H100 NVL (94 GB) & AMD Strix Halo — gpt-oss-20b & gpt-oss-120b, by the engine bench ----
+        runEx("seed-gi-gptoss20-h100-c64", "gpt-oss-20b", "gizinfer", h100, "0.1.0-preview (970cb44ac)",
             "MX4", "F16", "n-gram", "parallel-64x", 1024, 0, 256, 32768, 64,
             710, 45426, 161260, 64, 18432, 8192,
-            "giz serve openai/gpt-oss-20b --port 8000 --slots 64",
+            "llm-bench speed openai/gpt-oss-20b 1 8 32 64",
             "Native OCP MXFP4 on 1x H100 NVL (B=1 297.4 tok/s, B=32 2,936.9 tok/s, B=64 4,542.6 tok/s, PP=1024 16,126 tok/s).",
-            "", "internal", "Lab Run", q4InfUrl, "2026-12-10"),
-        run("seed-gi-gptoss20-strix-prefill", "gpt-oss-20b", "gizinfer", strix, "0.1.0-preview (970cb44ac)",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-10", ENGINE_BENCH, 0, 0, 0, SEED_TS),
+        runEx("seed-gi-gptoss20-strix-prefill", "gpt-oss-20b", "gizinfer", strix, "0.1.0-preview (970cb44ac)",
             "MX4", "F16", "none", "prefill-1k", 1024, 0, 256, 32768, 1,
             785, 785, 37740, 271, 12288, 14336,
-            "giz serve openai/gpt-oss-20b --port 8000 --slots 8",
+            "llm-bench speed openai/gpt-oss-20b 1 8",
             "Native OCP MXFP4 on AMD Radeon 8060S Strix Halo (PP=1024 3,774 tok/s, B=1 78.5 tok/s, B=8 320.0 tok/s).",
-            "", "internal", "Lab Run", q4InfUrl, "2026-12-10"),
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-10", ENGINE_BENCH, 0, 0, 0, SEED_TS),
         runEx("seed-gi-gptoss120-h100-c64", "gpt-oss-120b", "gizinfer", h100, "0.1.0-preview (970cb44ac)",
             "MX4", "F16", "n-gram", "parallel-64x", 1024, 0, 256, 32768, 64,
             345, 22094, 86230, 119, 69632, 16384,
-            "giz serve openai/gpt-oss-120b --port 8000 --slots 64",
+            "llm-bench speed openai/gpt-oss-120b 1 8 32 64",
             "117B MoE 100% resident in 94 GB HBM3e (B=1 249.5 tok/s, B=32 1,559.8 tok/s, B=64 2,209.4 tok/s, PP=1024 8,623 tok/s, exact pass).",
-            "", "internal", "Lab Run", q4InfUrl, "2026-12-10", "", 0, 0, 1, SEED_TS),
-        run("seed-gi-gptoss120-h100-solo", "gpt-oss-120b", "gizinfer", h100, "0.1.0-preview (970cb44ac)",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-10", ENGINE_BENCH, 0, 0, 1, SEED_TS),
+        runEx("seed-gi-gptoss120-h100-solo", "gpt-oss-120b", "gizinfer", h100, "0.1.0-preview (970cb44ac)",
             "MX4", "F16", "n-gram", "solo-prose", 1024, 0, 256, 32768, 1,
             2495, 2495, 86230, 119, 69632, 16384,
-            "giz serve openai/gpt-oss-120b --port 8000 --slots 16",
+            "llm-bench speed openai/gpt-oss-120b 1",
             "Single-stream 117B MoE on 1x H100 NVL (249.5 tok/s with lookup drafts; 202.0 tok/s pure 1-tok CUDA Graph).",
-            "", "internal", "Lab Run", q4InfUrl, "2026-12-10"),
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-10", ENGINE_BENCH, 0, 0, 0, SEED_TS),
+
+        // ---- NVIDIA H100 PCIe (80 GB, rented) — gpt-oss-20b at 6a9dcac9f: suite-v1 over HTTP, then the engine bench ----
+        runEx("seed-gi-gptoss20-h100p-solo-conv", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "n-gram", "solo-conv", 118, 64, 384, 131072, 1,
+            2157, 2157, 0, 17, 79627, 0, ossServe,
+            "suite-v1 1x Chat on 1x H100 PCIe: 215.7 tok/s, 17 ms TTFT, 207 W (64 slots of 131,072 F16 KV positions, 79.6 GiB VRAM held).",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 207, 10, 1, H100P_TS),
+        runEx("seed-gi-gptoss20-h100p-solo-prose", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "n-gram", "solo-prose", 112, 64, 384, 131072, 1,
+            3042, 3042, 0, 17, 79627, 0, ossServe,
+            "suite-v1 1x Prose on 1x H100 PCIe: 304.2 tok/s, 17 ms TTFT, 244 W.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 244, 12, 1, H100P_TS),
+        runEx("seed-gi-gptoss20-h100p-solo-code", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "n-gram", "solo-code", 104, 66, 384, 131072, 1,
+            2800, 2800, 0, 34, 79627, 0, ossServe,
+            "suite-v1 1x Code on 1x H100 PCIe: 280.0 tok/s, 34 ms TTFT, 245 W.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 245, 11, 1, H100P_TS),
+        runEx("seed-gi-gptoss20-h100p-solo-json", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "n-gram", "solo-json", 117, 64, 384, 131072, 1,
+            3139, 3139, 0, 17, 79627, 0, ossServe,
+            "suite-v1 1x JSON on 1x H100 PCIe: 313.9 tok/s, 17 ms TTFT, 244 W.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 244, 13, 1, H100P_TS),
+        runEx("seed-gi-gptoss20-h100p-prefill-2k", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "n-gram", "prefill-2k", 2452, 0, 64, 131072, 1,
+            2825, 2825, 182290, 131, 79629, 0, ossServe,
+            "suite-v1 Prefill 2K on 1x H100 PCIe: 2,452 tokens at 18,229 tok/s (131 ms TTFT; 10 ms with the prompt kept), 282.5 tok/s decode after it, 253 W.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 253, 11, 1, H100P_TS),
+        runEx("seed-gi-gptoss20-h100p-prefill-16k", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "n-gram", "prefill-16k", 19200, 0, 64, 131072, 1,
+            2751, 2751, 138415, 1211, 79633, 0, ossServe,
+            "suite-v1 Prefill 8K–26K on 1x H100 PCIe: 19,200 tokens at 13,841 tok/s (1,211 ms TTFT; 20 ms with the prompt kept), 275.1 tok/s decode after it, 294 W.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 294, 9, 1, H100P_TS),
+        runEx("seed-gi-gptoss20-h100p-c4", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "n-gram", "parallel-4x", 105, 64, 256, 131072, 4,
+            1619, 6477, 0, 29, 79254, 0, ossServe,
+            "suite-v1 4x Parallel on 1x H100 PCIe: 647.7 tok/s aggregate (654.1 peak), 161.9 tok/s a stream, 29 ms TTFT, 311 W.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 311, 21, 1, H100P_TS),
+        runEx("seed-gi-gptoss20-h100p-c8", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "n-gram", "parallel-8x", 103, 85, 256, 131072, 8,
+            1276, 10209, 0, 28, 79254, 0, ossServe,
+            "suite-v1 8x Parallel on 1x H100 PCIe: 1,020.9 tok/s aggregate (1,067.1 peak), 127.6 tok/s a stream, 28 ms TTFT, 311 W.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 311, 33, 1, H100P_TS),
+        runEx("seed-gi-gptoss20-h100p-c16", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "n-gram", "parallel-16x", 103, 84, 256, 131072, 16,
+            1087, 17385, 0, 40, 79254, 0, ossServe,
+            "suite-v1 16x Parallel on 1x H100 PCIe: 1,738.5 tok/s aggregate (1,829.6 peak), 108.7 tok/s a stream, 40 ms TTFT, 278 W.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 278, 63, 1, H100P_TS),
+        runEx("seed-gi-gptoss20-h100p-c32", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "n-gram", "parallel-32x", 103, 84, 256, 131072, 32,
+            835, 26710, 0, 65, 79254, 0, ossServe,
+            "suite-v1 32x Parallel on 1x H100 PCIe: 2,671.0 tok/s aggregate (2,885.7 peak), 83.5 tok/s a stream, TTFT 55 ms median and 82 ms at most, 288 W.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 288, 93, 1, H100P_TS),
+        runEx("seed-gi-gptoss20-h100p-c64", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "n-gram", "parallel-64x", 95, 66, 420, 131072, 64,
+            647, 41386, 0, 138, 79254, 0, ossServe,
+            "suite-v1 64x Parallel (swarm) on 1x H100 PCIe: 4,138.6 tok/s aggregate (4,707.5 peak), 64.7 tok/s a stream, TTFT 162 ms median and 190 ms at most, 298 W. The arithmetic and JSON gates pass; the needle gate does not: the model reasons first, and the gate's 64-token limit ends the reply inside the passkey.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 298, 139, 0, H100P_TS),
+        runEx("seed-gi-gptoss20-h100p-prefill-1k", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "n-gram", "prefill-1k", 1024, 0, 128, 1280, 1,
+            3210, 3210, 165122, 62, 16433, 0,
+            "llm-bench speed openai/gpt-oss-20b 1",
+            "Engine bench on 1x H100 PCIe, in process: a 1,024-token prompt at 16,512 tok/s, then 321.0 tok/s decode on one sequence (564.8 tok/s over 512 tokens, 314 of 413 drafts kept). Batches in one step (`speed … 1 8 32 64`, 64 slots): 1 at 311.0 tok/s, 8 at 1,091.2 tok/s, 32 at 3,201.7 tok/s, 64 at 5,068.9 tok/s (5,228.4 without drafts). The GPU agrees with the host's logits at 21 of 24 compared rows of a 600-token prompt (`check`). 16.0 GiB VRAM peak, 293 W peak.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", ENGINE_BENCH, 0, 0, 1, H100P_TS),
+        runEx("seed-gi-gptoss20-h100p-solo-ar", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "none", "solo-ar", 1024, 0, 128, 1280, 1,
+            3153, 3153, 167096, 61, 16433, 0,
+            "llm-bench speed openai/gpt-oss-20b 1 --drafts=0",
+            "Engine bench on 1x H100 PCIe without drafts: 315.3 tok/s on one sequence (300.1 tok/s over 512 tokens), 16,710 tok/s on a 1,024-token prompt.",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", ENGINE_BENCH, 0, 0, 0, H100P_TS),
+        runEx("seed-gi-gptoss20-h100p-prefill-40k", "gpt-oss-20b", "gizinfer", h100p, vH100p,
+            "MX4", "F16", "n-gram", "prefill-40k", 65651, 0, 96, 65792, 1,
+            1316, 1316, 82760, 7933, 15219, 0,
+            "llm-bench needle openai/gpt-oss-20b hay.txt 65536 50",
+            "Engine bench on 1x H100 PCIe: a 65,651-token prompt at 8,276 tok/s, the needle at 50% answered right, 131.6 tok/s decode after it (43 of 152 drafts kept).",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", ENGINE_BENCH, 0, 0, 1, H100P_TS),
 
         // ---- RTX 5090 (32 GB + 249 GiB DDR5) — DeepSeek-V4.1-Flash (552B MoE 40L Tiered Q2/NV4) ----
         run("seed-gi-dsv41-5090-solo", "deepseek-v4.1-flash", "gizinfer", r5090, "0.1.0-preview (4d7c96f36)",

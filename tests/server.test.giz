@@ -12,6 +12,7 @@ import * as Http from "gizlang/http";
 import {Request, Header} from "gizlang/http";
 import * as JsonMod from "gizlang/json";
 import * as Store from "../web/store.giz";
+import {BenchRun, ENGINE_BENCH} from "../web/schema.giz";
 import {engineSpecs} from "../web/engines.giz";
 import * as Query from "../web/query.giz";
 import * as Auth from "../web/auth.giz";
@@ -132,9 +133,17 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         expect(firstLine.field("id").text() !== "").toBe(true);
         expect(firstLine.field("source_label").text() !== "").toBe(true);
 
-        // Re-running bootstrap is idempotent.
+        // Re-running bootstrap is idempotent, and a seed row takes every field of the seed again but its moderation.
+        const seedId = "seed-gi-gptoss20-h100p-prefill-1k";
+        ctx.db.from<BenchRun>().filter((it) => it.id === seedId).update(() => ({
+            suiteVersion: "", command: "edited", moderationNote: "kept"
+        }));
         Store.bootstrap(ctx.db, "");
         expect(Query.catalogMeta(Query.loadSnapshot(ctx.db)).totalRuns).toBe(meta.totalRuns);
+        const synced = ctx.db.from<BenchRun>().filter((it) => it.id === seedId).first()!;
+        expect(`${synced.suiteVersion} ${synced.command} ${synced.moderationNote}`).toBe(
+            `${ENGINE_BENCH} llm-bench speed openai/gpt-oss-20b 1 kept`
+        );
     } finally {
         cleanupDb(dbPath);
     }
