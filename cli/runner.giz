@@ -610,9 +610,43 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
     };
 }
 
+/** HW with the GPUs the server reports (GizInfer's /monitor/data names its own cards): the probe reads the machine
+ * gizbench runs on, so a run against another machine's server (an ssh tunnel, a LAN box) named this machine's GPU. */
+function servedHardware(hw: Probe.HardwareProfile, baseUrl: string, apiKey: string): Probe.HardwareProfile {
+    let u: Http.Url;
+    try { u = buildUrl(baseUrl, "/monitor/data"); } catch { return hw; }
+    let inc: Incoming;
+    try { inc = Tls.openUrl(u, Request("GET", u.target, authHeaders(apiKey, "application/json"), b"")); } catch { return hw; }
+    let raw = b"";
+    if (inc.status >= 200 && inc.status < 300) { try { raw = inc.restUpTo(131072); } catch {} }
+    inc.dispose();
+    const doc = JsonMod.parse(string(raw)).maybe();
+    if (doc === undefined || !doc!.isObject()) { return hw; }
+    const gpus = doc!.field("gpus").list();
+    if (gpus.length === 0) { return hw; }
+    const g = gpus[0]; const name = g.field("name").text();
+    // The server's card is this machine's (a local run): the probe's fuller profile stands.
+    if (name === "" || hw.gpuModel.includes(name) || name.includes(hw.gpuModel)) { return hw; }
+    const kind = g.field("kind").text();
+    const vram = g.field("total_bytes").integerOr(0) / 1048576;
+    let out = hw;
+    out.gpuModel = kind === "cuda" && !name.startsWith("NVIDIA") ? `NVIDIA ${name}` : name;
+    out.gpuVendor = kind === "cuda" ? "NVIDIA" : (kind === "hip" ? "AMD" : (kind === "metal" ? "Apple" : ""));
+    out.gpuArch = g.field("arch").text();
+    out.gpuCount = gpus.length; out.vramPerGpuMib = vram; out.vramTotalMib = vram * gpus.length;
+    out.backend = kind === "cuda" ? "CUDA" : (kind === "hip" ? "ROCm/HIP" : (kind === "metal" ? "Metal" : kind));
+    out.watts = i64(Math.round(g.field("power_w").numberOr(0.0))); out.tempC = g.field("temp_c").integerOr(0);
+    out.topology = `${gpus.length}x ${out.gpuModel} (reported by the server)`;
+    // The rest of the probe is this machine's, not the server's: only what the server says stays.
+    const os = doc!.field("os").text();
+    out.os = os !== "" ? os : hw.os; out.osVersion = out.os; out.arch = doc!.field("cpu_arch").text();
+    out.cpuModel = ""; out.cpuCores = 0; out.hostRamMib = 0; out.driverVersion = "";
+    return out;
+}
+
 /** Runs the full GizBench suite-v1 benchmark + dynamic correctness gates against any OpenAI-compatible server. */
 export function runSuite(opts: RunOptions): BenchReport throws string {
-    const hw = Probe.probeHardware();
+    const hw = servedHardware(Probe.probeHardware(), opts.url, opts.apiKey);
     const discovered = Engines.discoverTarget(opts.url, opts.apiKey);
 
     const model = opts.model.trim() !== "" ? opts.model.trim() : discovered.model;
