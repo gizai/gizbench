@@ -293,7 +293,7 @@ export function configSlotHash(
     return Security.digest(utf8(raw)).byteSlice(0, 32);
 }
 
-/** Seeds verified datasets, refreshes seed workload/provenance metadata on existing DBs, and optionally imports JSON/JSONL runs idempotently. */
+/** Seeds verified datasets, writes the seed's rows again over an existing DB, and optionally imports JSON/JSONL runs idempotently. */
 export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws string {
     try {
         const engines = seedEngines();
@@ -314,43 +314,35 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
                 }));
             }
         }
+        // The seed owns its rows: a row it no longer lists goes, and a listed row takes every field of the seed again
+        // but its moderation state. Runs of the CLI and the monitor are not touched.
         const seeds = seedRuns();
-        db.insertAll<BenchRun>(seeds, Query.Existing.keep());
         let seedIds = new Set<string>();
         for (const s of seeds) { seedIds.add(s.id); }
-        // Sync seed metadata & numeric metrics and prune retired static `seed:*` entries without touching user CLI/monitor runs.
-        const existingRuns = db.from<BenchRun>().rows();
-        for (const r of existingRuns) {
+        let held = new Map<string, BenchRun>();
+        for (const r of db.from<BenchRun>().rows()) {
             const isStaticSeed = r.dedupHash.startsWith("seed:") || r.id.startsWith("seed-") || r.id.startsWith("cur-");
             if (isStaticSeed && !seedIds.has(r.id)) {
                 void(db.from<BenchRun>().filter((it) => it.id === r.id).remove());
+            } else {
+                held.set(r.id, r);
             }
         }
+        let rows: Vec<BenchRun> = [];
         for (const s of seeds) {
-            const cur = db.from<BenchRun>().filter((it) => it.id === s.id).first();
-            if (cur !== undefined) {
-                const c = cur!;
-                if (c.workload !== s.workload || c.sourceKind !== s.sourceKind || c.sourceLabel !== s.sourceLabel
-                    || c.sourceUrl !== s.sourceUrl || c.engineVersion !== s.engineVersion || c.attested !== s.attested
-                    || c.submitter !== s.submitter || c.notes !== s.notes || c.decodeSoloX10 !== s.decodeSoloX10
-                    || c.decodeAggX10 !== s.decodeAggX10 || c.prefillX10 !== s.prefillX10 || c.ttftMs !== s.ttftMs) {
-                    db.from<BenchRun>().filter((it) => it.id === s.id).update(() => ({
-                        workload: s.workload,
-                        sourceKind: s.sourceKind,
-                        sourceLabel: s.sourceLabel,
-                        sourceUrl: s.sourceUrl,
-                        engineVersion: s.engineVersion,
-                        attested: s.attested,
-                        submitter: s.submitter,
-                        notes: s.notes,
-                        decodeSoloX10: s.decodeSoloX10,
-                        decodeAggX10: s.decodeAggX10,
-                        prefillX10: s.prefillX10,
-                        ttftMs: s.ttftMs
-                    }));
-                }
-            }
+            const cur = held.get(s.id);
+            if (cur === undefined) { rows.push(s); continue; }
+            const c = cur!;
+            rows.push({
+                ...s,
+                status: c.status,
+                flagCount: c.flagCount,
+                moderationNote: c.moderationNote,
+                moderatedBy: c.moderatedBy,
+                moderatedAt: c.moderatedAt
+            });
         }
+        db.insertAll<BenchRun>(rows, Query.Existing.replace());
     } catch (e) {
         throw `benchmark seed failed: ${e.message}`;
     }

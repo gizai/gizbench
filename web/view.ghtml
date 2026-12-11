@@ -9,7 +9,7 @@ import * as Http from "gizlang/http";
 import * as Text from "gizlang/text";
 import * as Layout from "./layout.ghtml";
 import {User} from "./auth.giz";
-import {BenchRun, BenchFlag, BenchApiToken, workloads, workloadLabel, flagReasons, sourceLabel, statusLabel, exactLabel} from "./schema.giz";
+import {BenchRun, BenchFlag, BenchApiToken, workloads, workloadLabel, flagReasons, sourceLabel, statusLabel, exactLabel, methodLabel} from "./schema.giz";
 import {engineNamesSummary, otherOpenAiEngineNames} from "./engines.giz";
 import {
     RunView, Filter, CatalogMeta, AdvisorCard, HardwareMatrix, MatrixCell, EntityPage, EntityRow, EntityStats, Facet,
@@ -849,7 +849,7 @@ function indexLede(kind: string): string {
                     <h3>Provenance Tiers</h3>
                     <ul class="b-guide-list">
                         <li><span class="b-pill b-attested">Attested</span> — live challenge-verified CLI or <code>/monitor</code> run tied to a GitHub account.</li>
-                        <li><span class="b-pill b-src-internal">Lab Run</span> — first-party benchmark on controlled, same-box hardware.</li>
+                        <li><span class="b-pill b-src-internal">Lab Run</span> — first-party benchmark on controlled, same-box hardware. Its method is on the run page: <code>suite-v1</code> (this CLI over HTTP), <code>engine-bench</code> (inside the engine's process, no HTTP server), or its own.</li>
                         <li><span class="b-pill b-src-curated">Cited</span> — official engine docs or a structured public benchmark report with a permalink.</li>
                         <li><span class="b-pill b-flagged">Flagged</span> — statistical outlier (&gt;3× baseline) or reported by 2+ users.</li>
                     </ul>
@@ -1191,7 +1191,7 @@ function indexLede(kind: string): string {
                         <div><dt>Engine &amp; Version</dt><dd><a class="b-cell-link" href={engineHref(v)}>{v.engine.name}</a><span if={r.engineVersion !== ""}>{" · " + r.engineVersion}</span></dd></div>
                         <div><dt>Quant / KV / Draft</dt><dd><a class="b-cell-link" href={"/?quant=" + Http.encode(r.quant)}>{r.quant}</a>{" · KV " + r.kvFormat + " · " + r.draftMethod}</dd></div>
                         <div><dt>Workload &amp; Slots</dt><dd><a class="b-cell-link" href={"/?workload=" + Http.encode(r.workload)}>{workloadLabel(r.workload)}</a>{" (C=" + string(r.slots) + ")"}</dd></div>
-                        <div><dt>Suite / Exactness</dt><dd>{(r.suiteVersion !== "" ? r.suiteVersion : "standard") + " · " + exactLabel(r.exactPass)}</dd></div>
+                        <div><dt>Method / Exactness</dt><dd>{methodLabel(r.suiteVersion) + " · " + exactLabel(r.exactPass)}</dd></div>
                         <div><dt>Tokens (Prompt / Cached / Out)</dt><dd class="mono small">{formatTokensTriple(r.promptTokens, r.cachedTokens, r.outputTokens)}</dd></div>
                         <div><dt>Context Length</dt><dd class="mono small">{r.contextLen > 0 ? Text.grouped(r.contextLen) + " tokens" : "—"}</dd></div>
                         <div>

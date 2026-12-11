@@ -335,6 +335,18 @@ export function sourceLabel(kind: string): string {
     return "Community";
 }
 
+/** The suite_version of a first-party run measured inside the engine's own process by its bench program (no HTTP
+ * server): the speed of the kernels and the scheduler without the serving path. A `suite-v1` run is measured by the
+ * gizbench CLI over the engine's HTTP endpoint, so the two are not the same measurement. */
+export const ENGINE_BENCH: string = "engine-bench";
+
+/** How a run was measured, by its suite_version (the run page's label). */
+export function methodLabel(suiteVersion: string): string {
+    if (suiteVersion === ENGINE_BENCH) { return "engine bench (in-process, no HTTP)"; }
+    if (suiteVersion === "") { return "own method (not suite-v1)"; }
+    return suiteVersion + " (gizbench CLI over HTTP)";
+}
+
 export function statusLabel(status: string): string {
     if (status === "verified") { return "Verified"; }
     if (status === "flagged") { return "Flagged"; }

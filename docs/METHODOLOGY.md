@@ -17,6 +17,15 @@ Every CLI run is tagged with `suite_version: "suite-v1"` and uses `temperature =
 | `parallel-64x` / `128x` / `256x` / `Nx` (`--suite swarm`) | 2–1,024 | 3-axis polyglot coding pool (16 languages × 16 systems modules × 4 variants = 1,024 unique prompts), auto-scaling to server slots or `--concs` | Sustained avg & live peak `tok/s`, active GPU lanes, exact token sum, TTFT p50/p95/max |
 | `prefill-2k` / `prefill-16k` / `prefill-40k` | 1 | Long-context haystack containing dynamic or canonical needle | Cold prefill (`tok/s`), warm prefix-cache `TTFT (ms)` |
 
+A first-party Lab row states its method in `suite_version`, and the run page shows it:
+
+- `suite-v1`: this CLI over the engine's HTTP endpoint, as above.
+- `engine-bench`: the engine's own bench program inside its process, with no HTTP server. It measures the kernels and
+  the scheduler without the serving path, and the row's command is the bench command. It is not a `suite-v1` number.
+- empty: the source's own method (cited reports, and Lab rows from before `suite-v1`).
+
+Compare rows of one method.
+
 ## 2. Dynamic Correctness Gates & 4-Layer Live Attestation
 
 Manual web submission of raw numbers is disabled (`POST /submit` returns `405`). To publish results from `gizbench run --submit` or a local `/monitor` console, the client must authenticate with GitHub and complete a **4-layer live challenge attestation**:
