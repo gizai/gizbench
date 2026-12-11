@@ -151,8 +151,12 @@ export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarge
                 if (kvFmt !== "") { out.kvFormat = kvFmt; }
                 else if (kvBits > 0) { out.kvFormat = `Q${kvBits}`; }
                 const draft = j.field("draft_method").text().trim();
+                // GizInfer names each model's draft mode (DFlash 2, MTP, Self-Spec, AR) in its "models" rows.
+                const served = j.field("models").list();
+                const mode = served.length > 0 ? served[0].field("draft_mode").text().trim() : "";
                 if (draft !== "") { out.draftMethod = draft; }
                 else if (j.field("drafter").text().trim() !== "") { out.draftMethod = j.field("drafter").text().trim(); }
+                else if (mode !== "") { out.draftMethod = mode === "AR" ? "none" : mode; }
                 const ctx = j.field("kv_capacity").integerOr(j.field("context").integerOr(0));
                 if (ctx > 0) { out.contextLen = ctx; }
                 const sl = j.field("slots").integerOr(0);

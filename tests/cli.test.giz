@@ -42,6 +42,11 @@ test("hardware probe returns structured host profile", () => {
     expect(hw.backend !== "").toBe(true);
     expect(hw.gpuModel !== "").toBe(true);
     expect(Probe.formatHardwareText(hw).includes("OS:")).toBe(true);
+    // Only the GPUs CUDA leaves to the server, where nvidia-smi numbers them alike.
+    expect(Probe.visibleNvidia("1", "PCI_BUS_ID")).toBe("1");
+    expect(Probe.visibleNvidia("GPU-8f3c", "")).toBe("GPU-8f3c");
+    expect(Probe.visibleNvidia("1", "")).toBe("");
+    expect(Probe.visibleNvidia("", "PCI_BUS_ID")).toBe("");
 });
 
 test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and GizInfer metadata", () => {
@@ -82,7 +87,25 @@ test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and GizInfer 
         return 0;
     });
 
+    // 3. Mock GizInfer (/monitor/data): its draft mode is in its "models" rows.
+    const l3 = sys.listen("127.0.0.1", 0);
+    const p3 = l3.port();
+    const t3 = Task.spawn((): i64 => {
+        try {
+            Http.serve(l3, (req: Request): Response => {
+                if (Http.pathOf(req) === "/monitor/data") {
+                    return Http.json(200, utf8(`{"model":"Qwen4-35B-A3B-Gizlang-NV4","slots":1,"models":[{"id":"q","draft_mode":"DFlash 2"}]}`));
+                }
+                return Http.text(404, "not found");
+            });
+        } catch {}
+        return 0;
+    });
+
     try {
+        const d3 = Engines.discoverTarget(`http://127.0.0.1:${p3}`, "");
+        expect(d3.engine).toBe("GizInfer");
+        expect(d3.draftMethod).toBe("DFlash 2");
         const d1 = Engines.discoverTarget(`http://127.0.0.1:${p1}`, "");
         expect(d1.engine).toBe("llama.cpp");
         expect(d1.engineVersion).toBe("b13099-abcdef");
@@ -98,8 +121,8 @@ test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and GizInfer 
         expect(d2.contextLen).toBe(32768);
         expect(d2.vramUsedMib).toBe(20480);
     } finally {
-        l1.dispose(); l2.dispose();
-        void(t1); void(t2);
+        l1.dispose(); l2.dispose(); l3.dispose();
+        void(t1); void(t2); void(t3);
     }
 });
 
