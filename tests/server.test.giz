@@ -94,7 +94,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         // Matrix only awards `Best` where >=2 engines competed, and sorts multi-engine rows first.
         const q4Rows = Advisor.filterRuns(snap, {
             q: "", model: "qwen4-35b-a3b", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
-            os: "", backend: "", quant: "", workload: "", source: "", verifiedOnly: false, exactOnly: false,
+            os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", sort: "solo", view: "matrix"
         });
         const mat = Advisor.buildMatrix(q4Rows, "solo");
@@ -275,6 +275,28 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
         const j3 = JsonMod.parseBytes(ok3.body)!;
         expect(j3.field("updated").boolean()).toBe(false);
         expect(j3.field("id").text()).not.toBe(id1);
+
+        // 9. User filter (?user=alice / ?user=@Alice / /u/alice) and interactive table links work properly.
+        const uRedir = WebHttp.handleRequest(ctx, Request("GET", "/u/alice", [], b""));
+        expect(uRedir.status).toBe(303);
+        expect(Http.header(uRedir.headers, "location") ?? "").toBe("/?user=alice");
+
+        const uApi = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?user=@Alice&versions=all", [], b""));
+        expect(uApi.status).toBe(200);
+        const uDoc = JsonMod.parseBytes(uApi.body)!;
+        expect(uDoc.field("count").integer()).toBe(2);
+        for (const it of uDoc.field("runs").list()) {
+            expect(it.field("submitter").text()).toBe("@alice");
+        }
+
+        const uPage = WebHttp.handleRequest(ctx, Request("GET", "/?user=alice", [], b""));
+        expect(uPage.status).toBe(200);
+        const uHtml = string(uPage.body);
+        expect(uHtml.includes("b-user-banner")).toBe(true);
+        expect(uHtml.includes("https://github.com/alice")).toBe(true);
+        expect(uHtml.includes("href=\"/?user=alice\"")).toBe(true);
+        expect(uHtml.includes("href=\"/?engine=llama.cpp")).toBe(true);
+        expect(uHtml.includes("href=\"/advisor?model=")).toBe(false);
     } finally {
         cleanupDb(dbPath);
     }

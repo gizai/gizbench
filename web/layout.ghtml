@@ -3,6 +3,7 @@
 <script>
 // GizBench page chrome rendered inside GizApp's Server.shell / Server.page SPA morphing kernel.
 // Zero duplicated <html>/<head> boilerplate and zero custom JavaScript.
+import * as Http from "gizlang/http";
 import {Html} from "gizlang/html";
 import {User, repoStars} from "./auth.giz";
 
@@ -43,7 +44,7 @@ function formatStars(n: i64): string {
                     </button>
                     <div if={user !== undefined} class="gb-user-chip">
                         <img if={user!.avatarUrl !== ""} class="gb-avatar" src={user!.avatarUrl} alt={user!.login} width="20" height="20"/>
-                        <a href={"https://github.com/" + user!.login} target="_blank" rel="noopener">{"@" + user!.login}</a>
+                        <a href={"/?user=" + Http.encode(user!.login)} title="View your submitted benchmarks">{"@" + user!.login}</a>
                         <form method="post" action="/auth/logout" class="gb-logout-form" data-hard="">
                             <button type="submit" class="gb-link-btn">Sign out</button>
                         </form>

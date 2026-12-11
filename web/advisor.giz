@@ -34,6 +34,7 @@ export type Filter = {
     quant: string;
     workload: string;
     source: string;
+    user: string;
     verifiedOnly: bool;
     exactOnly: bool;
     allVersions: bool;
@@ -284,8 +285,14 @@ function isNewerRun(a: BenchRun, b: BenchRun): bool {
     return a.decodeAggX10 > b.decodeAggX10;
 }
 
+function normalizeHandle(raw: string): string {
+    const t = raw.trim().toLowerCase();
+    return t.startsWith("@") ? t.byteSlice(1, t.byteLength).trim() : t;
+}
+
 export function filterRuns(snap: Snapshot, f: Filter): Vec<RunView> {
     const qLo = f.q.trim().toLowerCase();
+    const userLo = normalizeHandle(f.user);
     const gpuLo = f.gpu.trim().toLowerCase();
     let gpuExactExists = false;
     if (gpuLo !== "") {
@@ -310,6 +317,7 @@ export function filterRuns(snap: Snapshot, f: Filter): Vec<RunView> {
         if (f.engine !== "" && r.engineSlug !== f.engine) { continue; }
         if (f.workload !== "" && r.workload !== f.workload) { continue; }
         if (f.source !== "" && r.sourceKind !== f.source) { continue; }
+        if (userLo !== "" && normalizeHandle(r.submitter) !== userLo) { continue; }
         if (quantLo !== "" && r.quant.toLowerCase() !== quantLo) { continue; }
         const v = hydrate(snap, r);
         if (f.os !== "" && v.hw.os.toLowerCase() !== f.os.toLowerCase()) { continue; }
@@ -569,7 +577,7 @@ export function advise(
     const f: Filter = {
         q: "", model: modelSlug, engine: "", gpu: gpuFilter, gpuCountMin: 0,
         vramMinGb: 0, vramMaxGb: vramBudgetGb, os: osFilter, backend: backendFilter,
-        quant: "", workload: "", source: "", verifiedOnly: false, exactOnly: false, allVersions: false,
+        quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false, allVersions: false,
         scope: "", sort: "agg", view: ""
     };
     const matched = filterRuns(snap, f);

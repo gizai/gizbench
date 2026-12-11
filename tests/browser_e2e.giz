@@ -131,6 +131,18 @@ function verifyDesktop(b: mut Browser): void throws string {
     b.until("!!document.querySelector('.b-matrix') && document.querySelector('select[name=\"model\"]').value === 'qwen4-35b-a3b' && document.querySelector('.b-mcell-val').textContent.includes('ms')", 10000);
     console.log("Matrix single-model default + TTFT mode ok");
 
+    // Verify clicking Engine name & GPU name in Runs Table filters the leaderboard in place (zero reload)
+    b.goto(`http://${HOST}/`);
+    b.until("!!document.querySelector('a.b-eng-name') && !!document.querySelector('a.b-hw-title')", 10000);
+    void(b.eval("window.__spaAlive = 42;"));
+    b.tap("a.b-eng-name");
+    b.until("location.pathname === '/' && location.search.includes('engine=')", 10000);
+    b.require("window.__spaAlive === 42");
+    b.tap("a.b-hw-title");
+    b.until("location.pathname === '/' && location.search.includes('gpu=')", 10000);
+    b.require("window.__spaAlive === 42");
+    console.log("SPA engine & GPU cell filter links ok");
+
     // Verify cross-page SPA click to Run Detail page
     b.goto(`http://${HOST}/`);
     b.until("!!document.querySelector('a.b-run-link')", 10000);

@@ -69,6 +69,7 @@ function filterHref(f: Filter, sort: string, view: string, scope: string = ""): 
     if (f.quant !== "") { parts.push(`quant=${Http.encode(f.quant)}`); }
     if (f.workload !== "") { parts.push(`workload=${Http.encode(f.workload)}`); }
     if (f.source !== "") { parts.push(`source=${Http.encode(f.source)}`); }
+    if (f.user !== "") { parts.push(`user=${Http.encode(f.user)}`); }
     if (f.verifiedOnly) { parts.push("verified=1"); }
     if (f.exactOnly) { parts.push("exact=1"); }
     if (f.allVersions) { parts.push("versions=all"); }
@@ -78,10 +79,50 @@ function filterHref(f: Filter, sort: string, view: string, scope: string = ""): 
     return parts.length === 0 ? "/" : `/?${parts.join("&")}`;
 }
 
+function patchFilter(f: Filter, key: string, val: string): string {
+    let nf: Filter = {
+        q: f.q, model: f.model, engine: f.engine, gpu: f.gpu,
+        gpuCountMin: f.gpuCountMin, vramMinGb: f.vramMinGb, vramMaxGb: f.vramMaxGb,
+        os: f.os, backend: f.backend, quant: f.quant, workload: f.workload,
+        source: f.source, user: f.user, verifiedOnly: f.verifiedOnly,
+        exactOnly: f.exactOnly, allVersions: f.allVersions,
+        scope: f.scope, sort: f.sort, view: f.view
+    };
+    if (key === "model") { nf.model = val; }
+    else if (key === "engine") { nf.engine = val; nf.view = "table"; }
+    else if (key === "gpu") { nf.gpu = val; }
+    else if (key === "os") { nf.os = val; }
+    else if (key === "backend") { nf.backend = val; }
+    else if (key === "quant") { nf.quant = val; }
+    else if (key === "workload") { nf.workload = val; }
+    else if (key === "source") { nf.source = val; }
+    else if (key === "exact") { nf.exactOnly = val === "1"; }
+    else if (key === "user") { nf.user = val; }
+    return filterHref(nf, nf.sort, nf.view, "__keep");
+}
+
+function revsHref(r: RunView): string {
+    return `/?model=${Http.encode(r.model.slug)}&engine=${Http.encode(r.engine.slug)}&gpu=${Http.encode(gpuShortLabel(r.hw))}&versions=all`;
+}
+
+function userAvatarFromRows(rows: Vec<RunView>): string {
+    for (const r of rows) {
+        if (r.run.submitterAvatar !== "") { return r.run.submitterAvatar; }
+    }
+    return "";
+}
+
+function userDisplayHandle(f: Filter, rows: Vec<RunView>): string {
+    for (const r of rows) {
+        if (r.run.submitter !== "") { return r.run.submitter; }
+    }
+    return `@${f.user}`;
+}
+
 function hasActiveFilters(f: Filter): bool {
     return f.q !== "" || f.model !== "" || f.engine !== "" || f.gpu !== "" || f.gpuCountMin > 1
         || f.vramMinGb > 0 || f.vramMaxGb > 0 || f.os !== "" || f.backend !== "" || f.quant !== ""
-        || f.workload !== "" || f.source !== "" || f.verifiedOnly || f.exactOnly || f.allVersions || f.scope !== "";
+        || f.workload !== "" || f.source !== "" || f.user !== "" || f.verifiedOnly || f.exactOnly || f.allVersions || f.scope !== "";
 }
 
 function uniqueGpus(list: Vec<BenchHardware>): Vec<string> {
@@ -256,6 +297,7 @@ function displaySourceText(r: BenchRun): string {
         <form method="get" action="/" class="card b-filters" data-keep-scroll="" aria-label="Filter benchmarks">
             <input if={isMatrix} type="hidden" name="view" value="matrix"/>
             <input if={f.scope !== ""} type="hidden" name="scope" value={f.scope}/>
+            <input if={f.user !== ""} type="hidden" name="user" value={f.user}/>
             <div class="b-filter-grid">
             <div class="b-filter-row">
                 <input type="search" name="q" value={f.q} placeholder="Search model, GPU, engine, quant, version, @user, source…" aria-label="Search benchmarks"/>
@@ -336,6 +378,21 @@ function displaySourceText(r: BenchRun): string {
             </div>
         </form>
 
+        <section if={f.user !== ""} class="card b-user-banner" aria-label="Submitter filter">
+            <template const={uAvatar = userAvatarFromRows(rows)}/>
+            <div class="b-user-banner-left">
+                <img if={uAvatar !== ""} class="gb-avatar" src={uAvatar} alt={f.user} width="24" height="24"/>
+                <div>
+                    <strong>{userDisplayHandle(f, rows)}</strong>
+                    <span class="muted small">{" · " + string(rows.length) + (rows.length === 1 ? " benchmark run" : " benchmark runs")}</span>
+                </div>
+            </div>
+            <div class="b-user-banner-actions">
+                <a class="btn sm" href={"https://github.com/" + Http.encode(f.user)} target="_blank" rel="noopener">GitHub ↗</a>
+                <a class="btn sm" href={patchFilter(f, "user", "")} data-keep-scroll="">All users</a>
+            </div>
+        </section>
+
         <div class="b-results-wrap" data-k="results">
             <section if={rows.length === 0} class="card b-empty">
                 <h3>No matching benchmark runs</h3>
@@ -355,16 +412,21 @@ function displaySourceText(r: BenchRun): string {
                         <thead>
                             <tr>
                                 <th>Hardware Profile</th>
-                                <th each={eng of matrix.engines}>{eng.name}</th>
+                                <th each={eng of matrix.engines}>
+                                    <a class="b-th-link" href={patchFilter(f, "engine", eng.slug)} data-keep-scroll="" title={"Filter runs by " + eng.name}>{eng.name}</a>
+                                </th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr each={mr of matrix.rows} data-k={"m-" + mr.hw.slug}>
                                 <td>
-                                    <div class="b-hw-title">{mr.hwLabel}</div>
+                                    <a class="b-hw-title b-cell-link" href={patchFilter(f, "gpu", mr.hwLabel)} data-keep-scroll="" title={"Filter by " + mr.hwLabel}>{mr.hwLabel}</a>
                                     <div class="b-subline">
                                         <span>{mr.vramLabel}</span>
-                                        <span>{" · " + mr.hw.os + " · " + mr.hw.backend}</span>
+                                        <span>{" · "}</span>
+                                        <a class="b-sub-link" href={patchFilter(f, "os", mr.hw.os)} data-keep-scroll="">{mr.hw.os}</a>
+                                        <span>{" · "}</span>
+                                        <a class="b-sub-link" href={patchFilter(f, "backend", mr.hw.backend)} data-keep-scroll="">{mr.hw.backend}</a>
                                         <span if={mr.hw.gpuArch !== ""}>{" (" + mr.hw.gpuArch + ")"}</span>
                                     </div>
                                 </td>
@@ -410,9 +472,9 @@ function displaySourceText(r: BenchRun): string {
                                 <th>Engine</th>
                                 <th>Hardware &amp; OS</th>
                                 <th>Workload</th>
-                                <th class="num">Solo</th>
-                                <th class="num">Aggregate</th>
-                                <th class="num">Prefill / TTFT</th>
+                                <th class="num"><a class={f.sort === "solo" ? "b-th-sort active" : "b-th-sort"} href={filterHref(f, "solo", f.view, "__keep")} data-keep-scroll="">Solo</a></th>
+                                <th class="num"><a class={f.sort === "" || f.sort === "agg" ? "b-th-sort active" : "b-th-sort"} href={filterHref(f, "agg", f.view, "__keep")} data-keep-scroll="">Aggregate</a></th>
+                                <th class="num"><a class={f.sort === "prefill" ? "b-th-sort active" : "b-th-sort"} href={filterHref(f, "prefill", f.view, "__keep")} data-keep-scroll="">Prefill / TTFT</a></th>
                                 <th>Source</th>
                             </tr>
                         </thead>
@@ -421,29 +483,32 @@ function displaySourceText(r: BenchRun): string {
                                 <td class="c-model">
                                     <a class="b-run-link" href={"/runs/" + r.run.id}><strong>{r.model.name}</strong></a>
                                     <div class="b-subline">
-                                        <span class="b-chip">{r.run.quant}</span>
+                                        <a class="b-chip b-chip-link" href={patchFilter(f, "quant", r.run.quant)} data-keep-scroll="" title={"Filter by " + r.run.quant}>{r.run.quant}</a>
                                         <span if={r.run.kvFormat !== "" && r.run.kvFormat !== "auto"} class="b-chip">{"KV " + r.run.kvFormat}</span>
                                         <span if={r.run.draftMethod !== "" && r.run.draftMethod !== "none" && r.run.draftMethod !== "auto"} class="b-chip">{r.run.draftMethod}</span>
-                                        <span if={r.run.exactPass > 0} class="b-pill b-exact">Exact</span>
+                                        <a if={r.run.exactPass > 0} class="b-pill b-exact b-pill-link" href={patchFilter(f, "exact", "1")} data-keep-scroll="" title="Filter exact-pass runs">Exact</a>
                                     </div>
                                 </td>
                                 <td class="c-engine">
-                                    <a href={"/advisor?model=" + Http.encode(r.model.slug)} class="b-eng-name">{r.engine.name}</a>
+                                    <a href={patchFilter(f, "engine", r.engine.slug)} class="b-eng-name b-cell-link" data-keep-scroll="" title={"Filter by " + r.engine.name}>{r.engine.name}</a>
                                     <div class="b-subline mono">
                                         <span class="b-ver-txt" title={r.run.engineVersion}>{r.run.engineVersion !== "" ? r.run.engineVersion : "—"}</span>
-                                        <span if={r.olderVersions > 0} class="b-chip">{"+" + string(r.olderVersions) + " rev"}</span>
+                                        <a if={r.olderVersions > 0} class="b-chip b-chip-link" href={revsHref(r)} data-keep-scroll="" title="Show all versions for this config">{"+" + string(r.olderVersions) + " rev"}</a>
                                     </div>
                                 </td>
                                 <td class="c-hw">
-                                    <div class="b-hw-title">{gpuShortLabel(r.hw)}</div>
+                                    <a class="b-hw-title b-cell-link" href={patchFilter(f, "gpu", gpuShortLabel(r.hw))} data-keep-scroll="" title={"Filter by " + gpuShortLabel(r.hw)}>{gpuShortLabel(r.hw)}</a>
                                     <div class="b-subline">
                                         <span>{fmtVram(r.hw.vramPerGpuMib, r.hw.gpuCount)}</span>
-                                        <span>{" · " + r.hw.os + " · " + r.hw.backend}</span>
+                                        <span>{" · "}</span>
+                                        <a class="b-sub-link" href={patchFilter(f, "os", r.hw.os)} data-keep-scroll="">{r.hw.os}</a>
+                                        <span>{" · "}</span>
+                                        <a class="b-sub-link" href={patchFilter(f, "backend", r.hw.backend)} data-keep-scroll="">{r.hw.backend}</a>
                                         <span if={r.hw.gpuArch !== ""}>{" (" + r.hw.gpuArch + ")"}</span>
                                     </div>
                                 </td>
                                 <td class="c-wl">
-                                    <div class="b-wl-label">{workloadLabel(r.run.workload)}</div>
+                                    <a class="b-wl-label b-cell-link" href={patchFilter(f, "workload", r.run.workload)} data-keep-scroll="" title={"Filter by " + workloadLabel(r.run.workload)}>{workloadLabel(r.run.workload)}</a>
                                     <div class="b-subline mono">{"C=" + string(r.run.slots) + (r.run.contextLen > 0 ? " · " + Text.grouped(r.run.contextLen) + " ctx" : "")}</div>
                                 </td>
                                 <td class="num b-metric c-metric" data-label="Solo tok/s">
@@ -462,11 +527,12 @@ function displaySourceText(r: BenchRun): string {
                                 <td class="c-src">
                                     <template const={ghUser = githubLoginFromSubmitter(r.run.submitter)}/>
                                     <div class="b-badges">
-                                        <span class={provenanceBadgeClass(r.run)}>{provenanceBadgeLabel(r.run)}</span>
+                                        <a if={r.run.status !== "flagged" && r.run.status !== "removed"} class={provenanceBadgeClass(r.run) + " b-pill-link"} href={patchFilter(f, "source", r.run.sourceKind)} data-keep-scroll="" title={"Filter by " + provenanceBadgeLabel(r.run)}>{provenanceBadgeLabel(r.run)}</a>
+                                        <span if={r.run.status === "flagged" || r.run.status === "removed"} class={provenanceBadgeClass(r.run)}>{provenanceBadgeLabel(r.run)}</span>
                                         <span if={r.run.status === "unverified" && !r.run.attested && r.run.sourceKind !== "internal" && r.run.sourceKind !== "curated"} class="b-pill b-unverified">Unverified</span>
                                     </div>
                                     <div class="b-subline">
-                                        <a if={ghUser !== "" && r.run.sourceUrl === ""} class="b-who-link" href={"https://github.com/" + ghUser} target="_blank" rel="noopener">
+                                        <a if={ghUser !== "" && r.run.sourceUrl === ""} class="b-who-link" href={"/?user=" + Http.encode(ghUser)} data-keep-scroll="" title={"View all benchmarks by @" + ghUser}>
                                             <img if={r.run.submitterAvatar !== ""} class="gb-avatar-xs" src={r.run.submitterAvatar} alt={ghUser} width="15" height="15"/>
                                             <span>{r.run.submitter}</span>
                                         </a>
@@ -475,7 +541,14 @@ function displaySourceText(r: BenchRun): string {
                                         </a>
                                         <span if={ghUser === "" && r.run.sourceUrl === ""} class={sourceBadgeClass(r.run.sourceKind)}>{displaySourceText(r.run)}</span>
                                     </div>
-                                    <div class="b-subline mono">{r.run.measuredDay + (r.run.submitter !== "" && r.run.sourceUrl !== "" ? " · " + r.run.submitter : "")}</div>
+                                    <div class="b-subline mono">
+                                        <span>{r.run.measuredDay}</span>
+                                        <span if={r.run.submitter !== "" && r.run.sourceUrl !== ""}>
+                                            {" · "}
+                                            <a if={ghUser !== ""} class="b-sub-link" href={"/?user=" + Http.encode(ghUser)} data-keep-scroll="" title={"View all benchmarks by @" + ghUser}>{r.run.submitter}</a>
+                                            <span if={ghUser === ""}>{r.run.submitter}</span>
+                                        </span>
+                                    </div>
                                 </td>
                             </tr>
                         </tbody>
@@ -564,15 +637,15 @@ function displaySourceText(r: BenchRun): string {
                         <div>
                             <div class="b-adv-title-row">
                                 <span class={c.recommended ? "b-rank b-rank-1" : "b-rank"}>{"#" + string(c.rank)}</span>
-                                <h3>{c.engine.name}</h3>
+                                <h3><a class="b-cell-link" href={advisorRunsHref(c.engine.slug, modelSlug, gpu, vramBudget, os, backend)}>{c.engine.name}</a></h3>
                                 <span if={c.recommended} class="b-pill b-verified">Recommended</span>
                                 <span class="b-pill b-src-internal">{string(c.totalCount) + (c.totalCount === 1 ? " run" : " runs")}</span>
                             </div>
                             <p class="muted small">{c.engine.runtimeStack !== "" ? c.engine.runtimeStack : c.engine.license}</p>
                         </div>
                         <div class="b-adv-meta-right">
-                            <span class="b-chip">{c.bestQuant}</span>
-                            <span class="muted small">{c.bestHwLabel}</span>
+                            <a class="b-chip b-chip-link" href={"/?quant=" + Http.encode(c.bestQuant) + "&engine=" + Http.encode(c.engine.slug)}>{c.bestQuant}</a>
+                            <a class="muted small b-sub-link" href={"/?gpu=" + Http.encode(c.bestHwLabel) + "&engine=" + Http.encode(c.engine.slug)}>{c.bestHwLabel}</a>
                         </div>
                     </div>
 
@@ -707,7 +780,7 @@ function displaySourceText(r: BenchRun): string {
                         </thead>
                         <tbody>
                             <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/export.jsonl" download="gizbench-runs.jsonl" data-hard="">/api/v1/export.jsonl</a></td><td>ClickBench-style NDJSON dump of all active public runs (verified + unverified).</td></tr>
-                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/runs" data-hard="">/api/v1/runs</a></td><td>Filtered, sorted JSON leaderboard runs (supports <code>versions=all</code>, <code>model</code>, <code>engine</code>, <code>gpu</code>, <code>sort</code>).</td></tr>
+                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/runs" data-hard="">/api/v1/runs</a></td><td>Filtered, sorted JSON leaderboard runs (supports <code>versions=all</code>, <code>model</code>, <code>engine</code>, <code>gpu</code>, <code>user</code>, <code>sort</code>).</td></tr>
                             <tr><td class="mono">POST</td><td class="mono">/api/v1/challenge</td><td>Issue a fresh single-use HMAC-signed challenge for live official-tool attestation.</td></tr>
                             <tr><td class="mono">POST</td><td class="mono">/api/v1/runs</td><td>Submit an attested CLI batch (requires GitHub <code>Bearer gb_*</code> token + live challenge proof).</td></tr>
                             <tr><td class="mono">POST</td><td class="mono">/api/v1/ingest/monitor</td><td>Submit an attested GizInfer <code>/monitor</code> run (requires GitHub auth + live challenge proof).</td></tr>
@@ -944,7 +1017,7 @@ function displaySourceText(r: BenchRun): string {
         <nav class="b-crumbs" aria-label="Breadcrumb">
             <a href="/">Leaderboard</a>{" / "}
             <a href={"/?model=" + Http.encode(v.model.slug)}>{v.model.name}</a>{" / "}
-            <span>{v.engine.name}</span>
+            <a href={"/?model=" + Http.encode(v.model.slug) + "&engine=" + Http.encode(v.engine.slug)}>{v.engine.name}</a>
         </nav>
 
         <div if={banner !== ""} class={bannerKind === "warning" ? "callout warn" : "callout"} role="status"><p>{banner}</p></div>
@@ -958,8 +1031,8 @@ function displaySourceText(r: BenchRun): string {
                             <span if={r.sourceKind === "curated" && r.sourceLabel !== "" && r.sourceLabel !== "Cited"} class="b-chip">{r.sourceLabel}</span>
                             <span if={r.exactPass > 0} class="b-pill b-exact">Exact Pass</span>
                             <span if={r.exactPass < 0} class="b-pill b-removed">Gate Failed</span>
-                            <span class="b-chip">{r.quant}</span>
-                            <span class="b-chip">{workloadLabel(r.workload)}</span>
+                            <a class="b-chip b-chip-link" href={"/?quant=" + Http.encode(r.quant)}>{r.quant}</a>
+                            <a class="b-chip b-chip-link" href={"/?workload=" + Http.encode(r.workload)}>{workloadLabel(r.workload)}</a>
                             <span if={r.suiteVersion !== ""} class="b-chip">{r.suiteVersion}</span>
                             <span if={r.flagCount > 0} class="b-pill b-flagged">{string(r.flagCount) + " flag(s)"}</span>
                         </div>
@@ -990,10 +1063,10 @@ function displaySourceText(r: BenchRun): string {
                 <div class="card-in">
                     <h3>Hardware &amp; Environment</h3>
                     <dl class="b-dl">
-                        <div><dt>GPU</dt><dd>{gpuShortLabel(v.hw) + (v.hw.gpuArch !== "" ? " (" + v.hw.gpuArch + ")" : "")}</dd></div>
+                        <div><dt>GPU</dt><dd><a class="b-cell-link" href={"/?gpu=" + Http.encode(gpuShortLabel(v.hw))}>{gpuShortLabel(v.hw)}</a><span if={v.hw.gpuArch !== ""}>{" (" + v.hw.gpuArch + ")"}</span></dd></div>
                         <div><dt>GPU Vendor</dt><dd>{v.hw.gpuVendor}</dd></div>
                         <div><dt>VRAM Capacity</dt><dd>{fmtVram(v.hw.vramPerGpuMib, v.hw.gpuCount) + (v.hw.vramTotalMib > 0 ? " (" + Text.grouped(v.hw.vramTotalMib) + " MiB)" : "")}</dd></div>
-                        <div><dt>OS &amp; Backend</dt><dd>{v.hw.os + (v.hw.osVersion !== "" ? " (" + v.hw.osVersion + ")" : "") + " · " + v.hw.backend}</dd></div>
+                        <div><dt>OS &amp; Backend</dt><dd><a class="b-cell-link" href={"/?os=" + Http.encode(v.hw.os)}>{v.hw.os}</a><span if={v.hw.osVersion !== ""}>{" (" + v.hw.osVersion + ")"}</span>{" · "}<a class="b-cell-link" href={"/?backend=" + Http.encode(v.hw.backend)}>{v.hw.backend}</a></dd></div>
                         <div><dt>CPU</dt><dd>{v.hw.cpuModel !== "" ? v.hw.cpuModel : "—"}</dd></div>
                         <div><dt>Host RAM</dt><dd>{fmtMib(v.hw.hostRamMib)}</dd></div>
                         <div><dt>Interconnect / Topology</dt><dd>{v.hw.topology !== "" ? v.hw.topology : "—"}</dd></div>
@@ -1005,21 +1078,22 @@ function displaySourceText(r: BenchRun): string {
                 <div class="card-in">
                     <h3>Model, Engine &amp; Provenance</h3>
                     <dl class="b-dl">
-                        <div><dt>Model</dt><dd>{v.model.name + (v.model.paramsTotalM > 0 ? " · " + fmtParams(v.model.paramsTotalM, v.model.paramsActiveM) : "")}</dd></div>
-                        <div if={v.model.hfRepo !== ""}><dt>HF Repo</dt><dd class="mono small">{v.model.hfRepo}</dd></div>
-                        <div><dt>Engine &amp; Version</dt><dd>{v.engine.name + (r.engineVersion !== "" ? " · " + r.engineVersion : "")}</dd></div>
-                        <div><dt>Quant / KV / Draft</dt><dd>{r.quant + " · KV " + r.kvFormat + " · " + r.draftMethod}</dd></div>
-                        <div><dt>Workload &amp; Slots</dt><dd>{workloadLabel(r.workload) + " (C=" + string(r.slots) + ")"}</dd></div>
+                        <div><dt>Model</dt><dd><a class="b-cell-link" href={"/?model=" + Http.encode(v.model.slug)}>{v.model.name}</a><span if={v.model.paramsTotalM > 0}>{" · " + fmtParams(v.model.paramsTotalM, v.model.paramsActiveM)}</span></dd></div>
+                        <div if={v.model.hfRepo !== ""}><dt>HF Repo</dt><dd class="mono small"><a href={"https://huggingface.co/" + v.model.hfRepo} target="_blank" rel="noopener">{v.model.hfRepo + " ↗"}</a></dd></div>
+                        <div><dt>Engine &amp; Version</dt><dd><a class="b-cell-link" href={"/?engine=" + Http.encode(v.engine.slug)}>{v.engine.name}</a><span if={r.engineVersion !== ""}>{" · " + r.engineVersion}</span></dd></div>
+                        <div><dt>Quant / KV / Draft</dt><dd><a class="b-cell-link" href={"/?quant=" + Http.encode(r.quant)}>{r.quant}</a>{" · KV " + r.kvFormat + " · " + r.draftMethod}</dd></div>
+                        <div><dt>Workload &amp; Slots</dt><dd><a class="b-cell-link" href={"/?workload=" + Http.encode(r.workload)}>{workloadLabel(r.workload)}</a>{" (C=" + string(r.slots) + ")"}</dd></div>
                         <div><dt>Suite / Exactness</dt><dd>{(r.suiteVersion !== "" ? r.suiteVersion : "standard") + " · " + exactLabel(r.exactPass)}</dd></div>
                         <div><dt>Tokens (Prompt / Cached / Out)</dt><dd class="mono small">{formatTokensTriple(r.promptTokens, r.cachedTokens, r.outputTokens)}</dd></div>
                         <div><dt>Context Length</dt><dd class="mono small">{r.contextLen > 0 ? Text.grouped(r.contextLen) + " tokens" : "—"}</dd></div>
                         <div>
                             <dt>Submitted By</dt>
-                            <dd>
-                                <a if={ghUser !== ""} class="b-who-link" href={"https://github.com/" + ghUser} target="_blank" rel="noopener">
+                            <dd class="b-who-dd">
+                                <a if={ghUser !== ""} class="b-who-link" href={"/?user=" + Http.encode(ghUser)} title={"View all benchmarks by @" + ghUser}>
                                     <img if={r.submitterAvatar !== ""} class="gb-avatar-xs" src={r.submitterAvatar} alt={ghUser} width="15" height="15"/>
                                     <span>{r.submitter}</span>
                                 </a>
+                                <a if={ghUser !== ""} class="b-ext-link" href={"https://github.com/" + Http.encode(ghUser)} target="_blank" rel="noopener">GitHub ↗</a>
                                 <span if={ghUser === ""}>{r.submitter !== "" ? r.submitter : displaySourceText(r)}</span>
                             </dd>
                         </div>

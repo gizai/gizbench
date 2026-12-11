@@ -188,6 +188,11 @@ function parseI64Or(raw: string, fallback: i64): i64 {
     return Text.parseI64(t).valueOr(fallback);
 }
 
+function normalizeUserFilter(raw: string): string {
+    const t = raw.trim();
+    return t.startsWith("@") ? t.byteSlice(1, t.byteLength).trim() : t;
+}
+
 function filterFromQuery(q: Http.Params): Advisor.Filter {
     const viewRaw = q.get("view").trim().toLowerCase();
     const verRaw = q.get("versions").trim().toLowerCase();
@@ -207,6 +212,7 @@ function filterFromQuery(q: Http.Params): Advisor.Filter {
         quant: q.get("quant").trim(),
         workload: q.get("workload").trim(),
         source: q.get("source").trim(),
+        user: normalizeUserFilter(q.get("user")),
         verifiedOnly: q.get("verified") === "1" || q.get("verified") === "true",
         exactOnly: q.get("exact") === "1" || q.get("exact") === "true",
         allVersions: verRaw === "all" || verRaw === "1" || verRaw === "true",
@@ -813,7 +819,16 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         const rows = Advisor.filterRuns(snap, f);
         const matrix = Advisor.buildMatrix(rows, f.sort);
         const notice = authNoticeMessage(q.get("auth_notice").trim());
-        return ssrPage(ctx, request, "GizBench · Open LLM Inference Benchmarks", View.leaderboardPage(user, admin, meta, f, rows, matrix, notice).markup);
+        const pageTitle = f.user !== "" ? `@${f.user} · GizBench` : "GizBench · Open LLM Inference Benchmarks";
+        return ssrPage(ctx, request, pageTitle, View.leaderboardPage(user, admin, meta, f, rows, matrix, notice).markup);
+    }
+
+    if (path.startsWith("/u/") || path.startsWith("/users/")) {
+        const prefixLen = path.startsWith("/u/") ? 3 : 7;
+        const rest = path.byteSlice(prefixLen, path.byteLength);
+        const slash = rest.byteIndexOf("/");
+        const handle = normalizeUserFilter(slash >= 0 ? rest.byteSlice(0, slash) : rest);
+        return Http.redirect(Http.STATUS_SEE_OTHER, handle !== "" ? `/?user=${Http.encode(handle)}` : "/");
     }
 
     if (path === "/advisor" || path === "/benchmarks/advisor") {
