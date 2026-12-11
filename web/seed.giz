@@ -11,12 +11,13 @@ import {curatedModels, curatedHardware, curatedRuns} from "./curated.giz";
 
 const SEED_TS: i64 = 1796860800000; // 2026-12-10T00:00:00Z
 const LATEST_TS: i64 = 1796904000000; // 2026-12-10T12:00:00Z
+const LATEST_4090_TS: i64 = 1796965200000; // 2026-12-11T05:00:00Z
 
 export function seedModels(): Vec<BenchModel> {
     let out: Vec<BenchModel> = [
         {
             slug: "qwen4-35b-a3b", name: "Qwen4-35B-A3B", family: "Qwen", architecture: "MoE (256E + 1 shared, top-8)",
-            paramsTotalM: 35000, paramsActiveM: 3000, hfRepo: "Qwen/Qwen4-35B-A3B", contextMax: 262144,
+            paramsTotalM: 35000, paramsActiveM: 3000, hfRepo: "Qwen/Qwen4-35B-A3B", contextMax: 1048576,
             notes: "Flagship 35B MoE with 3B active parameters, native NVFP4/GGUF/MLX recipes, and DFlash 2 / MTP speculative support.",
             created: SEED_TS, updated: SEED_TS
         },
@@ -71,7 +72,7 @@ export function seedHardware(): Vec<BenchHardware> {
             slug: "nvidia-rtx-4090-1x-24g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
             gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4090", gpuArch: "sm_89", gpuCount: 1,
             vramPerGpuMib: 24564, vramTotalMib: 24564, cpuModel: "x86-64 Host", hostRamMib: 65536,
-            topology: "PCIe Gen4 x16 (300 W cap, Full VRAM Resident)", created: SEED_TS, updated: SEED_TS
+            topology: "PCIe Gen4 x16 (1,008 GB/s GDDR6X)", created: SEED_TS, updated: SEED_TS
         },
         {
             slug: "nvidia-rtx-4070-ti-super-1x-16g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
@@ -294,7 +295,43 @@ export function seedRuns(): Vec<BenchRun> {
             "Official vLLM recipe benchmark on 2x RTX 3090 48 GB (FP8 39.7 GB + 20.5 GB n-gram = 60.2 GB total).",
             "vLLM Docs", "curated", "vLLM Docs", "https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B.md", "2026-12-05"),
 
-        // ---- RTX 4090 (24 GB, Ada sm_89) — Qwen4-35B-A3B ----
+        // ---- RTX 4090 (24 GB, Ada sm_89) — Qwen4-35B-A3B (Seal2 2-bit KV + Ada FP8/MMA kernels, 350 W power cap) ----
+        runEx("seed-gi-q4-4090-c20a-solo-code", q4, "gizinfer", r4090, "0.1.0-preview (c20a843f3)",
+            "NVFP4", "Seal2 (Q2)", "DFlash 2", "solo-code", 4092, 0, 512, 524288, 1,
+            8103, 8103, 132890, 308, 23162, 11520,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 1 --context 524288 --rows 2048 --kv 2 --whole",
+            "100% VRAM resident (512K Seal2 2-bit KV, KL 0.0652) on 350 W capped RTX 4090 (810.3 tok/s HumanEval, 6.72 tok/step; 13,289 tok/s 4K / 17,280 tok/s raw kernel prefill; 11.5 GB n-gram GPU-mapped).",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 350, 23, 1, LATEST_4090_TS),
+        runEx("seed-gi-q4-4090-c20a-solo-json", q4, "gizinfer", r4090, "0.1.0-preview (c20a843f3)",
+            "NVFP4", "Seal2 (Q2)", "DFlash 2", "solo-json", 65, 0, 512, 524288, 1,
+            7043, 7043, 132890, 68, 23162, 11520,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 1 --context 524288 --rows 2048 --kv 2 --whole",
+            "100% VRAM resident structured JSON on 350 W capped RTX 4090 (704.3 tok/s, 8.31 ms/step, 5.85 tok/step, 22.6 GiB VRAM, 512K Seal2 KV).",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 350, 20, 1, LATEST_4090_TS),
+        runEx("seed-gi-q4-4090-c20a-solo-prose", q4, "gizinfer", r4090, "0.1.0-preview (c20a843f3)",
+            "NVFP4", "Seal2 (Q2)", "DFlash 2", "solo-prose", 45, 0, 256, 524288, 1,
+            3736, 3736, 132890, 34, 23162, 11520,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 1 --context 524288 --rows 2048 --kv 2 --whole",
+            "100% VRAM resident technical prose on 350 W capped RTX 4090 (373.6 tok/s DFlash 2, 6.91 ms/step on short prose, 22.6 GiB VRAM, 512K Seal2 KV).",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 350, 11, 1, LATEST_4090_TS),
+        runEx("seed-gi-q4-4090-c20a-solo-ar", q4, "gizinfer", r4090, "0.1.0-preview (c20a843f3)",
+            "NVFP4", "Seal2 (Q2)", "none", "solo-ar", 256, 0, 512, 1048576, 1,
+            2478, 2478, 172800, 38, 23086, 11520,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 1 --context 1048576 --kv 2 --drafts 0",
+            "Pure autoregressive baseline (--drafts 0) on 350 W capped RTX 4090 (245.6–250.0 tok/s steady, 4.00–4.07 ms/step; exact math pass).",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 350, 7, 1, LATEST_4090_TS),
+        runEx("seed-gi-q4-4090-c20a-prefill-16k", q4, "gizinfer", r4090, "0.1.0-preview (c20a843f3)",
+            "NVFP4", "Seal2 (Q2)", "DFlash 2", "prefill-16k", 31963, 0, 112, 524288, 1,
+            2584, 2584, 136620, 2340, 23162, 11520,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 1 --context 524288 --rows 2048 --kv 2 --whole --prefix=off",
+            "32K cold prefill (0% prefix reuse) on 350 W capped RTX 4090: 13,662 tok/s prefill, 258.4 tok/s decode, NIAH exact PASS (100% VRAM resident).",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 350, 7, 1, LATEST_4090_TS),
+        runEx("seed-gi-q4-4090-c20a-prefill-40k", q4, "gizinfer", r4090, "0.1.0-preview (c20a843f3)",
+            "NVFP4", "Seal2 (Q2)", "DFlash 2", "prefill-40k", 497716, 0, 160, 1048576, 1,
+            2080, 2080, 103570, 48054, 23162, 13830,
+            "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 1 --context 1048576 --rows 2048 --kv 2 --whole --prefix=off",
+            "Long-context Seal2 NIAH on single 24 GB RTX 4090 (350 W cap): 224K 11,768 tok/s PASS; 512K 10,357 tok/s + 208.0 tok/s decode (100% VRAM, 2/2 PASS); 1M (975,417 tok, --whole) 2/2 NIAH PASS in 22.5 GiB VRAM (223/257 VRAM experts, 130.6 tok/s @ 75% depth).",
+            "", "internal", "Lab Run", q4InfUrl, "2026-12-11", "suite-v1", 350, 6, 1, LATEST_4090_TS),
         run("seed-gi-q4-4090-solo-json", q4, "gizinfer", r4090, "0.1.0-preview",
             "NVFP4", "Q4", "DFlash 2", "solo-json", 256, 0, 512, 16384, 1,
             4491, 4491, 0, 41, 22016, 15360,
