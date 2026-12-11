@@ -21,6 +21,8 @@ export type StudioOptions = {
     ui: bool;
     uiPort: i64;
     recordPath: string;
+    /** The page the video shows (such as the server's /monitor); "" records the Studio dashboard. */
+    recordPage: string;
     thumbPath: string;
 };
 
@@ -501,7 +503,7 @@ fetch("/state").then(r => r.json()).then(d => {
 }
 
 function captureMedia(
-    port: i64, stopFlag: Task.Cell<i64>, finishedFlag: Task.Cell<i64>, midPng: Ref<bytes>,
+    port: i64, page: string, stopFlag: Task.Cell<i64>, finishedFlag: Task.Cell<i64>, midPng: Ref<bytes>,
     recordPath: string, thumbPath: string
 ): string {
     const tmpDir = `/tmp/gizbench-studio-${sys.time()}`;
@@ -516,7 +518,7 @@ function captureMedia(
     }
     let errMsg = "";
     try {
-        if (!browser.goto(`http://127.0.0.1:${port}/`)) {
+        if (!browser.goto(page !== "" ? page : `http://127.0.0.1:${port}/`)) {
             throw "Failed to load GizBench Studio URL";
         }
         Task.sleep(400);
@@ -660,9 +662,9 @@ export function startStudio(opts: StudioOptions): StudioHandle throws string {
 
     let recorderTask: Option<Task.Task<string>> = undefined;
     if (opts.recordPath !== "" || opts.thumbPath !== "") {
-        const recP = opts.recordPath;
+        const recP = opts.recordPath; const recPage = opts.recordPage;
         const thP = opts.thumbPath;
-        recorderTask = Task.spawn((): string => captureMedia(port, stopFlag, finishedFlag, midPng, recP, thP));
+        recorderTask = Task.spawn((): string => captureMedia(port, recPage, stopFlag, finishedFlag, midPng, recP, thP));
     }
 
     return {

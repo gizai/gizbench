@@ -328,7 +328,7 @@ test("live studio computes adaptive grids for any concurrency and serves live st
     expect(Studio.computeGrid(512).cols).toBe(32);
     expect(Studio.computeGrid(512).rows).toBe(16);
 
-    const h = Studio.startStudio({ ui: true, uiPort: 0, recordPath: "", thumbPath: "" });
+    const h = Studio.startStudio({ ui: true, uiPort: 0, recordPath: "", recordPage: "", thumbPath: "" });
     try {
         let ev = Runner.emptyLiveEvent("workload_start");
         ev.workloadId = "parallel-64x";
