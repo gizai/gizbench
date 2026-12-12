@@ -139,7 +139,7 @@ function provenanceBadgeLabel(r: BenchRun): string {
     if (r.status === "flagged") { return "Flagged"; }
     if (r.status === "removed") { return "Removed"; }
     if (r.attested) { return "Attested"; }
-    if (r.sourceKind === "internal") { return "Lab Run"; }
+    if (r.sourceKind === "internal") { return "Vendor Run"; }
     if (r.sourceKind === "curated") { return "Cited"; }
     return statusLabel(r.status);
 }
@@ -311,7 +311,7 @@ function indexLede(kind: string): string {
             </select>
             <select name="source" aria-label="Source provenance" data-send="">
                 <option value="">All sources</option>
-                <option value="internal" selected={f.source === "internal"}>Lab Run</option>
+                <option value="internal" selected={f.source === "internal"}>Vendor Run</option>
                 <option value="cli" selected={f.source === "cli"}>CLI Attested</option>
                 <option value="monitor" selected={f.source === "monitor"}>/monitor</option>
                 <option value="curated" selected={f.source === "curated"}>Cited External</option>
@@ -428,7 +428,7 @@ function indexLede(kind: string): string {
                             <th>Engine</th>
                             <th>Hardware &amp; OS</th>
                             <th>Workload</th>
-                            <th class="num"><a class={f.sort === "solo" ? "b-th-sort active" : "b-th-sort"} href={filterHref(x, "solo", f.view)} data-keep-scroll="">Solo</a></th>
+                            <th class="num"><a class={f.sort === "solo" ? "b-th-sort active" : "b-th-sort"} href={filterHref(x, "solo", f.view)} data-keep-scroll="">Solo (1 req)</a></th>
                             <th class="num"><a class={f.sort === "" || f.sort === "agg" ? "b-th-sort active" : "b-th-sort"} href={filterHref(x, "agg", f.view)} data-keep-scroll="">Aggregate</a></th>
                             <th class="num"><a class={f.sort === "prefill" ? "b-th-sort active" : "b-th-sort"} href={filterHref(x, "prefill", f.view)} data-keep-scroll="">Prefill / TTFT</a></th>
                             <th>Source</th>
@@ -517,7 +517,7 @@ function indexLede(kind: string): string {
                 <div>
                     <p class="b-eyebrow">Open Local LLM Benchmark Platform · Attested, Lab &amp; Cited</p>
                     <h1>Cross-Engine LLM Inference Leaderboard</h1>
-                    <p class="b-lede">Apples-to-apples throughput, prefill, and TTFT for current models across consumer GPUs, Apple Silicon, AMD Strix Halo, and datacenter nodes — with transparent provenance.</p>
+                    <p class="b-lede">GizBench (<em>giz</em> as in <em>gizmo</em>) compares LLM engines on the same GPUs: tokens per second, prompt reading (prefill) and time to the first token, each with where it came from. Find your GPU below, or run <code>gizbench run</code> to add yours.</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn pri" href="/advisor">Engine Advisor</a>
@@ -849,7 +849,7 @@ function indexLede(kind: string): string {
                     <h3>Provenance Tiers</h3>
                     <ul class="b-guide-list">
                         <li><span class="b-pill b-attested">Attested</span> — live challenge-verified CLI or <code>/monitor</code> run tied to a GitHub account.</li>
-                        <li><span class="b-pill b-src-internal">Lab Run</span> — first-party benchmark on controlled, same-box hardware. Its method is on the run page: <code>suite-v1</code> (this CLI over HTTP), <code>engine-bench</code> (inside the engine's process, no HTTP server), or its own.</li>
+                        <li><span class="b-pill b-src-internal">Vendor Run</span> — first-party benchmark on controlled, same-box hardware. Its method is on the run page: <code>suite-v1</code> (this CLI over HTTP), <code>engine-bench</code> (inside the engine's process, no HTTP server), or its own.</li>
                         <li><span class="b-pill b-src-curated">Cited</span> — official engine docs or a structured public benchmark report with a permalink.</li>
                         <li><span class="b-pill b-flagged">Flagged</span> — statistical outlier (&gt;3× baseline) or reported by 2+ users.</li>
                     </ul>
