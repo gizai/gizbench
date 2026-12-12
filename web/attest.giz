@@ -41,6 +41,7 @@ export type RunTelemetry = {
     slots: i64;
     outputTokens: i64;
     promptTokens: i64;
+    cachedTokens: i64;
     ttftMs: i64;
     decodeMs: i64;
     wallMs: i64;
@@ -183,10 +184,11 @@ export function verifyRunTelemetry(t: RunTelemetry): void throws string {
             throw `Attestation rejected: claimed aggregate tok/s (${t.decodeAggTps}) conflicts with measured slots*tokens/wall_ms (${computedAgg}).`;
         }
     }
+    // Only the prompt tokens read count: tokens from the prefix cache cost no prompt time.
     if (t.prefillTps > 0.0 && t.promptTokens > 0 && t.ttftMs > 0) {
-        const computedPre = f64(t.promptTokens) / (f64(t.ttftMs) / 1000.0);
+        const computedPre = f64(Math.maxI64(0, t.promptTokens - t.cachedTokens)) / (f64(t.ttftMs) / 1000.0);
         if (t.prefillTps > computedPre * 1.35 + 50.0) {
-            throw "Attestation rejected: claimed prefill tok/s exceeds prompt_tokens / ttft_ms.";
+            throw "Attestation rejected: claimed prefill tok/s exceeds (prompt_tokens - cached_tokens) / ttft_ms.";
         }
     }
 }

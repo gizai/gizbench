@@ -335,6 +335,7 @@ function telemetryFromJson(root: Json, item: Json): Attest.RunTelemetry {
         slots,
         outputTokens: pickInt("output_tokens", 0),
         promptTokens: pickInt("prompt_tokens", 0),
+        cachedTokens: pickInt("cached_tokens", 0),
         ttftMs,
         decodeMs,
         wallMs,
