@@ -517,7 +517,7 @@ function indexLede(kind: string): string {
                 <div>
                     <p class="b-eyebrow">Open Local LLM Benchmark Platform · Attested, Lab &amp; Cited</p>
                     <h1>Cross-Engine LLM Inference Leaderboard</h1>
-                    <p class="b-lede">GizBench (<em>giz</em> as in <em>gizmo</em>) compares LLM engines on the same GPUs: tokens per second, prompt reading (prefill) and time to the first token, each with where it came from. Find your GPU below, or run <code>gizbench run</code> to add yours.</p>
+                    <p class="b-lede">GizBench compares LLM engines on the same GPUs: tokens per second, prompt reading (prefill) and time to the first token, each with where it came from. Find your GPU below, or run <code>gizbench run</code> to add yours.</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn pri" href="/advisor">Engine Advisor</a>

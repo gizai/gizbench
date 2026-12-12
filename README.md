@@ -1,6 +1,6 @@
 # GizBench
 
-**GizBench (*giz* as in *gizmo*) is an open-source, cross-engine local LLM benchmark runner, hardware probe, correctness verifier, and public leaderboard**, live at [bench.gizstack.com](https://bench.gizstack.com).
+**GizBench is an open-source, cross-engine local LLM benchmark runner, hardware probe, correctness verifier, and public leaderboard**, live at [bench.gizstack.com](https://bench.gizstack.com).
 
 Written end-to-end in [Gizlang](https://github.com/gizai/gizlang) (Apache-2.0) as a single native binary with zero Python dependencies.
 
