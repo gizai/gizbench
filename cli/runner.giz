@@ -455,20 +455,18 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
         }
         let warmTtft: i64 = 0;
         let speedup = 0.0;
-        let cachedTok = cold.cachedTokens;
         if (spec.warmRepeat) {
             const warm = streamChat(opts.url, opts.apiKey, model, prompt, 32, noThinking);
             if (warm.ok && warm.ttftMs > 0) {
                 warmTtft = warm.ttftMs;
                 speedup = f64(cold.ttftMs) / f64(warm.ttftMs);
-                if (warm.cachedTokens > cachedTok) { cachedTok = warm.cachedTokens; }
             }
         }
         const tokPerW = watts > 0 && soloTps > 0.0 ? soloTps / f64(watts) : 0.0;
         const vramUsed = pwr.vramUsedMib > 0 ? pwr.vramUsedMib : fallbackVramMib;
         return {
             id: spec.id, label: spec.label, slots: 1,
-            promptTokens: cold.promptTokens, cachedTokens: cachedTok,
+            promptTokens: cold.promptTokens, cachedTokens: cold.cachedTokens,
             outputTokens: cold.completionTokens, totalOutputTokens: cold.completionTokens,
             decodeSoloTps: soloTps, decodeAggTps: soloTps, peakAggTps: soloTps, activeSlotsPeak: 1, prefillTps,
             ttftMs: cold.ttftMs, ttftP50Ms: cold.ttftMs, ttftP95Ms: cold.ttftMs, ttftMaxMs: cold.ttftMs,

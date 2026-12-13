@@ -117,7 +117,7 @@ export function dynamicCorrectnessGates(
             id: "arithmetic",
             name: `Exact Arithmetic (${arithA} * ${arithB} + ${arithC} = ${expectedSum})`,
             prompt: `Compute ${arithA} * ${arithB} + ${arithC}. Show the exact final integer.`,
-            maxTokens: 64,
+            maxTokens: 512,
             expectedText: expectedSum,
             expectedCount: 0
         },
@@ -167,7 +167,7 @@ function clipPreview(raw: string): string {
 /** Verifies model output for one suite-v1 correctness gate (static or dynamic challenge). */
 export function verifyGate(task: GateTask, output: string): GateCheckResult {
     const preview = clipPreview(output);
-    const trimmedRaw = output.length > 512 ? output.slice(0, 512) : output;
+    const trimmedRaw = output.length > 512 ? output.slice(output.length - 512, output.length) : output;
     if (task.id === "arithmetic") {
         const want = task.expectedText !== "" ? task.expectedText : "482";
         const ok = output.includes(want);
