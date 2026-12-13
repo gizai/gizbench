@@ -405,3 +405,81 @@ export function submitReport(r: BenchReport, endpoint: string, token: string): V
         error: ""
     }];
 }
+
+export type CatalogSyncReceipt = {
+    models: i64;
+    engines: i64;
+    hardware: i64;
+    runsCreated: i64;
+    runsUpdated: i64;
+    runsRemoved: i64;
+};
+
+/** Pushes a JSON catalog patch to `POST ${endpoint}/api/v1/admin/catalog` (zero-deploy DB update). */
+export function syncCatalog(endpoint: string, token: string, payloadJson: string): CatalogSyncReceipt throws string {
+    const targetUrl = `${trimBase(endpoint)}/api/v1/admin/catalog`;
+    const parsedUrl = Http.url(targetUrl);
+    if (parsedUrl === undefined) { throw `Invalid catalog endpoint URL: ${targetUrl}`; }
+    let headers: Vec<Header> = [
+        Header("content-type", "application/json"),
+        Header("accept", "application/json"),
+        Header("user-agent", USER_AGENT)
+    ];
+    if (token.trim() !== "") {
+        headers.push(Header("authorization", `Bearer ${token.trim()}`));
+    }
+    let incoming: Http.Incoming;
+    try {
+        incoming = Tls.openUrl(parsedUrl!, Request("POST", parsedUrl!.target, headers, utf8(payloadJson)));
+    } catch (e) {
+        throw `Could not connect to ${targetUrl}: ${e.message}`;
+    }
+    const st = incoming.status;
+    let respBytes = b"";
+    try { respBytes = incoming.restUpTo(262144); } catch {}
+    incoming.dispose();
+    const doc = JsonMod.parse(string(respBytes)).maybe();
+    if (st < 200 || st >= 300 || doc === undefined) {
+        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${st}`;
+        throw `Catalog sync failed: ${msg}`;
+    }
+    return {
+        models: doc!.field("models").integerOr(0),
+        engines: doc!.field("engines").integerOr(0),
+        hardware: doc!.field("hardware").integerOr(0),
+        runsCreated: doc!.field("runs_created").integerOr(0),
+        runsUpdated: doc!.field("runs_updated").integerOr(0),
+        runsRemoved: doc!.field("runs_removed").integerOr(0)
+    };
+}
+
+/** Pulls the live DB catalog from `GET ${endpoint}/api/v1/admin/catalog` (admin-only). */
+export function pullCatalog(endpoint: string, token: string, includeAll: bool = false): string throws string {
+    const targetUrl = `${trimBase(endpoint)}/api/v1/admin/catalog${includeAll ? "?all=1" : ""}`;
+    const parsedUrl = Http.url(targetUrl);
+    if (parsedUrl === undefined) { throw `Invalid catalog endpoint URL: ${targetUrl}`; }
+    let headers: Vec<Header> = [
+        Header("accept", "application/json"),
+        Header("user-agent", USER_AGENT)
+    ];
+    if (token.trim() !== "") {
+        headers.push(Header("authorization", `Bearer ${token.trim()}`));
+    }
+    let incoming: Http.Incoming;
+    try {
+        incoming = Tls.openUrl(parsedUrl!, Request("GET", parsedUrl!.target, headers, b""));
+    } catch (e) {
+        throw `Could not connect to ${targetUrl}: ${e.message}`;
+    }
+    const st = incoming.status;
+    let respBytes = b"";
+    try { respBytes = incoming.restUpTo(4194304); } catch {}
+    incoming.dispose();
+    const text = string(respBytes);
+    const doc = JsonMod.parse(text).maybe();
+    if (st < 200 || st >= 300 || doc === undefined) {
+        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${st}`;
+        throw `Catalog pull failed: ${msg}`;
+    }
+    return JsonMod.stringifyIndented(doc!, 2);
+}

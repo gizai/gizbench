@@ -13,8 +13,8 @@ import {Json} from "gizlang/json";
 import * as Security from "gizlang/security";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
-    BenchChallenge, BenchApiToken, BenchCliAuth,
-    MAX_SLOTS, defaultWorkloadForSlots, validFlagReason, validSourceKind, validStatus
+    BenchChallenge, BenchApiToken, BenchCliAuth, BenchMeta,
+    MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, validFlagReason, validSourceKind, validStatus
 } from "./schema.giz";
 import {seedModels, seedEngines, seedHardware, seedRuns} from "./seed.giz";
 import {matchEngineSpec} from "./engines.giz";
@@ -75,6 +75,15 @@ export type SubmitResult = {
     totalRuns: i64;
 };
 
+export type CatalogSyncResult = {
+    models: i64;
+    engines: i64;
+    hardware: i64;
+    runsCreated: i64;
+    runsUpdated: i64;
+    runsRemoved: i64;
+};
+
 /** Opens (or creates) a SQLite database at `dbPath` and installs/migrates all GizBench tables. */
 export function openDatabase(dbPath: string): Data.Db throws string {
     try {
@@ -87,7 +96,8 @@ export function openDatabase(dbPath: string): Data.Db throws string {
             Model.shape<BenchFlag>(),
             Model.shape<BenchChallenge>(),
             Model.shape<BenchApiToken>(),
-            Model.shape<BenchCliAuth>()
+            Model.shape<BenchCliAuth>(),
+            Model.shape<BenchMeta>()
         ]);
         return db;
     } catch (e) {
@@ -193,11 +203,19 @@ export function canonicalVendor(rawVendor: string, gpuModel: string, backend: st
     return "CPU";
 }
 
-export function canonicalEngineSlug(raw: string): string {
+export function canonicalEngineSlug(raw: string, db: Option<Data.Db> = undefined): string {
     const trimmed = raw.trim();
     if (trimmed === "") { return "gizinfer"; }
     const matched = matchEngineSpec(trimmed);
     if (matched !== undefined) { return matched!.slug; }
+    const lo = trimmed.toLowerCase();
+    if (db !== undefined) {
+        try {
+            for (const e of db!.from<BenchEngine>().rows()) {
+                if (lo === e.slug || lo === e.name.toLowerCase()) { return e.slug; }
+            }
+        } catch { /* fall through to slugify when DB lookup is unavailable */ }
+    }
     const s = slugify(trimmed);
     return s === "" ? "custom" : s;
 }
@@ -295,84 +313,83 @@ export function configSlotHash(
     return Security.digest(utf8(raw)).byteSlice(0, 32);
 }
 
-/** Seeds verified datasets, writes the seed's rows again over an existing DB, and optionally imports JSON/JSONL runs idempotently. */
+/** DB-first bootstrap: seeds the built-in catalog once per SEED_VERSION without clobbering live DB edits on later restarts. */
 export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws string {
     try {
-        const models = seedModels();
-        const engines = seedEngines();
-        const hardware = seedHardware();
-        db.insertAll<BenchModel>(models, Query.Existing.keep());
-        db.insertAll<BenchEngine>(engines, Query.Existing.keep());
-        db.insertAll<BenchHardware>(hardware, Query.Existing.keep());
-        for (const m of models) {
-            const cur = db.from<BenchModel>().filter((it) => it.slug === m.slug).first();
-            if (cur !== undefined && (cur!.name !== m.name || cur!.architecture !== m.architecture
-                || cur!.paramsTotalM !== m.paramsTotalM || cur!.paramsActiveM !== m.paramsActiveM
-                || cur!.hfRepo !== m.hfRepo || cur!.contextMax !== m.contextMax || cur!.notes !== m.notes)) {
-                db.from<BenchModel>().filter((it) => it.slug === m.slug).update(() => ({
-                    name: m.name,
-                    family: m.family,
-                    architecture: m.architecture,
-                    paramsTotalM: m.paramsTotalM,
-                    paramsActiveM: m.paramsActiveM,
-                    hfRepo: m.hfRepo,
-                    contextMax: m.contextMax,
-                    notes: m.notes
-                }));
+        const applied = db.from<BenchMeta>().filter((it) => it.key === "seed_version").first();
+        if (applied === undefined || applied!.value !== SEED_VERSION) {
+            const models = seedModels();
+            const engines = seedEngines();
+            const hardware = seedHardware();
+            db.insertAll<BenchModel>(models, Query.Existing.keep());
+            db.insertAll<BenchEngine>(engines, Query.Existing.keep());
+            db.insertAll<BenchHardware>(hardware, Query.Existing.keep());
+            for (const m of models) {
+                const cur = db.from<BenchModel>().filter((it) => it.slug === m.slug).first();
+                if (cur !== undefined && (cur!.name !== m.name || cur!.architecture !== m.architecture
+                    || cur!.paramsTotalM !== m.paramsTotalM || cur!.paramsActiveM !== m.paramsActiveM
+                    || cur!.hfRepo !== m.hfRepo || cur!.contextMax !== m.contextMax || cur!.notes !== m.notes)) {
+                    db.from<BenchModel>().filter((it) => it.slug === m.slug).update(() => ({
+                        name: m.name,
+                        family: m.family,
+                        architecture: m.architecture,
+                        paramsTotalM: m.paramsTotalM,
+                        paramsActiveM: m.paramsActiveM,
+                        hfRepo: m.hfRepo,
+                        contextMax: m.contextMax,
+                        notes: m.notes
+                    }));
+                }
             }
-        }
-        for (const h of hardware) {
-            const cur = db.from<BenchHardware>().filter((it) => it.slug === h.slug).first();
-            if (cur !== undefined && (cur!.gpuArch !== h.gpuArch || cur!.topology !== h.topology)) {
-                db.from<BenchHardware>().filter((it) => it.slug === h.slug).update(() => ({
-                    gpuArch: h.gpuArch,
-                    topology: h.topology
-                }));
+            for (const h of hardware) {
+                const cur = db.from<BenchHardware>().filter((it) => it.slug === h.slug).first();
+                if (cur !== undefined && (cur!.gpuArch !== h.gpuArch || cur!.topology !== h.topology)) {
+                    db.from<BenchHardware>().filter((it) => it.slug === h.slug).update(() => ({
+                        gpuArch: h.gpuArch,
+                        topology: h.topology
+                    }));
+                }
             }
-        }
-        for (const e of engines) {
-            const cur = db.from<BenchEngine>().filter((it) => it.slug === e.slug).first();
-            if (cur !== undefined && (cur!.backends !== e.backends || cur!.osList !== e.osList || cur!.website !== e.website
-                || cur!.runtimeStack !== e.runtimeStack || cur!.pros !== e.pros || cur!.cons !== e.cons)) {
-                db.from<BenchEngine>().filter((it) => it.slug === e.slug).update(() => ({
-                    backends: e.backends,
-                    osList: e.osList,
-                    website: e.website,
-                    runtimeStack: e.runtimeStack,
-                    pros: e.pros,
-                    cons: e.cons
-                }));
+            for (const e of engines) {
+                const cur = db.from<BenchEngine>().filter((it) => it.slug === e.slug).first();
+                if (cur !== undefined && (cur!.backends !== e.backends || cur!.osList !== e.osList || cur!.website !== e.website
+                    || cur!.runtimeStack !== e.runtimeStack || cur!.pros !== e.pros || cur!.cons !== e.cons)) {
+                    db.from<BenchEngine>().filter((it) => it.slug === e.slug).update(() => ({
+                        backends: e.backends,
+                        osList: e.osList,
+                        website: e.website,
+                        runtimeStack: e.runtimeStack,
+                        pros: e.pros,
+                        cons: e.cons
+                    }));
+                }
             }
-        }
-        // The seed owns its rows: a row it no longer lists goes, and a listed row takes every field of the seed again
-        // but its moderation state. Runs of the CLI and the monitor are not touched.
-        const seeds = seedRuns();
-        let seedIds = new Set<string>();
-        for (const s of seeds) { seedIds.add(s.id); }
-        let held = new Map<string, BenchRun>();
-        for (const r of db.from<BenchRun>().rows()) {
-            const isStaticSeed = r.dedupHash.startsWith("seed:") || r.id.startsWith("seed-") || r.id.startsWith("cur-");
-            if (isStaticSeed && !seedIds.has(r.id)) {
-                void(db.from<BenchRun>().filter((it) => it.id === r.id).remove());
-            } else {
+            const seeds = seedRuns();
+            let held = new Map<string, BenchRun>();
+            for (const r of db.from<BenchRun>().rows()) {
                 held.set(r.id, r);
             }
+            let rows: Vec<BenchRun> = [];
+            for (const s of seeds) {
+                const cur = held.get(s.id);
+                if (cur === undefined) { rows.push(s); continue; }
+                const c = cur!;
+                // Never overwrite a row that an admin explicitly updated via the live DB catalog API.
+                if (c.dedupHash.startsWith("catalog:")) { continue; }
+                rows.push({
+                    ...s,
+                    status: c.status,
+                    flagCount: c.flagCount,
+                    moderationNote: c.moderationNote,
+                    moderatedBy: c.moderatedBy,
+                    moderatedAt: c.moderatedAt
+                });
+            }
+            if (rows.length > 0) {
+                db.insertAll<BenchRun>(rows, Query.Existing.replace());
+            }
+            db.insertAll<BenchMeta>([{ key: "seed_version", value: SEED_VERSION, updated: sys.time() }], Query.Existing.replace());
         }
-        let rows: Vec<BenchRun> = [];
-        for (const s of seeds) {
-            const cur = held.get(s.id);
-            if (cur === undefined) { rows.push(s); continue; }
-            const c = cur!;
-            rows.push({
-                ...s,
-                status: c.status,
-                flagCount: c.flagCount,
-                moderationNote: c.moderationNote,
-                moderatedBy: c.moderatedBy,
-                moderatedAt: c.moderatedAt
-            });
-        }
-        db.insertAll<BenchRun>(rows, Query.Existing.replace());
     } catch (e) {
         throw `benchmark seed failed: ${e.message}`;
     }
@@ -615,7 +632,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
     const backend = canonicalBackend(raw.backend, gpuModel);
     const vendor = canonicalVendor(raw.gpuVendor, gpuModel, backend);
     const modelSlug = canonicalModelSlug(modelName);
-    const engineSlug = canonicalEngineSlug(engineName);
+    const engineSlug = canonicalEngineSlug(engineName, db);
     const hwSlug = canonicalHardwareSlug(gpuModel, raw.gpuCount, raw.vramPerGpuMib, os, backend);
     const quant = cleanText(raw.quant === "" ? "Unknown" : raw.quant, 32);
     const kvFormat = cleanText(raw.kvFormat === "" ? "auto" : raw.kvFormat, 32);
@@ -822,5 +839,353 @@ export function moderateRun(
         return db.from<BenchRun>().filter((it) => it.id === runId).first()!;
     } catch (e) {
         throw `Moderation failed: ${e.message}`;
+    }
+}
+
+function pickStr(item: Json, key: string, fallback: string, maxLen: i64): string {
+    if (item.get(key) === undefined) { return fallback; }
+    return cleanText(item.field(key).text(), maxLen);
+}
+
+/** Applies a declarative JSON catalog patch (models, engines, hardware, runs, removals) directly to SQLite with zero redeploy. */
+export function applyCatalog(db: Data.Db, doc: Json, now: i64): CatalogSyncResult throws string {
+    if (!doc.isObject()) { throw "Catalog payload must be a JSON object."; }
+    let res: CatalogSyncResult = { models: 0, engines: 0, hardware: 0, runsCreated: 0, runsUpdated: 0, runsRemoved: 0 };
+
+    // 1. Upsert models
+    for (const item of doc.field("models").list()) {
+        if (!item.isObject()) { continue; }
+        const rawSlug = cleanText(item.field("slug").text(), 72);
+        const name = cleanText(item.field("name").text() !== "" ? item.field("name").text() : rawSlug, 120);
+        const slug = rawSlug !== "" ? slugify(rawSlug) : canonicalModelSlug(name);
+        if (slug === "") { throw "Catalog model entry requires slug or name."; }
+        try {
+            const cur = db.from<BenchModel>().filter((it) => it.slug === slug).first();
+            const rec: BenchModel = {
+                slug,
+                name: name !== "" ? name : (cur !== undefined ? cur!.name : slug),
+                family: pickStr(item, "family", cur !== undefined ? cur!.family : inferFamily(name), 32),
+                architecture: pickStr(item, "architecture", cur !== undefined ? cur!.architecture : "Unknown", 120),
+                paramsTotalM: item.get("params_total_m") !== undefined ? Math.maxI64(0, item.field("params_total_m").integerOr(0)) : (cur !== undefined ? cur!.paramsTotalM : 0),
+                paramsActiveM: item.get("params_active_m") !== undefined ? Math.maxI64(0, item.field("params_active_m").integerOr(0)) : (cur !== undefined ? cur!.paramsActiveM : 0),
+                hfRepo: pickStr(item, "hf_repo", cur !== undefined ? cur!.hfRepo : "", 140),
+                contextMax: item.get("context_max") !== undefined ? Math.maxI64(0, item.field("context_max").integerOr(0)) : (cur !== undefined ? cur!.contextMax : 0),
+                notes: pickStr(item, "notes", cur !== undefined ? cur!.notes : "", 600),
+                created: cur !== undefined ? cur!.created : now,
+                updated: now
+            };
+            db.insertAll<BenchModel>([rec], Query.Existing.replace());
+            res.models += 1;
+        } catch (e) { throw `Failed saving catalog model ${slug}: ${e.message}`; }
+    }
+
+    // 2. Upsert engines
+    for (const item of doc.field("engines").list()) {
+        if (!item.isObject()) { continue; }
+        const rawSlug = cleanText(item.field("slug").text(), 72);
+        const name = cleanText(item.field("name").text() !== "" ? item.field("name").text() : rawSlug, 60);
+        const slug = rawSlug !== "" ? slugify(rawSlug) : slugify(name);
+        if (slug === "") { throw "Catalog engine entry requires slug or name."; }
+        try {
+            const cur = db.from<BenchEngine>().filter((it) => it.slug === slug).first();
+            const prosRaw = item.get("pros") !== undefined ? item.field("pros").text().trim() : (cur !== undefined ? cur!.pros : "");
+            const consRaw = item.get("cons") !== undefined ? item.field("cons").text().trim() : (cur !== undefined ? cur!.cons : "");
+            const rec: BenchEngine = {
+                slug,
+                name: name !== "" ? name : (cur !== undefined ? cur!.name : slug),
+                license: pickStr(item, "license", cur !== undefined ? cur!.license : "Unknown", 80),
+                website: pickStr(item, "website", cur !== undefined ? cur!.website : "", 240),
+                runtimeStack: pickStr(item, "runtime_stack", cur !== undefined ? cur!.runtimeStack : "", 160),
+                backends: pickStr(item, "backends", cur !== undefined ? cur!.backends : "CUDA", 80),
+                osList: pickStr(item, "os_list", cur !== undefined ? cur!.osList : "Linux", 80),
+                pros: prosRaw.byteLength > 1200 ? prosRaw.byteSlice(0, 1200) : prosRaw,
+                cons: consRaw.byteLength > 1200 ? consRaw.byteSlice(0, 1200) : consRaw,
+                installCmd: cleanCommand(item.get("install_cmd") !== undefined ? item.field("install_cmd").text() : (cur !== undefined ? cur!.installCmd : ""), 300),
+                created: cur !== undefined ? cur!.created : now,
+                updated: now
+            };
+            db.insertAll<BenchEngine>([rec], Query.Existing.replace());
+            res.engines += 1;
+        } catch (e) { throw `Failed saving catalog engine ${slug}: ${e.message}`; }
+    }
+
+    // 3. Upsert hardware profiles
+    for (const item of doc.field("hardware").list()) {
+        if (!item.isObject()) { continue; }
+        const rawSlug = cleanText(item.field("slug").text(), 96);
+        const gpuModel = cleanText(item.field("gpu_model").text(), 96);
+        const os = canonicalOs(item.field("os").text());
+        const backend = canonicalBackend(item.field("backend").text(), gpuModel);
+        const gpuCount = Math.maxI64(1, Math.minI64(16, item.field("gpu_count").integerOr(1)));
+        const vramPer = Math.maxI64(0, item.field("vram_per_gpu_mib").integerOr(0));
+        const slug = rawSlug !== "" ? slugify(rawSlug) : (gpuModel !== "" ? canonicalHardwareSlug(gpuModel, gpuCount, vramPer, os, backend) : "");
+        if (slug === "") { throw "Catalog hardware entry requires slug or gpu_model."; }
+        try {
+            const cur = db.from<BenchHardware>().filter((it) => it.slug === slug).first();
+            const resolvedGpu = gpuModel !== "" ? gpuModel : (cur !== undefined ? cur!.gpuModel : slug);
+            const resolvedVramPer = item.get("vram_per_gpu_mib") !== undefined ? vramPer : (cur !== undefined ? cur!.vramPerGpuMib : 0);
+            const resolvedCount = item.get("gpu_count") !== undefined ? gpuCount : (cur !== undefined ? cur!.gpuCount : 1);
+            const resolvedVramTotal = item.get("vram_total_mib") !== undefined
+                ? Math.maxI64(0, item.field("vram_total_mib").integerOr(resolvedVramPer * resolvedCount))
+                : (cur !== undefined && item.get("vram_per_gpu_mib") === undefined ? cur!.vramTotalMib : resolvedVramPer * resolvedCount);
+            const rec: BenchHardware = {
+                slug,
+                os: item.get("os") !== undefined ? os : (cur !== undefined ? cur!.os : os),
+                osVersion: pickStr(item, "os_version", cur !== undefined ? cur!.osVersion : "", 48),
+                backend: item.get("backend") !== undefined ? backend : (cur !== undefined ? cur!.backend : backend),
+                gpuVendor: item.get("gpu_vendor") !== undefined ? canonicalVendor(item.field("gpu_vendor").text(), resolvedGpu, backend) : (cur !== undefined ? cur!.gpuVendor : canonicalVendor("", resolvedGpu, backend)),
+                gpuModel: resolvedGpu,
+                gpuArch: pickStr(item, "gpu_arch", cur !== undefined ? cur!.gpuArch : "", 32),
+                gpuCount: resolvedCount,
+                vramPerGpuMib: resolvedVramPer,
+                vramTotalMib: resolvedVramTotal,
+                cpuModel: pickStr(item, "cpu_model", cur !== undefined ? cur!.cpuModel : "", 80),
+                hostRamMib: item.get("host_ram_mib") !== undefined ? Math.maxI64(0, item.field("host_ram_mib").integerOr(0)) : (cur !== undefined ? cur!.hostRamMib : 0),
+                topology: pickStr(item, "topology", cur !== undefined ? cur!.topology : "", 160),
+                created: cur !== undefined ? cur!.created : now,
+                updated: now
+            };
+            db.insertAll<BenchHardware>([rec], Query.Existing.replace());
+            res.hardware += 1;
+        } catch (e) { throw `Failed saving catalog hardware ${slug}: ${e.message}`; }
+    }
+
+    // 4. Upsert catalog/curated/vendor runs by ID
+    for (const item of doc.field("runs").list()) {
+        if (!item.isObject()) { continue; }
+        const rawModel = cleanText(item.field("model_slug").text() !== "" ? item.field("model_slug").text() : item.field("model").text(), 120);
+        const rawEngine = cleanText(item.field("engine_slug").text() !== "" ? item.field("engine_slug").text() : item.field("engine").text(), 60);
+        const rawHw = cleanText(item.field("hardware_slug").text() !== "" ? item.field("hardware_slug").text() : item.field("gpu_model").text(), 96);
+        if (rawModel === "" || rawEngine === "" || rawHw === "") {
+            throw "Catalog run requires model_slug, engine_slug, and hardware_slug.";
+        }
+        const modelSlug = item.field("model_slug").text().trim() !== "" ? slugify(rawModel) : canonicalModelSlug(rawModel);
+        const engineSlug = item.field("engine_slug").text().trim() !== "" ? slugify(rawEngine) : canonicalEngineSlug(rawEngine, db);
+        const hwSlug = item.field("hardware_slug").text().trim() !== ""
+            ? slugify(rawHw)
+            : canonicalHardwareSlug(rawHw, Math.maxI64(1, item.field("gpu_count").integerOr(1)), item.field("vram_per_gpu_mib").integerOr(0), canonicalOs(item.field("os").text()), canonicalBackend(item.field("backend").text(), rawHw));
+        const slots = Math.maxI64(1, Math.minI64(MAX_SLOTS, item.field("slots").integerOr(1)));
+        const workload = cleanText(item.field("workload").text() !== "" ? item.field("workload").text() : defaultWorkloadForSlots(slots), 32);
+        const engineVersion = cleanText(item.field("engine_version").text() !== "" ? item.field("engine_version").text() : "unknown", 64);
+        const quant = cleanText(item.field("quant").text() !== "" ? item.field("quant").text() : "Unknown", 32);
+        const kvFormat = cleanText(item.field("kv_format").text() !== "" ? item.field("kv_format").text() : "auto", 32);
+        const draftMethod = cleanText(item.field("draft_method").text() !== "" ? item.field("draft_method").text() : "none", 48);
+        const suiteVersion = cleanText(item.field("suite_version").text(), 32);
+        const srcRaw = cleanText(item.field("source_kind").text(), 24);
+        const sourceKind = validSourceKind(srcRaw) ? srcRaw : "curated";
+        const sourceUrl = cleanText(item.field("source_url").text(), 240);
+        if (sourceUrl !== "" && !sourceUrl.startsWith("https://") && !sourceUrl.startsWith("http://")) {
+            throw "Catalog run source_url must start with https:// or http://.";
+        }
+        if (sourceKind === "curated" && sourceUrl === "") {
+            throw `Curated catalog run (${modelSlug}/${engineSlug}/${workload}) requires a source_url.`;
+        }
+        let solo = item.field("decode_solo_tps").numberOr(0.0);
+        let agg = item.field("decode_agg_tps").numberOr(0.0);
+        const prefill = item.field("prefill_tps").numberOr(0.0);
+        if (!validFloat(solo, 25000.0) || !validFloat(agg, 500000.0) || !validFloat(prefill, 2000000.0)) {
+            throw "Catalog run throughput out of valid range.";
+        }
+        if (slots === 1 && solo > 0.0 && agg === 0.0) { agg = solo; }
+        if (slots === 1 && agg > 0.0 && solo === 0.0) { solo = agg; }
+        if (slots > 1 && agg > 0.0 && solo === 0.0) { solo = agg / f64(slots); }
+        if (solo <= 0.0 && agg <= 0.0 && prefill <= 0.0) {
+            throw `Catalog run (${modelSlug}/${engineSlug}/${workload}) requires a positive decode or prefill tok/s.`;
+        }
+        const soloX10 = toX10(solo);
+        const aggX10 = toX10(agg);
+        const prefillX10 = toX10(prefill);
+        const watts = Math.maxI64(0, Math.minI64(20000, item.field("watts").integerOr(0)));
+        let tokPerWX10 = toX10(item.field("tok_per_w").numberOr(0.0));
+        if (tokPerWX10 === 0 && watts > 0 && aggX10 > 0) {
+            tokPerWX10 = i64(Math.round(f64(aggX10) / f64(watts)));
+        }
+        const rawId = cleanText(item.field("id").text(), 96);
+        const id = rawId !== ""
+            ? rawId
+            : `cat-${Security.digest(utf8(`${modelSlug}|${engineSlug}|${hwSlug}|${quant}|${kvFormat}|${draftMethod}|${workload}|${slots}|${engineVersion}`)).byteSlice(0, 16)}`;
+
+        try {
+            // Ensure referenced dimensions exist (keep rich entries if already synced).
+            db.insertAll<BenchModel>([{
+                slug: modelSlug, name: rawModel, family: inferFamily(rawModel), architecture: "Unknown",
+                paramsTotalM: 0, paramsActiveM: 0, hfRepo: "", contextMax: item.field("context_len").integerOr(0),
+                notes: "", created: now, updated: now
+            }], Query.Existing.keep());
+            db.insertAll<BenchEngine>([{
+                slug: engineSlug, name: rawEngine, license: "Unknown", website: "",
+                runtimeStack: "", backends: "CUDA", osList: "Linux", pros: "", cons: "", installCmd: "",
+                created: now, updated: now
+            }], Query.Existing.keep());
+            db.insertAll<BenchHardware>([{
+                slug: hwSlug, os: canonicalOs(item.field("os").text()), osVersion: "",
+                backend: canonicalBackend(item.field("backend").text(), rawHw),
+                gpuVendor: canonicalVendor("", rawHw, "CUDA"), gpuModel: rawHw, gpuArch: "",
+                gpuCount: Math.maxI64(1, item.field("gpu_count").integerOr(1)),
+                vramPerGpuMib: item.field("vram_per_gpu_mib").integerOr(0),
+                vramTotalMib: item.field("vram_per_gpu_mib").integerOr(0) * Math.maxI64(1, item.field("gpu_count").integerOr(1)),
+                cpuModel: "", hostRamMib: 0, topology: "", created: now, updated: now
+            }], Query.Existing.keep());
+
+            const cur = db.from<BenchRun>().filter((it) => it.id === id).first();
+            const statusRaw = cleanText(item.field("status").text(), 24);
+            const resolvedStatus = validStatus(statusRaw) ? statusRaw : (cur !== undefined ? cur!.status : "verified");
+            const day = cleanText(item.field("measured_day").text(), 16);
+            const rec: BenchRun = {
+                id,
+                modelSlug,
+                engineSlug,
+                hardwareSlug: hwSlug,
+                engineVersion,
+                quant,
+                kvFormat,
+                draftMethod,
+                workload,
+                suiteVersion,
+                promptTokens: Math.maxI64(0, item.field("prompt_tokens").integerOr(0)),
+                cachedTokens: Math.maxI64(0, item.field("cached_tokens").integerOr(0)),
+                outputTokens: Math.maxI64(0, item.field("output_tokens").integerOr(0)),
+                contextLen: Math.maxI64(0, item.field("context_len").integerOr(0)),
+                slots,
+                decodeSoloX10: soloX10,
+                decodeAggX10: aggX10,
+                prefillX10,
+                ttftMs: Math.maxI64(0, item.field("ttft_ms").integerOr(0)),
+                watts,
+                tokPerWX10,
+                exactPass: item.field("exact_pass").integerOr(0),
+                vramUsedMib: Math.maxI64(0, item.field("vram_used_mib").integerOr(0)),
+                ramUsedMib: Math.maxI64(0, item.field("ram_used_mib").integerOr(0)),
+                command: cleanCommand(item.field("command").text(), 400),
+                notes: cleanText(item.field("notes").text(), 600),
+                submitter: cleanText(item.field("submitter").text(), 60),
+                submitterId: "",
+                submitterAvatar: "",
+                sourceKind,
+                sourceLabel: cleanText(item.field("source_label").text(), 60),
+                sourceUrl,
+                attested: false,
+                status: resolvedStatus,
+                flagCount: cur !== undefined ? cur!.flagCount : 0,
+                moderationNote: cur !== undefined ? cur!.moderationNote : "",
+                moderatedBy: cur !== undefined && cur!.moderatedBy !== "" ? cur!.moderatedBy : "catalog",
+                moderatedAt: cur !== undefined && cur!.moderatedAt > 0 ? cur!.moderatedAt : now,
+                dedupHash: `catalog:${id}`,
+                measuredDay: day !== "" ? day : (cur !== undefined && cur!.measuredDay !== "" ? cur!.measuredDay : isoDay(now)),
+                created: cur !== undefined ? cur!.created : now,
+                updated: now
+            };
+            db.insertAll<BenchRun>([rec], Query.Existing.replace());
+            if (cur === undefined) { res.runsCreated += 1; } else { res.runsUpdated += 1; }
+        } catch (e) { throw `Failed saving catalog run ${id}: ${e.message}`; }
+    }
+
+    // 5. Optional removals
+    for (const rid of doc.field("remove_runs").list()) {
+        const id = cleanText(rid.text(), 96);
+        if (id === "") { continue; }
+        try {
+            const cur = db.from<BenchRun>().filter((it) => it.id === id).first();
+            if (cur !== undefined) {
+                void(db.from<BenchRun>().filter((it) => it.id === id).remove());
+                res.runsRemoved += 1;
+            }
+        } catch (e) { throw `Failed removing run ${id}: ${e.message}`; }
+    }
+    for (const mSlug of doc.field("remove_models").list()) {
+        const s = slugify(mSlug.text());
+        if (s === "") { continue; }
+        try {
+            if (db.from<BenchRun>().filter((it) => it.modelSlug === s).count() === 0) {
+                void(db.from<BenchModel>().filter((it) => it.slug === s).remove());
+            }
+        } catch { /* skip missing or referenced model */ }
+    }
+    for (const eSlug of doc.field("remove_engines").list()) {
+        const s = slugify(eSlug.text());
+        if (s === "") { continue; }
+        try {
+            if (db.from<BenchRun>().filter((it) => it.engineSlug === s).count() === 0) {
+                void(db.from<BenchEngine>().filter((it) => it.slug === s).remove());
+            }
+        } catch { /* skip missing or referenced engine */ }
+    }
+    for (const hSlug of doc.field("remove_hardware").list()) {
+        const s = slugify(hSlug.text());
+        if (s === "") { continue; }
+        try {
+            if (db.from<BenchRun>().filter((it) => it.hardwareSlug === s).count() === 0) {
+                void(db.from<BenchHardware>().filter((it) => it.slug === s).remove());
+            }
+        } catch { /* skip missing or referenced hardware */ }
+    }
+    return res;
+}
+
+/** Exports the live DB catalog in the exact round-trip JSON schema accepted by `applyCatalog` (admin-only). */
+export function exportCatalogJson(db: Data.Db, includeAllRuns: bool = false): Json throws string {
+    try {
+        const meta = db.from<BenchMeta>().filter((it) => it.key === "seed_version").first();
+        const models = db.from<BenchModel>().rows().map(m => Json.object(
+            ["slug", "name", "family", "architecture", "params_total_m", "params_active_m", "hf_repo", "context_max", "notes"],
+            [
+                Json.string(m.slug), Json.string(m.name), Json.string(m.family), Json.string(m.architecture),
+                Json.number(f64(m.paramsTotalM)), Json.number(f64(m.paramsActiveM)),
+                Json.string(m.hfRepo), Json.number(f64(m.contextMax)), Json.string(m.notes)
+            ]
+        ));
+        const engines = db.from<BenchEngine>().rows().map(e => Json.object(
+            ["slug", "name", "license", "website", "runtime_stack", "backends", "os_list", "pros", "cons", "install_cmd"],
+            [
+                Json.string(e.slug), Json.string(e.name), Json.string(e.license), Json.string(e.website),
+                Json.string(e.runtimeStack), Json.string(e.backends), Json.string(e.osList),
+                Json.string(e.pros), Json.string(e.cons), Json.string(e.installCmd)
+            ]
+        ));
+        const hardware = db.from<BenchHardware>().rows().map(h => Json.object(
+            ["slug", "os", "os_version", "backend", "gpu_vendor", "gpu_model", "gpu_arch", "gpu_count", "vram_per_gpu_mib", "vram_total_mib", "cpu_model", "host_ram_mib", "topology"],
+            [
+                Json.string(h.slug), Json.string(h.os), Json.string(h.osVersion), Json.string(h.backend),
+                Json.string(h.gpuVendor), Json.string(h.gpuModel), Json.string(h.gpuArch), Json.number(f64(h.gpuCount)),
+                Json.number(f64(h.vramPerGpuMib)), Json.number(f64(h.vramTotalMib)),
+                Json.string(h.cpuModel), Json.number(f64(h.hostRamMib)), Json.string(h.topology)
+            ]
+        ));
+        let runs: Vec<Json> = [];
+        for (const r of db.from<BenchRun>().rows()) {
+            if (!includeAllRuns && r.attested) { continue; }
+            if (r.status === "removed") { continue; }
+            runs.push(Json.object(
+                [
+                    "id", "model_slug", "engine_slug", "hardware_slug", "engine_version", "quant", "kv_format", "draft_method",
+                    "workload", "suite_version", "prompt_tokens", "cached_tokens", "output_tokens", "context_len", "slots",
+                    "decode_solo_tps", "decode_agg_tps", "prefill_tps", "ttft_ms", "watts", "tok_per_w", "exact_pass",
+                    "vram_used_mib", "ram_used_mib", "command", "notes", "submitter", "source_kind", "source_label", "source_url",
+                    "status", "measured_day"
+                ],
+                [
+                    Json.string(r.id), Json.string(r.modelSlug), Json.string(r.engineSlug), Json.string(r.hardwareSlug),
+                    Json.string(r.engineVersion), Json.string(r.quant), Json.string(r.kvFormat), Json.string(r.draftMethod),
+                    Json.string(r.workload), Json.string(r.suiteVersion),
+                    Json.number(f64(r.promptTokens)), Json.number(f64(r.cachedTokens)), Json.number(f64(r.outputTokens)),
+                    Json.number(f64(r.contextLen)), Json.number(f64(r.slots)),
+                    Json.number(f64(r.decodeSoloX10) / 10.0), Json.number(f64(r.decodeAggX10) / 10.0), Json.number(f64(r.prefillX10) / 10.0),
+                    Json.number(f64(r.ttftMs)), Json.number(f64(r.watts)), Json.number(f64(r.tokPerWX10) / 10.0),
+                    Json.number(f64(r.exactPass)), Json.number(f64(r.vramUsedMib)), Json.number(f64(r.ramUsedMib)),
+                    Json.string(r.command), Json.string(r.notes), Json.string(r.submitter),
+                    Json.string(r.sourceKind), Json.string(r.sourceLabel), Json.string(r.sourceUrl),
+                    Json.string(r.status), Json.string(r.measuredDay)
+                ]
+            ));
+        }
+        return Json.object(
+            ["seed_version", "models", "engines", "hardware", "runs"],
+            [
+                Json.string(meta !== undefined ? meta!.value : ""),
+                Json.array(models), Json.array(engines), Json.array(hardware), Json.array(runs)
+            ]
+        );
+    } catch (e) {
+        throw `Failed exporting catalog: ${e.message}`;
     }
 }

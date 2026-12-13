@@ -39,6 +39,7 @@ function printHelp(): void {
         "  gizbench probe  [--json]\n" +
         "  gizbench serve  [--port 8810] [--listen 127.0.0.1] [--db bench.db] [--import PATH] [--origin URL]\n" +
         "  gizbench submit <report.json> [--endpoint https://bench.gizstack.com] [--token TOKEN]\n" +
+        "  gizbench sync   <catalog.json> | --pull [--all] [--out FILE] [--endpoint URL] [--token TOKEN]\n" +
         "  gizbench help\n\n" +
         "Run options (all metadata auto-detected from GizInfer, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt…):\n" +
         "  --url URL            Target OpenAI-compatible server base URL (required)\n" +
@@ -399,6 +400,73 @@ function cmdSubmit(args: Vec<string>): void {
     }
 }
 
+function cmdSync(args: Vec<string>): void {
+    let catalogPath = "";
+    let doPull = false;
+    let includeAll = false;
+    let outPath = "";
+    let endpoint = (sys.environment("GIZBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim();
+    let flagToken = "";
+
+    let i: i64 = 0;
+    while (i < args.length) {
+        const a = args[i];
+        if (a === "--endpoint" && i + 1 < args.length) { endpoint = args[i + 1]; i += 2; }
+        else if (a === "--token" && i + 1 < args.length) { flagToken = args[i + 1]; i += 2; }
+        else if (a === "--pull") { doPull = true; i += 1; }
+        else if (a === "--all") { includeAll = true; i += 1; }
+        else if (a === "--out" && i + 1 < args.length) { outPath = args[i + 1]; i += 2; }
+        else if (a === "-h" || a === "--help") { printHelp(); return; }
+        else if (!a.startsWith("-") && catalogPath === "") { catalogPath = a; i += 1; }
+        else { sys.fail(`Unknown sync argument: ${a}`); return; }
+    }
+
+    const token = resolveAuthToken(flagToken);
+    if (token === "") {
+        sys.fail("Admin sign-in is required. Run `gizbench login` (or pass --token / GIZBENCH_TOKEN).");
+        return;
+    }
+
+    if (doPull) {
+        try {
+            const pulled = Report.pullCatalog(endpoint, token, includeAll);
+            if (outPath !== "") {
+                sys.replaceFile(outPath, utf8(`${pulled}\n`));
+                console.log(`Saved live DB catalog from ${endpoint} to ${outPath}`);
+            } else {
+                console.log(pulled);
+            }
+        } catch (e) {
+            sys.fail(`${e}`);
+        }
+        return;
+    }
+
+    if (catalogPath === "") {
+        sys.fail("Usage: gizbench sync <catalog.json> [--endpoint https://bench.gizstack.com] [--token TOKEN]\n   or: gizbench sync --pull [--all] [--out catalog.json]");
+        return;
+    }
+    if (!sys.exists(catalogPath)) {
+        sys.fail(`Catalog file not found: ${catalogPath}`);
+        return;
+    }
+    let raw = "";
+    try { raw = string(sys.readFile(catalogPath)); } catch (e) { sys.fail(`Could not read ${catalogPath}: ${e.message()}`); return; }
+    if (JsonMod.parse(raw).maybe() === undefined) {
+        sys.fail(`Invalid JSON in ${catalogPath}`);
+        return;
+    }
+    try {
+        const r = Report.syncCatalog(endpoint, token, raw);
+        console.log(
+            `Synced ${catalogPath} -> ${endpoint} (models=${r.models}, engines=${r.engines}, hardware=${r.hardware}, ` +
+            `runs_created=${r.runsCreated}, runs_updated=${r.runsUpdated}, runs_removed=${r.runsRemoved})`
+        );
+    } catch (e) {
+        sys.fail(`${e}`);
+    }
+}
+
 function main(): void {
     const args = sys.arguments();
     if (args.length === 0) {
@@ -410,6 +478,7 @@ function main(): void {
     if (cmd === "serve") { cmdServe(rest); }
     else if (cmd === "run") { cmdRun(rest); }
     else if (cmd === "submit") { cmdSubmit(rest); }
+    else if (cmd === "sync") { cmdSync(rest); }
     else if (cmd === "login") { cmdLogin(rest); }
     else if (cmd === "whoami") { cmdWhoami(); }
     else if (cmd === "logout") { cmdLogout(); }

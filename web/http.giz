@@ -7,7 +7,7 @@
 //   /advisor, /methodology, /submit, /moderate
 // - GitHub-only OAuth 2.0 + revocable personal CLI tokens (`gb_*`) + browser CLI / /monitor handoff
 // - Anti-tamper live challenge-attested ingestion (`POST /api/v1/challenge` -> `POST /api/v1/runs`, `/api/v1/ingest/monitor`)
-// - Open Data NDJSON export (`/api/v1/export.jsonl`), `/install.sh`, and `/health`
+// - Live DB-driven admin catalog sync (`/api/v1/admin/catalog`), `/install.sh`, and `/health`
 import * as Http from "gizlang/http";
 import {Request, Response, Header, header, Budget, Limiter, Asset} from "gizlang/http";
 import * as Server from "@giz/app/server";
@@ -579,14 +579,39 @@ function handleApi(ctx: AppContext, request: Request, path: string, user: Option
         return corsJson(Http.STATUS_OK, JsonMod.encode(Attest.challengeToJson(ch)));
     }
 
-    // ---- Open Data NDJSON download ----
-    if (path === "/api/v1/export.jsonl" && (request.method === "GET" || request.method === "HEAD")) {
-        const dump = Query.exportJsonl(ctx.db);
-        return Response(Http.STATUS_OK, corsHeaders([
-            Header("content-type", "application/x-ndjson; charset=utf-8"),
-            Header("content-disposition", "attachment; filename=\"gizbench-runs.jsonl\""),
-            Header("cache-control", "no-store")
-        ]), request.method === "HEAD" ? b"" : utf8(dump));
+    // ---- Admin live DB catalog sync (zero-deploy data updates; requires admin auth) ----
+    if (path === "/api/v1/admin/catalog") {
+        if (!admin) {
+            return errJson(Http.STATUS_FORBIDDEN, "Admin authentication is required.");
+        }
+        if (request.method === "GET") {
+            const q = Http.query(request).valueOr(Http.Params([], []));
+            const includeAll = q.get("all") === "1" || q.get("all") === "true";
+            try {
+                return corsJson(Http.STATUS_OK, JsonMod.encode(Store.exportCatalogJson(ctx.db, includeAll)));
+            } catch (why) {
+                return errJson(Http.STATUS_INTERNAL_ERROR, why);
+            }
+        }
+        if (request.method === "POST") {
+            if (request.body.length > 1048576) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Catalog payload too large (max 1 MiB)."); }
+            const parsed = JsonMod.parse(string(request.body)).maybe();
+            if (parsed === undefined || !parsed!.isObject()) { return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON object."); }
+            try {
+                const r = Store.applyCatalog(ctx.db, parsed!, sys.time());
+                return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
+                    ["ok", "models", "engines", "hardware", "runs_created", "runs_updated", "runs_removed"],
+                    [
+                        Json.boolean(true), Json.number(f64(r.models)), Json.number(f64(r.engines)),
+                        Json.number(f64(r.hardware)), Json.number(f64(r.runsCreated)),
+                        Json.number(f64(r.runsUpdated)), Json.number(f64(r.runsRemoved))
+                    ]
+                )));
+            } catch (why) {
+                return errJson(Http.STATUS_BAD_REQUEST, why);
+            }
+        }
+        return errJson(Http.STATUS_METHOD_NOT_ALLOWED, "Method not allowed.");
     }
 
     // ---- Summary widget & /monitor attested ingest ----
@@ -664,8 +689,8 @@ function handleApi(ctx: AppContext, request: Request, path: string, user: Option
     // ---- Verified admin/CI batch ingest ----
     if (path === "/api/v1/ingest") {
         if (request.method !== "POST") { return errJson(Http.STATUS_METHOD_NOT_ALLOWED, "Method not allowed."); }
-        if (!Auth.isAdminBearer(ctx.auth, request)) {
-            return errJson(Http.STATUS_FORBIDDEN, "Admin Bearer token required for verified ingestion.");
+        if (!admin) {
+            return errJson(Http.STATUS_FORBIDDEN, "Admin authentication required for verified ingestion.");
         }
         if (request.body.length > 262144) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Payload too large."); }
         const parsed = JsonMod.parse(string(request.body)).maybe();
@@ -836,7 +861,7 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
 
     if (path === "/methodology") {
         const meta = Query.catalogMeta(Query.loadSnapshot(ctx.db));
-        return ssrPage(ctx, request, "Methodology & Open Data · GizBench", View.methodologyPage(user, admin, meta).markup);
+        return ssrPage(ctx, request, "Methodology & API · GizBench", View.methodologyPage(user, admin, meta).markup);
     }
 
     // Official-tool Submit Hub + personal CLI token management (no manual number entry).
@@ -848,7 +873,8 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         const authMsg = authNoticeMessage(q.get("auth_notice").trim());
         const notice = authMsg !== "" ? authMsg : submitNoticeMessage(q.get("notice").trim());
         const tokens = user !== undefined ? Auth.listUserTokens(ctx.db, user!.githubId) : [];
-        return ssrPage(ctx, request, "Submit Benchmarks · GizBench", View.submitPage(user, admin, ctx.auth.origin, tokens, "", notice).markup);
+        const engines = Query.catalogMeta(Query.loadSnapshot(ctx.db)).allEngines;
+        return ssrPage(ctx, request, "Submit Benchmarks · GizBench", View.submitPage(user, admin, ctx.auth.origin, engines, tokens, "", notice).markup);
     }
     if (path === "/submit/token" && request.method === "POST") {
         if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/submit"); }
@@ -857,7 +883,8 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         try {
             const issued = Auth.issueApiToken(ctx.db, user!, label, sys.time());
             const tokens = Auth.listUserTokens(ctx.db, user!.githubId);
-            return ssrPage(ctx, request, "Submit Benchmarks · GizBench", View.submitPage(user, admin, ctx.auth.origin, tokens, issued.token, "").markup);
+            const engines = Query.catalogMeta(Query.loadSnapshot(ctx.db)).allEngines;
+            return ssrPage(ctx, request, "Submit Benchmarks · GizBench", View.submitPage(user, admin, ctx.auth.origin, engines, tokens, issued.token, "").markup);
         } catch {
             return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?notice=token_err");
         }

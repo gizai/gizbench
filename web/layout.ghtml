@@ -75,7 +75,6 @@ function formatStars(n: i64): string {
         <div class="gb-footer-in">
             <div><strong>GizBench</strong> · Open-Source LLM Inference Benchmark Platform (Apache-2.0)</div>
             <div class="gb-footer-links">
-                <a href="/api/v1/export.jsonl" download="gizbench-runs.jsonl" data-hard="">Open Data (JSONL)</a>
                 <a href="/methodology#api">REST API</a>
                 <a href="/methodology">Methodology</a>
                 <a href="https://github.com/gizai/gizbench" target="_blank" rel="noopener">github.com/gizai/gizbench</a>

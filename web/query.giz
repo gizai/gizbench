@@ -3,7 +3,7 @@
 
 // Every GizBench read query: run filtering (latest version per config by default), the four entity kinds
 // (model, engine, GPU, contributor) with their pages and index lists, the Hardware × Engine matrix,
-// Engine Advisor ranking, the /inference summary, NDJSON export, and JSON serialization.
+// Engine Advisor ranking, the /inference summary, and JSON serialization.
 import * as Data from "@giz/model/data";
 import * as Http from "gizlang/http";
 import * as JsonMod from "gizlang/json";
@@ -13,7 +13,6 @@ import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     workloadLabel, sourceLabel, statusLabel, exactLabel
 } from "./schema.giz";
-import {seedModels, seedEngines, seedHardware, seedRuns} from "./seed.giz";
 import {slugify} from "./store.giz";
 
 export type RunView = {
@@ -279,30 +278,36 @@ function entityName(v: RunView, kind: string): string {
     return userHandle(v.run);
 }
 
-export function loadSnapshot(db: Option<Data.Db>): Snapshot {
+export function loadSnapshot(db: Data.Db): Snapshot {
     let models = new Map<string, BenchModel>();
     let engines = new Map<string, BenchEngine>();
     let hardware = new Map<string, BenchHardware>();
     let runs: Vec<BenchRun> = [];
-    if (db === undefined) {
-        for (const m of seedModels()) { models.set(m.slug, m); }
-        for (const e of seedEngines()) { engines.set(e.slug, e); }
-        for (const h of seedHardware()) { hardware.set(h.slug, h); }
-        runs = seedRuns();
-        return { models, engines, hardware, runs };
-    }
     try {
-        for (const m of db!.from<BenchModel>().rows()) { models.set(m.slug, m); }
-        for (const e of db!.from<BenchEngine>().rows()) { engines.set(e.slug, e); }
-        for (const h of db!.from<BenchHardware>().rows()) { hardware.set(h.slug, h); }
-        runs = db!.from<BenchRun>().rows();
-    } catch {
-        for (const m of seedModels()) { models.set(m.slug, m); }
-        for (const e of seedEngines()) { engines.set(e.slug, e); }
-        for (const h of seedHardware()) { hardware.set(h.slug, h); }
-        runs = seedRuns();
-    }
+        for (const m of db.from<BenchModel>().rows()) { models.set(m.slug, m); }
+        for (const e of db.from<BenchEngine>().rows()) { engines.set(e.slug, e); }
+        for (const h of db.from<BenchHardware>().rows()) { hardware.set(h.slug, h); }
+        runs = db.from<BenchRun>().rows();
+    } catch { /* return empty snapshot if DB read fails */ }
     return { models, engines, hardware, runs };
+}
+
+/** Comma-separated display list of engines loaded from the live database. */
+export function engineNamesSummary(engines: Vec<BenchEngine>, conjunction: string = "and"): string {
+    const names = engines.map((e) => e.name);
+    if (names.length === 0) { return ""; }
+    if (names.length === 1) { return names[0]; }
+    return `${names.slice(0, names.length - 1).join(", ")}, ${conjunction} ${names[names.length - 1]}`;
+}
+
+/** Slash-separated list of OpenAI-compatible engines loaded from the live database without a dedicated submit card. */
+export function otherOpenAiEngineNames(engines: Vec<BenchEngine>): string {
+    const dedicated = ["gizinfer", "llama.cpp", "ollama", "vllm", "sglang", "mlx"];
+    let out: Vec<string> = [];
+    for (const e of engines) {
+        if (!dedicated.includes(e.slug)) { out.push(e.name); }
+    }
+    return out.length > 0 ? out.join(" / ") : "OpenAI-Compatible Engines";
 }
 
 function fallbackModel(slug: string): BenchModel {
@@ -954,7 +959,7 @@ type AggRow = {
 };
 
 /** Summary JSON (`{count, rows}`) that gizstack.com/inference shows in its community benchmark block. */
-export function inferenceSummaryJson(db: Option<Data.Db>): Json {
+export function inferenceSummaryJson(db: Data.Db): Json {
     const snap = loadSnapshot(db);
     let keys: Vec<string> = [];
     let bestC1: Vec<i64> = [];
@@ -1058,23 +1063,6 @@ export function runToJson(v: RunView): Json {
             Json.string(r.moderationNote), Json.string(r.measuredDay), Json.number(f64(r.created)), Json.number(f64(r.updated))
         ]
     );
-}
-
-/** Exports all active public runs (`verified` + `unverified`) as ClickBench-style NDJSON / JSONL. */
-export function exportJsonl(db: Data.Db): string {
-    const snap = loadSnapshot(db);
-    let views: Vec<RunView> = [];
-    for (const r of snap.runs) {
-        if (r.status === "verified" || r.status === "unverified") {
-            views.push(hydrate(snap, r));
-        }
-    }
-    views.sort((a, b) => a.run.created !== b.run.created ? a.run.created > b.run.created : a.run.id < b.run.id);
-    let lines: Vec<string> = [];
-    for (const v of views) {
-        lines.push(JsonMod.encode(runToJson(v)));
-    }
-    return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
 }
 
 export function advisorCardToJson(c: AdvisorCard): Json {

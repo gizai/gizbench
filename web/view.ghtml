@@ -9,12 +9,11 @@ import * as Http from "gizlang/http";
 import * as Text from "gizlang/text";
 import * as Layout from "./layout.ghtml";
 import {User} from "./auth.giz";
-import {BenchRun, BenchFlag, BenchApiToken, workloads, workloadLabel, flagReasons, sourceLabel, statusLabel, exactLabel, methodLabel} from "./schema.giz";
-import {engineNamesSummary, otherOpenAiEngineNames} from "./engines.giz";
+import {BenchEngine, BenchRun, BenchFlag, BenchApiToken, workloads, workloadLabel, flagReasons, sourceLabel, statusLabel, exactLabel, methodLabel} from "./schema.giz";
 import {
     RunView, Filter, CatalogMeta, AdvisorCard, HardwareMatrix, MatrixCell, EntityPage, EntityRow, EntityStats, Facet,
     fmtTpsX10, fmtTpsShort, fmtTokPerW, fmtVram, fmtMib, fmtParams, gpuShortLabel, gpuSlug, userHandle,
-    entityHref, kindPath, kindLabel
+    entityHref, kindPath, kindLabel, engineNamesSummary, otherOpenAiEngineNames
 } from "./query.giz";
 
 export type ModItem = {
@@ -522,7 +521,6 @@ function indexLede(kind: string): string {
                 <div class="b-hero-actions">
                     <a class="btn pri" href="/advisor">Engine Advisor</a>
                     <a class="btn" href="/submit">Submit via Tool</a>
-                    <a class="btn" href="/api/v1/export.jsonl" download="gizbench-runs.jsonl" data-hard="">Download JSONL</a>
                 </div>
             </div>
             <div class="b-kpis" aria-label="Database summary">
@@ -540,11 +538,10 @@ function indexLede(kind: string): string {
         <section class="b-foot-strip card">
             <div class="card-in">
                 <h3>Tamper-Resistant Benchmarking Across Every Engine</h3>
-                <p class="hint">Sign in with GitHub and run the official CLI against {engineNamesSummary("or")}: <code>gizbench login &amp;&amp; gizbench run --url http://127.0.0.1:8000 --submit</code>.</p>
+                <p class="hint">Sign in with GitHub and run the official CLI against {engineNamesSummary(meta.allEngines, "or")}: <code>gizbench login &amp;&amp; gizbench run --url http://127.0.0.1:8000 --submit</code>.</p>
                 <p class="small muted">
                     <a href="/submit">Submit via Official Tool →</a>{" · "}
-                    <a href="/methodology">Methodology &amp; API</a>{" · "}
-                    <a href="/api/v1/export.jsonl" download="gizbench-runs.jsonl" data-hard="">Download NDJSON Dataset</a>
+                    <a href="/methodology">Methodology &amp; API</a>
                 </p>
             </div>
         </section>
@@ -814,18 +811,18 @@ function indexLede(kind: string): string {
     {Layout.chrome("advisor", user, isAdmin, advisorBody(meta, modelSlug, gpu, vramBudget, os, backend, useCase, cards))}
 </template>
 
-<!-- Methodology & Open Data (/methodology) -->
+<!-- Methodology & API (/methodology) -->
 <template fn="methodologyBody(meta: CatalogMeta)">
     <div class="bench-hub">
         <section class="b-hero">
             <div class="b-hero-top">
                 <div>
                     <p class="b-eyebrow">How GizBench Measures and Verifies</p>
-                    <h1>Methodology &amp; Open Data</h1>
-                    <p class="b-lede">How runs are attested, what each provenance tier means, which workloads are measured, and how to read the open dataset and public API.</p>
+                    <h1>Methodology &amp; API</h1>
+                    <p class="b-lede">How runs are attested, what each provenance tier means, which workloads are measured, and how to query the public REST API.</p>
                 </div>
                 <div class="b-hero-actions">
-                    <a class="btn pri" href="/api/v1/export.jsonl" download="gizbench-runs.jsonl" data-hard="">Download export.jsonl</a>
+                    <a class="btn pri" href="/submit">Submit via Tool</a>
                     <a class="btn" href="https://github.com/gizai/gizbench" target="_blank" rel="noopener">Source on GitHub ↗</a>
                 </div>
             </div>
@@ -888,7 +885,7 @@ function indexLede(kind: string): string {
 
         <section class="card b-section" id="api">
             <div class="card-in">
-                <h3>Open Data &amp; Public REST API ({Text.grouped(meta.totalRuns)} active runs)</h3>
+                <h3>Public REST API ({Text.grouped(meta.totalRuns)} active runs)</h3>
                 <div class="b-scroll-hint">Swipe horizontally to view the full API table →</div>
                 <div class="scrollx">
                     <table class="b-table b-table-plain">
@@ -896,7 +893,6 @@ function indexLede(kind: string): string {
                             <tr><th>Method</th><th>Endpoint</th><th>Description</th></tr>
                         </thead>
                         <tbody>
-                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/export.jsonl" download="gizbench-runs.jsonl" data-hard="">/api/v1/export.jsonl</a></td><td>NDJSON dump of all active public runs (verified + unverified).</td></tr>
                             <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/runs" data-hard="">/api/v1/runs</a></td><td>Filtered, sorted runs (<code>model</code>, <code>engine</code>, <code>gpu</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>, …). Keys are the slugs in entity page URLs.</td></tr>
                             <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/meta" data-hard="">/api/v1/meta</a></td><td>Catalog metadata: models, engines, run counts, and workload definitions.</td></tr>
                             <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/advisor?model=qwen4-35b-a3b" data-hard="">/api/v1/advisor</a></td><td>Ranked Engine Advisor recommendations with pros/cons and launch commands.</td></tr>
@@ -917,7 +913,7 @@ function indexLede(kind: string): string {
 </template>
 
 <!-- Submit Hub (/submit): sign in, install, run, and manage personal CLI tokens -->
-<template fn="submitBody(user: Option<User>, origin: string, tokens: Vec<BenchApiToken>, freshToken: string, notice: string)">
+<template fn="submitBody(user: Option<User>, origin: string, engines: Vec<BenchEngine>, tokens: Vec<BenchApiToken>, freshToken: string, notice: string)">
     <div class="bench-hub">
         <section class="b-hero">
             <div class="b-hero-top">
@@ -1023,7 +1019,7 @@ function indexLede(kind: string): string {
                                 <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench run --url http://127.0.0.1:8080 --submit"}</code></pre></div>
                             </div>
                             <div class="b-engine-box">
-                                <h4>{otherOpenAiEngineNames()}</h4>
+                                <h4>{otherOpenAiEngineNames(engines)}</h4>
                                 <p>Any OpenAI-compatible server works out of the box (pass <code>--engine</code> to override if needed). <a href="/engines">All engines →</a></p>
                                 <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench run --url http://127.0.0.1:8000 --engine Basalt --submit"}</code></pre></div>
                             </div>
@@ -1052,8 +1048,8 @@ function indexLede(kind: string): string {
     </div>
 </template>
 
-<template fn="submitPage(user: Option<User>, isAdmin: bool, origin: string, tokens: Vec<BenchApiToken>, freshToken: string, notice: string)" export>
-    {Layout.chrome("submit", user, isAdmin, submitBody(user, origin, tokens, freshToken, notice))}
+<template fn="submitPage(user: Option<User>, isAdmin: bool, origin: string, engines: Vec<BenchEngine>, tokens: Vec<BenchApiToken>, freshToken: string, notice: string)" export>
+    {Layout.chrome("submit", user, isAdmin, submitBody(user, origin, engines, tokens, freshToken, notice))}
 </template>
 
 <!-- CLI Browser Authorization Page (/auth/cli) -->

@@ -218,21 +218,3 @@ export function matchEngineSpec(raw: string, modelId: string = ""): Option<Engin
     }
     return undefined;
 }
-
-/** Comma-separated display list of every registered engine for UI copy and docs. */
-export function engineNamesSummary(conjunction: string = "and"): string {
-    const names = engineSpecs().map((s) => s.name);
-    if (names.length === 0) { return ""; }
-    if (names.length === 1) { return names[0]; }
-    return `${names.slice(0, names.length - 1).join(", ")}, ${conjunction} ${names[names.length - 1]}`;
-}
-
-/** Slash-separated list of OpenAI-compatible engines that do not have a dedicated card in the CLI submit hub. */
-export function otherOpenAiEngineNames(): string {
-    const dedicated = ["gizinfer", "llama.cpp", "ollama", "vllm", "sglang", "mlx"];
-    let out: Vec<string> = [];
-    for (const s of engineSpecs()) {
-        if (!dedicated.includes(s.slug)) { out.push(s.name); }
-    }
-    return out.join(" / ");
-}

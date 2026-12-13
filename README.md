@@ -18,7 +18,7 @@ Written end-to-end in [Gizlang](https://github.com/gizai/gizlang) (Apache-2.0) a
   - Entity pages with an index each: `/models/<slug>`, `/engines/<slug>`, `/gpus/<slug>`, and contributor pages `/users/<github-login>` (with the GitHub link)
   - One link rule: an entity name opens its page, a metric opens its run (`/runs/<id>`), an attribute (quant, workload, OS, backend, source) filters the current list
   - **Engine Advisor** (`/advisor`), **Methodology & API** (`/methodology`), and the official-tool **Submit** hub (`/submit`)
-  - **Open Dataset Export** (`/api/v1/export.jsonl` NDJSON dump of every active public run)
+  - **Zero-Deploy DB Catalog Sync** (`gizbench sync <catalog.json>` / `/api/v1/admin/catalog`) so models, engines, hardware, and curated runs update live in SQLite without rebuilding or restarting the server
 
 ## Quick Start
 
@@ -83,18 +83,19 @@ giz build --release main.giz -o gizbench
 # Open http://127.0.0.1:8810
 ```
 
-## REST API & Open Data
+## REST API
 
 All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 
 | Method & Route | Description |
 | --- | --- |
-| `GET /api/v1/export.jsonl` | ClickBench-style NDJSON dump of all active public runs |
 | `GET /api/v1/runs` | Filterable, sortable JSON leaderboard (`model`, `engine`, `gpu`, `user`, `os`, `backend`, `workload`, `verified`, `exact`, `versions`, `sort`); `model`, `engine`, `gpu`, and `user` take the keys of the entity page URLs |
 | `POST /api/v1/challenge` | Issue a single-use HMAC live attestation challenge (nonce + dynamic correctness gates) |
 | `POST /api/v1/runs` | Submit an attested CLI run batch (requires `Authorization: Bearer gb_...` + live challenge proof) |
 | `POST /api/v1/ingest/monitor` | Submit an attested run from an inference `/monitor` console (requires GitHub `gb_...` token + live challenge proof) |
-| `POST /api/v1/ingest` | Admin Bearer (`GIZBENCH_INGEST_TOKEN`) verified lab/CI batch ingestion |
+| `POST /api/v1/ingest` | Admin verified lab/CI batch ingestion |
+| `GET /api/v1/admin/catalog` | Admin-only live DB catalog snapshot (models, engines, hardware, runs) |
+| `POST /api/v1/admin/catalog` | Admin-only declarative DB catalog upsert/removal (`gizbench sync <catalog.json>`) with zero redeploy |
 | `GET /api/v1/meta` | Canonical models, engines, workloads, and aggregate counts |
 | `GET /api/v1/advisor?model=qwen4-35b-a3b` | Ranked engine recommendations with relative throughput and launch commands |
 | `GET /api/v1/summary` | Compact hardware summary grouped by GPU/engine/model |

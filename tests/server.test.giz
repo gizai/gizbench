@@ -138,26 +138,75 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         expect(allRes.status).toBe(200);
         expect(JsonMod.parseBytes(allRes.body)!.field("count").integer()).toBe(2);
 
-        // Open Data NDJSON export includes source_label and attested fields.
+        // /api/v1/export.jsonl is disabled (404) and hidden from public pages.
         const exp = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/export.jsonl", [], b""));
-        expect(exp.status).toBe(200);
-        const lines = string(exp.body).trim().split("\n");
-        expect(lines.length >= 40).toBe(true);
-        const firstLine = JsonMod.parseBytes(utf8(lines[0]))!;
-        expect(firstLine.field("id").text() !== "").toBe(true);
-        expect(firstLine.field("source_label").text() !== "").toBe(true);
+        expect(exp.status).toBe(404);
+        const homeHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/", [], b"")).body);
+        expect(homeHtml.includes("export.jsonl")).toBe(false);
+        expect(homeHtml.includes("Download JSONL")).toBe(false);
+        const methHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/methodology", [], b"")).body);
+        expect(methHtml.includes("export.jsonl")).toBe(false);
 
-        // Re-running bootstrap is idempotent, and a seed row takes every field of the seed again but its moderation.
+        // DB-first bootstrap: re-running bootstrap at the same SEED_VERSION does NOT clobber live DB edits.
         const seedId = "seed-gi-gptoss20-h100p-prefill-1k";
         ctx.db.from<BenchRun>().filter((it) => it.id === seedId).update(() => ({
-            suiteVersion: "", command: "edited", moderationNote: "kept"
+            notes: "edited live in DB", moderationNote: "kept"
         }));
         Store.bootstrap(ctx.db, "");
         expect(Query.catalogMeta(Query.loadSnapshot(ctx.db)).totalRuns).toBe(meta.totalRuns);
-        const synced = ctx.db.from<BenchRun>().filter((it) => it.id === seedId).first()!;
-        expect(`${synced.suiteVersion} ${synced.command} ${synced.moderationNote}`).toBe(
-            `${ENGINE_BENCH} llm-bench speed openai/gpt-oss-20b 1 kept`
-        );
+        const kept = ctx.db.from<BenchRun>().filter((it) => it.id === seedId).first()!;
+        expect(`${kept.notes}|${kept.moderationNote}`).toBe("edited live in DB|kept");
+
+        // Zero-deploy DB catalog API (/api/v1/admin/catalog): blocks non-admins (403) and lets admins upsert/remove live.
+        const anonCat = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/admin/catalog", [], b""));
+        expect(anonCat.status).toBe(403);
+        const userTok = issueTestUserToken(ctx, "alice");
+        const userCat = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/admin/catalog", [Header("authorization", `Bearer ${userTok}`)], b"{}"));
+        expect(userCat.status).toBe(403);
+
+        const adminTok = issueTestUserToken(ctx, "maintainer");
+        const adminHdr = [Header("content-type", "application/json"), Header("authorization", `Bearer ${adminTok}`)];
+        const pullRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/admin/catalog", [Header("authorization", `Bearer ${adminTok}`)], b""));
+        expect(pullRes.status).toBe(200);
+        expect(JsonMod.parseBytes(pullRes.body)!.field("models").list().length >= 6).toBe(true);
+
+        const patch = JSON.stringify({
+            models: [{ slug: "live-model-9b", name: "LiveModel-9B", family: "Other", architecture: "Dense", params_total_m: 9000, params_active_m: 9000, hf_repo: "org/LiveModel-9B", context_max: 131072, notes: "Added live without redeploy." }],
+            engines: [{ slug: "liveengine", name: "LiveEngine", license: "Apache-2.0", website: "https://example.com", runtime_stack: "Native", backends: "CUDA", os_list: "Linux", pros: "Fast", cons: "New", install_cmd: "liveengine serve" }],
+            hardware: [{ slug: "nvidia-test-gpu-1x-48g-linux-cuda", os: "Linux", backend: "CUDA", gpu_vendor: "NVIDIA", gpu_model: "NVIDIA Test GPU", gpu_arch: "sm_120", gpu_count: 1, vram_per_gpu_mib: 49152, topology: "PCIe 5.0" }],
+            runs: [{
+                id: "cat-live-test-1", model_slug: "live-model-9b", engine_slug: "liveengine", hardware_slug: "nvidia-test-gpu-1x-48g-linux-cuda",
+                engine_version: "1.0.0", quant: "FP8", kv_format: "FP8", draft_method: "MTP", workload: "solo-prose",
+                slots: 1, decode_solo_tps: 188.5, prefill_tps: 9200.0, ttft_ms: 42,
+                source_kind: "curated", source_label: "Official Docs", source_url: "https://example.com/bench",
+                notes: "Live DB-only entry", measured_day: "2026-12-13"
+            }]
+        });
+        const syncRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/admin/catalog", adminHdr, utf8(patch)));
+        expect(syncRes.status).toBe(200);
+        const syncJson = JsonMod.parseBytes(syncRes.body)!;
+        expect(syncJson.field("models").integer()).toBe(1);
+        expect(syncJson.field("engines").integer()).toBe(1);
+        expect(syncJson.field("hardware").integer()).toBe(1);
+        expect(syncJson.field("runs_created").integer()).toBe(1);
+
+        // Live-synced model, engine, and run immediately serve HTTP 200 and survive a restart bootstrap.
+        expect(WebHttp.handleRequest(ctx, Request("GET", "/models/live-model-9b", [], b"")).status).toBe(200);
+        expect(WebHttp.handleRequest(ctx, Request("GET", "/engines/liveengine", [], b"")).status).toBe(200);
+        expect(WebHttp.handleRequest(ctx, Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(200);
+        expect(Store.canonicalEngineSlug("LiveEngine", ctx.db)).toBe("liveengine");
+        const homeWithLive = string(WebHttp.handleRequest(ctx, Request("GET", "/", [], b"")).body);
+        expect(homeWithLive.includes("LiveEngine")).toBe(true);
+        Store.bootstrap(ctx.db, "");
+        expect(WebHttp.handleRequest(ctx, Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(200);
+
+        // Remove live-synced run cleanly via remove_runs.
+        const rmRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/admin/catalog", adminHdr, utf8(JSON.stringify({
+            remove_runs: ["cat-live-test-1"], remove_models: ["live-model-9b"], remove_engines: ["liveengine"], remove_hardware: ["nvidia-test-gpu-1x-48g-linux-cuda"]
+        }))));
+        expect(rmRes.status).toBe(200);
+        expect(JsonMod.parseBytes(rmRes.body)!.field("runs_removed").integer()).toBe(1);
+        expect(WebHttp.handleRequest(ctx, Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(404);
     } finally {
         cleanupDb(dbPath);
     }

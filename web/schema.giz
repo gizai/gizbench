@@ -7,6 +7,7 @@ import {Table, Key, Index, Column} from "@giz/model/model";
 export const VERSION = "0.2.0";
 export const USER_AGENT = "gizbench/0.2.0";
 export const MAX_SLOTS: i64 = 1024;
+export const SEED_VERSION = "2026-12-13-qwen38fn";
 
 export function trimTrailingSlash(url: string): string {
     let out = url.trim();
@@ -258,6 +259,15 @@ export type BenchCliAuth = {
     @Column("expires_at")
     expiresAt: i64;
     created: i64;
+};
+
+/** Key-value metadata persisted in SQLite (e.g. applied seed_version for non-clobbering DB-first restarts). */
+@Table("bench_meta")
+export type BenchMeta = {
+    @Key
+    key: string;
+    value: string;
+    updated: i64;
 };
 
 /** Standard workload identifiers and human-readable labels. */
