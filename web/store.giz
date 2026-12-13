@@ -193,7 +193,7 @@ export function canonicalVendor(rawVendor: string, gpuModel: string, backend: st
     if (v.includes("intel")) { return "Intel"; }
     if (v === "cpu") { return "CPU"; }
     const g = gpuModel.toLowerCase();
-    if (g.includes("nvidia") || g.includes("rtx") || g.includes("gtx") || g.includes("h100") || g.includes("h200") || g.includes("a100") || g.includes("b200") || g.includes("l40")) { return "NVIDIA"; }
+    if (g.includes("nvidia") || g.includes("rtx") || g.includes("gtx") || g.includes("h100") || g.includes("h200") || g.includes("a100") || g.includes("b200") || g.includes("l40") || g.includes("v100") || g.includes("tesla")) { return "NVIDIA"; }
     if (g.includes("amd") || g.includes("radeon") || g.includes("mi250") || g.includes("mi300") || g.includes("mi355") || g.includes("strix")) { return "AMD"; }
     if (g.includes("apple") || g.includes("m1") || g.includes("m2") || g.includes("m3") || g.includes("m4") || g.includes("m5")) { return "Apple"; }
     if (g.includes("intel") || g.includes("arc")) { return "Intel"; }
@@ -264,10 +264,25 @@ export function canonicalHardwareSlug(gpuModel: string, gpuCount: i64, vramPerGp
         if (lo.includes("4090") && !lo.includes("laptop")) { return "nvidia-rtx-4090-1x-24g-linux-cuda"; }
         if (lo.includes("4070 ti super")) { return "nvidia-rtx-4070-ti-super-1x-16g-linux-cuda"; }
         if (lo.includes("4060") && lo.includes("laptop")) { return "nvidia-rtx-4060-laptop-1x-8g-linux-cuda"; }
+        if (lo.includes("3060") && !lo.includes("ti") && !lo.includes("laptop")) { return "nvidia-rtx-3060-1x-12g-linux-cuda"; }
+        if (lo.includes("2080 super")) { return "nvidia-rtx-2080-super-1x-8g-linux-cuda"; }
         if (lo.includes("h100 nvl")) { return "nvidia-h100-nvl-1x-94g-linux-cuda"; }
+        if (lo.includes("h100") && (lo.includes("hbm3") || lo.includes("sxm"))) { return "nvidia-h100-1x-80g-linux-cuda"; }
+        if (lo.includes("a100") && lo.includes("80")) { return "nvidia-a100-1x-80g-linux-cuda"; }
+        if (lo.includes("l40s")) { return "nvidia-l40s-1x-48g-linux-cuda"; }
     }
-    if (g === 1 && osTag === "linux" && beTag === "hip" && (lo.includes("8060s") || lo.includes("strix halo"))) {
-        return "amd-radeon-8060s-strix-halo-1x-uma-linux-hip";
+    if (g === 1 && osTag === "windows" && beTag === "cuda" && lo.includes("4070 ti") && !lo.includes("super")) {
+        return "nvidia-rtx-4070-ti-1x-12g-windows-cuda";
+    }
+    if (g === 1 && osTag === "linux" && beTag === "vulkan") {
+        if (lo.includes("3060") && !lo.includes("ti") && !lo.includes("laptop")) { return "nvidia-rtx-3060-1x-12g-linux-vulkan"; }
+        if (lo.includes("9070 xt")) { return "amd-radeon-rx-9070-xt-1x-16g-linux-vulkan"; }
+        if (lo.includes("8060s") || lo.includes("strix halo")) { return "amd-radeon-8060s-strix-halo-1x-uma-linux-vulkan"; }
+        if (lo.includes("v100")) { return "nvidia-tesla-v100-sxm2-1x-32g-linux-vulkan"; }
+    }
+    if (g === 1 && osTag === "linux" && beTag === "hip") {
+        if (lo.includes("8060s") || lo.includes("strix halo")) { return "amd-radeon-8060s-strix-halo-1x-uma-linux-hip"; }
+        if (lo.includes("9070 xt")) { return "amd-radeon-rx-9070-xt-1x-16g-linux-hip"; }
     }
     if (g === 2 && osTag === "linux" && beTag === "cuda" && lo.includes("3090")) {
         return "nvidia-rtx-3090-2x-48g-linux-cuda";

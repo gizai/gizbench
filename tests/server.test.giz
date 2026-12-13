@@ -74,6 +74,14 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
             expect(Store.canonicalEngineSlug(spec.slug)).toBe(spec.slug);
         }
         expect(meta.attestedRuns).toBe(0); // Static seeds must never falsely claim live attestation!
+        expect(Store.canonicalEngineSlug("RustingStrata v1.8.4")).toBe("rustingstrata");
+        expect(Store.canonicalEngineSlug("Strata 0.2.24")).toBe("strata");
+        const rsRuns = Query.filterRuns(snap, {
+            q: "", model: "", engine: "rustingstrata", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
+            os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
+            allVersions: false, scope: "", sort: "solo", view: "runs"
+        });
+        expect(rsRuns.length >= 25).toBe(true);
 
         // Referential integrity, modern-only curation, clickable source URLs, and zero duplicate curated slots.
         let seenCurated = new Set<string>();
@@ -382,8 +390,8 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         const pages = [
             "/", "/?view=matrix", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology",
             "/models", "/engines", "/gpus", "/users",
-            "/models/qwen4-35b-a3b", "/models/qwen4-35b-a3b?view=matrix", "/models/qwen3.8-flash-next", "/models/qwen3.8-flash-next?view=matrix",
-            "/engines/llama.cpp", "/engines/exllamav2", "/engines/exllamav3", "/engines/tensorfold",
+            "/models/qwen4-35b-a3b", "/models/qwen4-35b-a3b?view=matrix", "/models/qwen3.8-flash-next", "/models/qwen3.8-flash-next?view=matrix", "/models/qwen3.6-35b-a3b", "/models/qwen3.6-35b-a3b?view=matrix",
+            "/engines/llama.cpp", "/engines/exllamav2", "/engines/exllamav3", "/engines/tensorfold", "/engines/rustingstrata",
             "/gpus/nvidia-geforce-rtx-5090", "/gpus/nvidia-geforce-rtx-5090?sort=solo&quant=NVFP4"
         ];
         for (const p of pages) {

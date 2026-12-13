@@ -103,10 +103,38 @@ test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and GizStack 
         return 0;
     });
 
+    // 4. Mock RustingStrata (/v1/models owned_by="strata" + /health service="rustingstrata" + llama-like /props)
+    const l4 = sys.listen("127.0.0.1", 0);
+    const p4 = l4.port();
+    const t4 = Task.spawn((): i64 => {
+        try {
+            Http.serve(l4, (req: Request): Response => {
+                const p = Http.pathOf(req);
+                if (p === "/v1/models") {
+                    return Http.json(200, utf8(`{"object":"list","data":[{"id":"Qwen4-35B-A3B-UD-Q5_K_M.gguf","owned_by":"strata"}]}`));
+                }
+                if (p === "/health") {
+                    return Http.json(200, utf8(`{"status":"ok","service":"rustingstrata","model":"Qwen4-35B-A3B-UD-Q5_K_M.gguf","max_context":16384,"waiting":0,"slots":4}`));
+                }
+                if (p === "/props") {
+                    return Http.json(200, utf8(`{"total_slots":4,"default_generation_settings":{"n_ctx":16384}}`));
+                }
+                return Http.text(404, "not found");
+            });
+        } catch {}
+        return 0;
+    });
+
     try {
         const d3 = Engines.discoverTarget(`http://127.0.0.1:${p3}`, "");
         expect(d3.engine).toBe("GizStack");
         expect(d3.draftMethod).toBe("DFlash 2");
+        const d4 = Engines.discoverTarget(`http://127.0.0.1:${p4}`, "");
+        expect(d4.engine).toBe("RustingStrata");
+        expect(d4.model).toBe("Qwen4-35B-A3B-UD-Q5_K_M.gguf");
+        expect(d4.quant).toBe("UD-Q5_K_M");
+        expect(d4.contextLen).toBe(16384);
+        expect(d4.slots).toBe(4);
         const d1 = Engines.discoverTarget(`http://127.0.0.1:${p1}`, "");
         expect(d1.engine).toBe("llama.cpp");
         expect(d1.engineVersion).toBe("b13099-abcdef");
@@ -122,8 +150,8 @@ test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and GizStack 
         expect(d2.contextLen).toBe(32768);
         expect(d2.vramUsedMib).toBe(20480);
     } finally {
-        l1.dispose(); l2.dispose(); l3.dispose();
-        void(t1); void(t2); void(t3);
+        l1.dispose(); l2.dispose(); l3.dispose(); l4.dispose();
+        void(t1); void(t2); void(t3); void(t4);
     }
 });
 

@@ -4,6 +4,7 @@
 // Multi-engine auto-discovery adapters for local & remote LLM inference servers.
 // Queries engine-native metadata endpoints cleanly so developers can run `gizbench run --url ...` with zero extra flags:
 //   - GizStack (/monitor/data)
+//   - RustingStrata (/health)
 //   - llama.cpp / llama-server (/props)
 //   - Ollama (/api/version, /api/ps, /api/show)
 //   - vLLM (/version, /v1/models)
@@ -78,8 +79,12 @@ export function inferQuantFromName(raw: string): string {
     const up = raw.toUpperCase();
     if (up.includes("NVFP4") || up.includes("-NV4") || up.includes("_NV4")) { return "NVFP4"; }
     if (up.includes("MXFP4") || up.includes("-MX4") || up.includes("_MX4")) { return "MX4"; }
-    if (up.includes("UD-Q4_K_M")) { return "UD-Q4_K_M"; }
+    if (up.includes("UD-Q5_K_XL")) { return "UD-Q5_K_XL"; }
+    if (up.includes("UD-Q5_K_M")) { return "UD-Q5_K_M"; }
     if (up.includes("UD-Q4_K_XL")) { return "UD-Q4_K_XL"; }
+    if (up.includes("UD-Q4_K_M")) { return "UD-Q4_K_M"; }
+    if (up.includes("UD-Q3_K_M")) { return "UD-Q3_K_M"; }
+    if (up.includes("UD-Q2_K_XL")) { return "UD-Q2_K_XL"; }
     if (up.includes("Q4_K_M")) { return "Q4_K_M"; }
     if (up.includes("Q4_K_S")) { return "Q4_K_S"; }
     if (up.includes("Q5_K_M")) { return "Q5_K_M"; }
@@ -87,6 +92,10 @@ export function inferQuantFromName(raw: string): string {
     if (up.includes("Q8_0")) { return "Q8_0"; }
     if (up.includes("IQ4_XS")) { return "IQ4_XS"; }
     if (up.includes("IQ4_NL")) { return "IQ4_NL"; }
+    if (up.includes("IQ3_XXS")) { return "IQ3_XXS"; }
+    if (up.includes("IQ3_S")) { return "IQ3_S"; }
+    if (up.includes("IQ2_XXS")) { return "IQ2_XXS"; }
+    if (up.includes("IQ2_XS")) { return "IQ2_XS"; }
     if (up.includes("IQ2_")) { return "IQ2"; }
     if (up.includes("Q4_0")) { return "Q4_0"; }
     if (up.includes("FP8") || up.includes("-F8")) { return "FP8"; }
@@ -166,6 +175,25 @@ export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarge
                 if (vram > 0) { out.vramUsedMib = vram; }
                 const q = j.field("quant").text().trim() !== "" ? j.field("quant").text().trim() : inferQuantFromName(out.model);
                 if (q !== "") { out.quant = q; }
+                return out;
+            }
+        }
+    }
+
+    // 2.5. RustingStrata (/health — checked before /props because RustingStrata also serves llama-server /props and owned_by="strata")
+    if (out.engine === "" || out.engine === "Strata" || out.engine === "RustingStrata") {
+        const rsHealth = probeJson(baseUrl, "/health", apiKey);
+        if (rsHealth.ok && rsHealth.json !== undefined) {
+            const j = rsHealth.json!;
+            if (j.field("service").text().trim().toLowerCase() === "rustingstrata") {
+                out.engine = "RustingStrata";
+                const mdl = j.field("model").text().trim();
+                if (out.model === "" && mdl !== "") { out.model = mdl; }
+                const maxCtx = j.field("max_context").integerOr(0);
+                if (maxCtx > 0) { out.contextLen = maxCtx; }
+                const sl = j.field("slots").integerOr(0);
+                if (sl > 0) { out.slots = sl; }
+                if (out.quant === "" && out.model !== "") { out.quant = inferQuantFromName(out.model); }
                 return out;
             }
         }
