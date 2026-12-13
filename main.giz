@@ -41,7 +41,7 @@ function printHelp(): void {
         "  gizbench submit <report.json> [--endpoint https://bench.gizstack.com] [--token TOKEN]\n" +
         "  gizbench sync   <catalog.json> | --pull [--all] [--out FILE] [--endpoint URL] [--token TOKEN]\n" +
         "  gizbench help\n\n" +
-        "Run options (all metadata auto-detected from GizInfer, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt…):\n" +
+        "Run options (all metadata auto-detected from GizStack, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt…):\n" +
         "  --url URL            Target OpenAI-compatible server base URL (required)\n" +
         "  --model ID           Override auto-detected model identifier\n" +
         "  --engine NAME        Override auto-detected engine name\n" +

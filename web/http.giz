@@ -214,10 +214,12 @@ function filterFromQuery(q: Http.Params): Query.Filter {
     const scopeRaw = q.get("scope").trim().toLowerCase();
     const rawModel = q.get("model").trim();
     const model = rawModel === "all" ? "" : rawModel;
+    const rawEngine = q.get("engine").trim();
+    const engine = rawEngine === "" ? "" : Store.canonicalEngineSlug(rawEngine);
     return {
         q: q.get("q").trim(),
         model,
-        engine: q.get("engine").trim(),
+        engine,
         gpu: q.get("gpu").trim(),
         gpuCountMin: parseI64Or(q.get("multi"), 0),
         vramMinGb: parseI64Or(q.get("vram_min"), 0),
@@ -296,7 +298,7 @@ function submitInputFromJson(
     return {
         modelName: pickText("model"),
         modelHfRepo: pickText("hf_repo"),
-        engineName: pickText("engine") !== "" ? pickText("engine") : "GizInfer",
+        engineName: pickText("engine") !== "" ? pickText("engine") : "GizStack",
         engineVersion: pickText("engine_version"),
         quant: pickText("quant") !== "" ? pickText("quant") : (defaultSource === "monitor" ? "NVFP4" : "Unknown"),
         kvFormat: pickText("kv_format") !== "" ? pickText("kv_format") : "auto",
@@ -489,7 +491,7 @@ function handleAttestedSubmission(
             );
             attested = true;
             exactOverride = verified.exactPass;
-            resolvedSource = verified.clientTool === "gizinfer-monitor" ? "monitor" : "cli";
+            resolvedSource = (verified.clientTool === "gizstack-monitor" || verified.clientTool === "gizinfer-monitor") ? "monitor" : "cli";
         } catch (why) {
             const status = why.includes("replay") ? Http.STATUS_CONFLICT : Http.STATUS_BAD_REQUEST;
             return errJson(status, why);
@@ -813,14 +815,14 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         return ssrPage(ctx, request, "Authorize CLI · GizBench", View.cliAuthPage(user, admin, code, false, "").markup);
     }
 
-    // 1-click GizInfer `/monitor` GitHub token handoff popup.
+    // 1-click GizStack `/monitor` GitHub token handoff popup.
     if (path === "/auth/monitor-token") {
         if (user === undefined) {
             return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode("/auth/monitor-token")}`);
         }
         if (request.method === "POST") {
             try {
-                const issued = Auth.issueApiToken(ctx.db, user!, "GizInfer /monitor", sys.time());
+                const issued = Auth.issueApiToken(ctx.db, user!, "GizStack /monitor", sys.time());
                 const script = `<script>(function(){try{if(window.opener){window.opener.postMessage({type:"gizbench-token",token:${JsonMod.encode(Json.string(issued.token))},login:${JsonMod.encode(Json.string(user!.login))}},"*");window.close();}}catch(e){}})();</script>`;
                 const body = View.monitorTokenPage(user, admin, issued.token, user!.login).markup + utf8(script);
                 return ssrPage(ctx, request, "Connected /monitor · GizBench", body);
@@ -849,7 +851,11 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
             return ssrPage(ctx, request, `${Query.kindLabel(kind, true)} · GizBench`, View.indexPage(user, admin, kind, rows).markup);
         }
         if (!rawKey.includes("/")) {
-            return explorerPage(ctx, request, user, admin, kind, Http.decode(rawKey, false) ?? rawKey);
+            const decoded = Http.decode(rawKey, false) ?? rawKey;
+            if (kind === "engine" && decoded.toLowerCase() === "gizinfer") {
+                return Http.redirect(Http.STATUS_MOVED_PERMANENTLY, "/engines/gizstack");
+            }
+            return explorerPage(ctx, request, user, admin, kind, decoded);
         }
     }
 
@@ -880,7 +886,7 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
     // Official-tool Submit Hub + personal CLI token management (no manual number entry).
     if (path === "/submit") {
         if (request.method === "POST") {
-            return Http.text(Http.STATUS_METHOD_NOT_ALLOWED, "Manual web form submission is disabled. Sign in with GitHub and submit via `gizbench run --url <server> --submit` or GizInfer /monitor.");
+            return Http.text(Http.STATUS_METHOD_NOT_ALLOWED, "Manual web form submission is disabled. Sign in with GitHub and submit via `gizbench run --url <server> --submit` or GizStack /monitor.");
         }
         const q = Http.query(request).valueOr(Http.Params([], []));
         const authMsg = authNoticeMessage(q.get("auth_notice").trim());

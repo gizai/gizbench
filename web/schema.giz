@@ -7,7 +7,7 @@ import {Table, Key, Index, Column} from "@giz/model/model";
 export const VERSION = "0.2.0";
 export const USER_AGENT = "gizbench/0.2.0";
 export const MAX_SLOTS: i64 = 1024;
-export const SEED_VERSION = "2026-12-13-qwen38fn";
+export const SEED_VERSION = "2026-12-14-gizstack";
 
 export function trimTrailingSlash(url: string): string {
     let out = url.trim();

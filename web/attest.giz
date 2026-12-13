@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Anti-tamper live challenge-attestation engine for official GizBench tools (`gizbench` CLI & GizInfer `/monitor`).
+// Anti-tamper live challenge-attestation engine for official GizBench tools (`gizbench` CLI & GizStack `/monitor`).
 // Prevents forged/manual API submissions via 4 independent checks:
 //   1. HMAC-SHA256 signed, single-use, time-bounded server challenge (`POST /api/v1/challenge`, replay blocked in SQLite)
 //   2. Real server-observed wall-clock elapsed proof (`now - issued_at_ms >= claimed_wall_ms * 0.70`)
@@ -205,7 +205,7 @@ export function verifyAndConsume(
     allowFastTest: bool = false
 ): VerifiedAttestation throws string {
     if (!attestJson.isObject()) {
-        throw "Official tool attestation is required. Run `gizbench run --url <server> --submit` or submit from GizInfer /monitor.";
+        throw "Official tool attestation is required. Run `gizbench run --url <server> --submit` or submit from GizStack /monitor.";
     }
     const token = attestJson.field("challenge_token").text().trim();
     const clientTool = attestJson.field("tool").text().trim().toLowerCase();
@@ -213,8 +213,8 @@ export function verifyAndConsume(
     if (token === "") {
         throw "Missing server challenge_token. Obtain a fresh challenge from POST /api/v1/challenge before running the benchmark.";
     }
-    if (clientTool !== "gizbench-cli" && clientTool !== "gizinfer-monitor") {
-        throw "Unrecognized attestation client tool. Use the official gizbench CLI or GizInfer /monitor.";
+    if (clientTool !== "gizbench-cli" && clientTool !== "gizstack-monitor" && clientTool !== "gizinfer-monitor") {
+        throw "Unrecognized attestation client tool. Use the official gizbench CLI or GizStack /monitor.";
     }
     const verified = Security.verifiedClaims(challengeKey(secret), token);
     if (verified === undefined) {

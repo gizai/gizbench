@@ -4,7 +4,7 @@
 // Unit and integration tests for GizBench CLI:
 // - Dynamic challenge correctness verifiers
 // - Hardware probe
-// - Multi-engine auto-discovery adapters (GizInfer, llama.cpp, Ollama, vLLM)
+// - Multi-engine auto-discovery adapters (GizStack, llama.cpp, Ollama, vLLM)
 // - End-to-end live challenge -> run -> attested batch submit -> slot upsert!
 import {expect, test} from "gizlang/test";
 import * as Http from "gizlang/http";
@@ -49,7 +49,7 @@ test("hardware probe returns structured host profile", () => {
     expect(Probe.visibleNvidia("", "PCI_BUS_ID")).toBe("");
 });
 
-test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and GizInfer metadata", () => {
+test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and GizStack metadata", () => {
     // 1. Mock llama.cpp llama-server (/v1/models + /props)
     const l1 = sys.listen("127.0.0.1", 0);
     const p1 = l1.port();
@@ -87,14 +87,14 @@ test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and GizInfer 
         return 0;
     });
 
-    // 3. Mock GizInfer (/monitor/data): its draft mode is in its "models" rows.
+    // 3. Mock GizStack (/monitor/data): its draft mode is in its "models" rows.
     const l3 = sys.listen("127.0.0.1", 0);
     const p3 = l3.port();
     const t3 = Task.spawn((): i64 => {
         try {
             Http.serve(l3, (req: Request): Response => {
                 if (Http.pathOf(req) === "/monitor/data") {
-                    // As GizInfer writes it: no model or slots at the top, the served models in rows.
+                    // As GizStack writes it: no model or slots at the top, the served models in rows.
                     return Http.json(200, utf8(`{"model":"","gpus":[],"models":[{"id":"q","slots_total":1,"draft_mode":"DFlash 2"}]}`));
                 }
                 return Http.text(404, "not found");
@@ -105,7 +105,7 @@ test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and GizInfer 
 
     try {
         const d3 = Engines.discoverTarget(`http://127.0.0.1:${p3}`, "");
-        expect(d3.engine).toBe("GizInfer");
+        expect(d3.engine).toBe("GizStack");
         expect(d3.draftMethod).toBe("DFlash 2");
         const d1 = Engines.discoverTarget(`http://127.0.0.1:${p1}`, "");
         expect(d1.engine).toBe("llama.cpp");

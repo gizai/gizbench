@@ -402,7 +402,7 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         expect(eng.includes("href=\"/engines/llama.cpp?sort=solo\"")).toBe(true);
         const gpu = string(WebHttp.handleRequest(ctx, Request("GET", "/gpus/nvidia-geforce-rtx-5090", [], b"")).body);
         expect(gpu.includes("NVIDIA GeForce RTX 5090")).toBe(true);
-        expect(gpu.includes("href=\"/engines/gizinfer\"")).toBe(true);
+        expect(gpu.includes("href=\"/engines/gizstack\"")).toBe(true);
 
         // Unknown entities and retired paths answer 404.
         for (const p of ["/models/no-such-model", "/gpus/no-such-gpu", "/users/nobody", "/cli", "/benchmarks", "/u/alice", "/api/benchmarks", "/api/inference/benchmarks"]) {

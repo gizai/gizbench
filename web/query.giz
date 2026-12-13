@@ -302,7 +302,7 @@ export function engineNamesSummary(engines: Vec<BenchEngine>, conjunction: strin
 
 /** Slash-separated list of OpenAI-compatible engines loaded from the live database without a dedicated submit card. */
 export function otherOpenAiEngineNames(engines: Vec<BenchEngine>): string {
-    const dedicated = ["gizinfer", "llama.cpp", "ollama", "vllm", "sglang", "mlx"];
+    const dedicated = ["gizstack", "llama.cpp", "ollama", "vllm", "sglang", "mlx"];
     let out: Vec<string> = [];
     for (const e of engines) {
         if (!dedicated.includes(e.slug)) { out.push(e.name); }

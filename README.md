@@ -6,7 +6,7 @@ Written end-to-end in [Gizlang](https://github.com/gizai/gizlang) (Apache-2.0) a
 
 ## Features
 
-- **Cross-Engine CLI Runner (`gizbench run`)**: Auto-discovers engine, version, model, quantization, KV cache, drafter, slots, context, and VRAM across **GizInfer**, **llama.cpp**, **Ollama**, **vLLM**, **SGLang**, **MLX**, **Basalt**, **seppia**, **Strata**, **ExLlamaV2**, and **TensorRT-LLM**, then runs standardized OpenAI SSE workloads (`suite-v1`: `quick`, `full`, or auto-scaling `swarm` up to `1,024` concurrent agents) with automatic `stream_options` fallback, live `/monitor/data` sampling, and TTFT/duration percentiles.
+- **Cross-Engine CLI Runner (`gizbench run`)**: Auto-discovers engine, version, model, quantization, KV cache, drafter, slots, context, and VRAM across **GizStack**, **llama.cpp**, **Ollama**, **vLLM**, **SGLang**, **MLX**, **Basalt**, **seppia**, **Strata**, **ExLlamaV2**, and **TensorRT-LLM**, then runs standardized OpenAI SSE workloads (`suite-v1`: `quick`, `full`, or auto-scaling `swarm` up to `1,024` concurrent agents) with automatic `stream_options` fallback, live `/monitor/data` sampling, and TTFT/duration percentiles.
 - **Native Live Studio, 1.0× Real-Time Video & Thumbnails (`--ui`, `--record`, `--thumb`)**: Zero-dependency live adaptive browser dashboard (auto-scales grid layout from `1×1` to `32×32` for any concurrency), 1.0× real-time 1080p H.264 MP4 recording via Chrome CDP + `ffmpeg`, and 1280×720 publication thumbnails rendered directly from verified run metrics.
 - **Tamper-Resistant Official-Tool Submissions**: No manual raw-number web form. Every submission to the public leaderboard requires **GitHub authentication** (`read:user`, zero repository access) and a **4-layer live challenge attestation** (`POST /api/v1/challenge` single-use HMAC nonce, real wall-clock elapsed proof, dynamic arithmetic/JSON/NIAH correctness gates, and per-workload SSE telemetry coherence).
 - **Automatic Config Deduplication & Version History**: Re-running the same configuration on the same `engine_version` updates the existing row in place (slot-key upsert). Upgrading to a new `engine_version` creates a distinct row, while the default leaderboard shows the latest version per config with an optional `"Show older versions"` view.
@@ -72,7 +72,7 @@ giz build --release main.giz -o gizbench
 # with live 1.0x real-time 1080p MP4 recording + 1280x720 thumbnail in one command
 ./gizbench run --url http://127.0.0.1:8000 --suite swarm --record demo.mp4 --thumb thumb.png --out report.json --md
 
-# Works out of the box with Ollama, llama.cpp, vLLM, SGLang, MLX, GizInfer, etc.
+# Works out of the box with Ollama, llama.cpp, vLLM, SGLang, MLX, GizStack, etc.
 ./gizbench run --url http://127.0.0.1:11434 --suite quick --submit
 ```
 
@@ -112,7 +112,7 @@ gizbench/
 ├── workloads/suite_v1.giz # Versioned suite-v1 prompts (systems + 1,024-unique polyglot pool), dynamic suites, and correctness gates
 ├── cli/
 │   ├── probe.giz          # Cross-platform OS/CPU/RAM/GPU/power/temperature detector
-│   ├── engines.giz        # Auto-discovery adapters (GizInfer, llama.cpp, Ollama, vLLM, SGLang, MLX, etc.)
+│   ├── engines.giz        # Auto-discovery adapters (GizStack, llama.cpp, Ollama, vLLM, SGLang, MLX, etc.)
 │   ├── auth_cli.giz       # Local ~/.config/gizbench/auth.json & GitHub browser/gh CLI login flow
 │   ├── runner.giz         # OpenAI SSE streaming runner with live telemetry sampling, percentiles, and attestation
 │   ├── studio.giz         # Unified Live Studio: adaptive web UI (--ui), 1.0x MP4 recorder (--record), and thumbnailer (--thumb)

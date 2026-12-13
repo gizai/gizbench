@@ -899,7 +899,7 @@ function indexLede(kind: string): string {
                             <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/summary" data-hard="">/api/v1/summary</a></td><td>Best result per hardware, model, and engine.</td></tr>
                             <tr><td class="mono">POST</td><td class="mono">/api/v1/challenge</td><td>Issue a fresh single-use HMAC-signed challenge for official-tool attestation.</td></tr>
                             <tr><td class="mono">POST</td><td class="mono">/api/v1/runs</td><td>Submit an attested CLI batch (GitHub <code>Bearer gb_*</code> token + live challenge proof).</td></tr>
-                            <tr><td class="mono">POST</td><td class="mono">/api/v1/ingest/monitor</td><td>Submit an attested GizInfer <code>/monitor</code> run (GitHub auth + live challenge proof).</td></tr>
+                            <tr><td class="mono">POST</td><td class="mono">/api/v1/ingest/monitor</td><td>Submit an attested GizStack <code>/monitor</code> run (GitHub auth + live challenge proof).</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -920,7 +920,7 @@ function indexLede(kind: string): string {
                 <div>
                     <p class="b-eyebrow">GitHub-Authenticated · Challenge-Attested Submissions</p>
                     <h1>Submit Benchmarks via Official Tools</h1>
-                    <p class="b-lede">To keep the leaderboard trustworthy there is no manual number entry. Sign in with GitHub and submit live, server-attested runs with the <code>gizbench</code> CLI (any engine) or GizInfer <code>/monitor</code>.</p>
+                    <p class="b-lede">To keep the leaderboard trustworthy there is no manual number entry. Sign in with GitHub and submit live, server-attested runs with the <code>gizbench</code> CLI (any engine) or GizStack <code>/monitor</code>.</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn" href="/methodology">How Runs Are Verified</a>
@@ -934,7 +934,7 @@ function indexLede(kind: string): string {
         <div if={freshToken !== ""} class="callout good" role="status">
             <p><strong>Personal CLI token created — copy it now (it will not be shown again):</strong></p>
             <div class="ui-code"><div class="bar"><span>token</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{freshToken}</code></pre></div>
-            <p class="small muted">Use with <code>export GIZBENCH_TOKEN=&lt;token&gt;</code> or paste into GizInfer <code>/monitor</code>.</p>
+            <p class="small muted">Use with <code>export GIZBENCH_TOKEN=&lt;token&gt;</code> or paste into GizStack <code>/monitor</code>.</p>
         </div>
 
         <div class="b-submit-layout">
@@ -994,7 +994,7 @@ function indexLede(kind: string): string {
                         <p class="hint"><code>gizbench</code> auto-discovers engine, version, model, quantization, KV format, slots, GPU/CPU hardware, and live power draw. Add <code>--suite full</code> for C=1…32 plus 2K/16K cold/warm prefill.</p>
                         <div class="b-engine-grid">
                             <div class="b-engine-box">
-                                <h4><a class="b-cell-link" href="/engines/gizinfer">GizInfer</a></h4>
+                                <h4><a class="b-cell-link" href="/engines/gizstack">GizStack</a></h4>
                                 <p>Auto-reads <code>/monitor/data</code> (version, KV bits, drafter, VRAM) — or use 1-click Submit inside <code>/monitor</code>.</p>
                                 <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"gizbench run --url http://127.0.0.1:8000 --submit"}</code></pre></div>
                             </div>
@@ -1083,7 +1083,7 @@ function indexLede(kind: string): string {
     </section>
 </template>
 
-<!-- GizInfer /monitor GitHub Token Handoff Page (/auth/monitor-token) -->
+<!-- GizStack /monitor GitHub Token Handoff Page (/auth/monitor-token) -->
 <template fn="monitorTokenPage(user: Option<User>, isAdmin: bool, issuedToken: string, login: string)" export>
     {Layout.chrome("submit", user, isAdmin, monitorTokenBody(user, issuedToken, login))}
 </template>
@@ -1091,7 +1091,7 @@ function indexLede(kind: string): string {
 <template fn="monitorTokenBody(user: Option<User>, issuedToken: string, login: string)">
     <section class="card b-auth-card">
         <div class="card-in">
-            <p class="b-eyebrow">GizInfer /monitor Connection</p>
+            <p class="b-eyebrow">GizStack /monitor Connection</p>
             <h1 class="b-auth-h1">Connect /monitor to GizBench</h1>
             <div if={issuedToken !== ""}>
                 <div class="callout good">
@@ -1101,7 +1101,7 @@ function indexLede(kind: string): string {
                 <div class="ui-code"><div class="bar"><span>token</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code id="monitor-issued-token">{issuedToken}</code></pre></div>
             </div>
             <div if={issuedToken === "" && user !== undefined}>
-                <p class="hint">Allow your local GizInfer <code>/monitor</code> page to submit live challenge-attested benchmarks under your GitHub identity <strong>{"@" + user!.login}</strong>?</p>
+                <p class="hint">Allow your local GizStack <code>/monitor</code> page to submit live challenge-attested benchmarks under your GitHub identity <strong>{"@" + user!.login}</strong>?</p>
                 <form method="post" action="/auth/monitor-token" data-hard="">
                     <div class="b-submit-actions">
                         <button class="btn pri" type="submit">Authorize /monitor as {"@" + user!.login}</button>

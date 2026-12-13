@@ -205,7 +205,7 @@ export function canonicalVendor(rawVendor: string, gpuModel: string, backend: st
 
 export function canonicalEngineSlug(raw: string, db: Option<Data.Db> = undefined): string {
     const trimmed = raw.trim();
-    if (trimmed === "") { return "gizinfer"; }
+    if (trimmed === "") { return "gizstack"; }
     const matched = matchEngineSpec(trimmed);
     if (matched !== undefined) { return matched!.slug; }
     const lo = trimmed.toLowerCase();
@@ -324,6 +324,9 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
             db.insertAll<BenchModel>(models, Query.Existing.keep());
             db.insertAll<BenchEngine>(engines, Query.Existing.keep());
             db.insertAll<BenchHardware>(hardware, Query.Existing.keep());
+            // Migrate legacy gizinfer engine slug to gizstack (brand unification).
+            void(db.from<BenchRun>().filter((it) => it.engineSlug === "gizinfer").update(() => ({ engineSlug: "gizstack" })));
+            void(db.from<BenchEngine>().filter((it) => it.slug === "gizinfer").remove());
             for (const m of models) {
                 const cur = db.from<BenchModel>().filter((it) => it.slug === m.slug).first();
                 if (cur !== undefined && (cur!.name !== m.name || cur!.architecture !== m.architecture
@@ -352,15 +355,17 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
             }
             for (const e of engines) {
                 const cur = db.from<BenchEngine>().filter((it) => it.slug === e.slug).first();
-                if (cur !== undefined && (cur!.backends !== e.backends || cur!.osList !== e.osList || cur!.website !== e.website
-                    || cur!.runtimeStack !== e.runtimeStack || cur!.pros !== e.pros || cur!.cons !== e.cons)) {
+                if (cur !== undefined && (cur!.name !== e.name || cur!.backends !== e.backends || cur!.osList !== e.osList || cur!.website !== e.website
+                    || cur!.runtimeStack !== e.runtimeStack || cur!.pros !== e.pros || cur!.cons !== e.cons || cur!.installCmd !== e.installCmd)) {
                     db.from<BenchEngine>().filter((it) => it.slug === e.slug).update(() => ({
+                        name: e.name,
                         backends: e.backends,
                         osList: e.osList,
                         website: e.website,
                         runtimeStack: e.runtimeStack,
                         pros: e.pros,
-                        cons: e.cons
+                        cons: e.cons,
+                        installCmd: e.installCmd
                     }));
                 }
             }
@@ -418,7 +423,7 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
     const modelSlug = cleanText(r.field("model_slug").text(), 72) !== ""
         ? cleanText(r.field("model_slug").text(), 72)
         : canonicalModelSlug(modelRaw);
-    const engineName = cleanText(r.field("engine").text() !== "" ? r.field("engine").text() : "GizInfer", 60);
+    const engineName = cleanText(r.field("engine").text() !== "" ? r.field("engine").text() : "GizStack", 60);
     const engineSlug = cleanText(r.field("engine_slug").text(), 72) !== ""
         ? cleanText(r.field("engine_slug").text(), 72)
         : canonicalEngineSlug(engineName);
@@ -622,7 +627,7 @@ function isStatisticalOutlier(
  * a different `engine_version` is stored as a separate version row. */
 export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bool): SubmitResult throws string {
     const modelName = cleanText(raw.modelName, 120);
-    const engineName = cleanText(raw.engineName === "" ? "GizInfer" : raw.engineName, 60);
+    const engineName = cleanText(raw.engineName === "" ? "GizStack" : raw.engineName, 60);
     const gpuModel = cleanText(raw.gpuModel, 96);
     if (modelName === "" || gpuModel === "" || engineName === "") {
         throw "Model, engine, and GPU model are required.";

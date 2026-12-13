@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Cross-engine OpenAI-compatible HTTP/HTTPS streaming SSE benchmark runner.
-// Auto-discovers GizInfer, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt, Strata, ExLlamaV2, and TensorRT-LLM,
+// Auto-discovers GizStack, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt, Strata, ExLlamaV2, and TensorRT-LLM,
 // measures TTFT, solo & concurrent decode tok/s, cold & warm prefill tok/s, GPU watts & tok/s/W,
 // and executes live challenge-attested correctness gates.
 import * as Http from "gizlang/http";
@@ -618,7 +618,7 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
     };
 }
 
-/** HW with the GPUs the server reports (GizInfer's /monitor/data names its own cards): the probe reads the machine
+/** HW with the GPUs the server reports (GizStack's /monitor/data names its own cards): the probe reads the machine
  * gizbench runs on, so a run against another machine's server (an ssh tunnel, a LAN box) named this machine's GPU. */
 function servedHardware(hw: Probe.HardwareProfile, baseUrl: string, apiKey: string): Probe.HardwareProfile {
     let u: Http.Url;
