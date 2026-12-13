@@ -56,6 +56,18 @@ export type AppContext = {
     markAsset: Asset;
 };
 
+/** bench.gizstack.com's page views, counted at analytics.giz.ai (Rybbit site 271eb35180f1), the same counter as
+ * gizstack.com: each page and in-page navigation posts its path, first referrer, screen and language; no cookie, no
+ * browser storage, no query string and no account. Other hosts (self-hosted instances, localhost) send nothing. */
+const PAGE_COUNT = `<script>(()=>{if(location.hostname!=="bench.gizstack.com")return;let last="",first=true;`
+    + `const send=()=>{const p=location.pathname||"/";if(p===last)return;last=p;`
+    + `fetch("https://analytics.giz.ai/api/track",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"omit",keepalive:true,`
+    + `body:JSON.stringify({type:"pageview",site_id:"271eb35180f1",hostname:location.hostname,pathname:p,querystring:"",page_title:"",`
+    + `referrer:first?document.referrer:"",screenWidth:screen.width,screenHeight:screen.height,language:navigator.language||"",`
+    + `_bs:navigator.webdriver?1:0,_bsm:0})}).catch(()=>{});first=false};`
+    + `for(const k of["pushState","replaceState"]){const o=history[k];history[k]=function(...a){o.apply(this,a);send()}}`
+    + `addEventListener("popstate",send);send()})()</script>`;
+
 /** Creates a ready-to-serve GizBench AppContext powered by GizApp's SPA morphing shell. */
 export function createContext(db: Data.Db, auth: AuthConfig): AppContext {
     let sh = Server.shell("en", [], STYLE_CSS);
@@ -66,6 +78,7 @@ export function createContext(db: Data.Db, auth: AuthConfig): AppContext {
         sh,
         "<meta name=\"description\" content=\"GizBench — open-source, cross-engine LLM inference benchmark leaderboard, hardware matrix, engine advisor, and tamper-resistant CLI suite.\">"
     );
+    sh = Server.head(sh, PAGE_COUNT);
     return {
         db,
         auth,
