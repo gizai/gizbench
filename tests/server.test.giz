@@ -112,6 +112,20 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         const q4Adv = Query.advise(snap, "qwen4-35b-a3b", "", 0, "", "", "solo");
         expect(q4Adv.length >= 2 && q4Adv[0].recommended).toBe(true);
 
+        // Qwen3.8-Flash-Next same-hardware multi-engine H2H matrix (1x RTX PRO 6000 & 1x RTX 5090).
+        const q38Rows = Query.filterRuns(snap, {
+            q: "", model: "qwen3.8-flash-next", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
+            os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
+            allVersions: false, scope: "", sort: "solo", view: "matrix"
+        });
+        const q38Mat = Query.buildMatrix(q38Rows, "solo");
+        expect(q38Mat.rows.length >= 2).toBe(true);
+        expect(q38Mat.rows[0].populatedCount >= 4).toBe(true);
+        expect(q38Mat.rows[1].populatedCount >= 4).toBe(true);
+        expect(Store.canonicalHardwareSlug("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", 1, 97887, "Linux", "CUDA")).toBe(
+            "nvidia-rtx-pro-6000-blackwell-server-edition-1x-96g-linux-cuda"
+        );
+
         // Default view (latest version per config) returns 9,170 JSONL WITHOUT stacking older 8,569 JSONL under it.
         const latestRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=nvidia-geforce-rtx-5090&sort=agg", [], b""));
         expect(latestRes.status).toBe(200);
@@ -319,7 +333,8 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         const pages = [
             "/", "/?view=matrix", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology",
             "/models", "/engines", "/gpus", "/users",
-            "/models/qwen4-35b-a3b", "/models/qwen4-35b-a3b?view=matrix", "/engines/llama.cpp", "/engines/exllamav2",
+            "/models/qwen4-35b-a3b", "/models/qwen4-35b-a3b?view=matrix", "/models/qwen3.8-flash-next", "/models/qwen3.8-flash-next?view=matrix",
+            "/engines/llama.cpp", "/engines/exllamav2", "/engines/exllamav3", "/engines/tensorfold",
             "/gpus/nvidia-geforce-rtx-5090", "/gpus/nvidia-geforce-rtx-5090?sort=solo&quant=NVFP4"
         ];
         for (const p of pages) {

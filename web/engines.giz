@@ -81,6 +81,17 @@ export function engineSpecs(): Vec<EngineSpec> {
             installCmd: "python -m sglang.launch_server --model-path Qwen/Qwen4-35B-A3B --port 8000"
         },
         {
+            slug: "polystrata", name: "PolyStrata",
+            aliases: [], modelHints: [],
+            license: "MIT",
+            website: "https://github.com/simplexai-labs/PolyStrata",
+            runtimeStack: "C++ binary + CUDA (Strata & custom MoE engine)",
+            backends: "CUDA", osList: "Linux,Windows",
+            pros: "Runs 176B-class sparse MoE models with host-RAM expert offload and 1M context on single 32 GB consumer GPUs\nOne-click Windows and Linux setup with OpenAI and Anthropic compatible local APIs",
+            cons: "NVIDIA CUDA only — no AMD ROCm/HIP or macOS Metal support\nSingle-user local focus rather than high-concurrency multi-tenant serving",
+            installCmd: "polystrata serve Qwen3.8-Flash-Next-UD-Q5_K_XL.gguf"
+        },
+        {
             slug: "strata", name: "Strata",
             aliases: [], modelHints: [],
             license: "MIT (experimental fork)",
@@ -125,6 +136,17 @@ export function engineSpecs(): Vec<EngineSpec> {
             installCmd: "ollama run qwen3:32b"
         },
         {
+            slug: "exllamav3", name: "ExLlamaV3",
+            aliases: ["exl3"], modelHints: [],
+            license: "MIT",
+            website: "https://github.com/turboderp-org/exllamav3",
+            runtimeStack: "Python + PyTorch + Custom CUDA (TabbyAPI)",
+            backends: "CUDA", osList: "Linux,Windows",
+            pros: "QTIP trellis EXL3 quantization (2–6 bpw) with fast single-stream decode and MTP drafting on Blackwell/Ada GPUs\nFast checkpoint loading (~1–1.5 min) and flexible bits-per-weight sizing",
+            cons: "NVIDIA CUDA only and requires Python + PyTorch (TabbyAPI server)\nLower prefill speed and unstable under high-concurrency long-context serving compared to vLLM/SGLang",
+            installCmd: "tabbyapi --model-name turboderp/Qwen3.8-Flash-Next-exl3"
+        },
+        {
             slug: "exllamav2", name: "ExLlamaV2",
             aliases: ["exllama", "tabbyapi", "tabby"], modelHints: [],
             license: "MIT",
@@ -134,6 +156,28 @@ export function engineSpecs(): Vec<EngineSpec> {
             pros: "Flexible bits-per-weight EXL2 quantization for squeezing dense models into 12–24 GB VRAM\nFast single-user decode on Ampere and Ada NVIDIA GPUs",
             cons: "NVIDIA CUDA only and requires Python + PyTorch\nLimited high-concurrency serving and newer Blackwell FP4 MoE support",
             installCmd: "tabbyapi --model-name exl2-model"
+        },
+        {
+            slug: "tensorfold", name: "TensorFold",
+            aliases: ["tensorfold-native"], modelHints: [],
+            license: "Apache-2.0",
+            website: "https://github.com/ashhart/TensorFold",
+            runtimeStack: "Zig native binary + CUDA / Metal / Vulkan",
+            backends: "CUDA,Metal,Vulkan", osList: "Linux,macOS",
+            pros: "Fast single-stream NVFP4 + MTP decode and low TTFT on 96 GB Blackwell workstation GPUs\nCompact Zig native runtime with FP8 KV cache and vision/video support",
+            cons: "Small concurrency ceiling on large MoE models (up to 3 parallel 262K windows on 96 GB)\nNewer ecosystem with smaller model catalog and community tooling than llama.cpp or vLLM",
+            installCmd: "tensorfold-native serve nvidia/Qwen3.8-Flash-Next-FP4-Local --kv fp8 --drafts 1"
+        },
+        {
+            slug: "infernix", name: "Infernix",
+            aliases: [], modelHints: [],
+            license: "Apache-2.0",
+            website: "https://github.com/Wallawalla47/Infernix",
+            runtimeStack: "C++ / CUDA single-GPU engine",
+            backends: "CUDA", osList: "Linux",
+            pros: "Native FP8 + RAM n-gram offload with built-in MTP and YaRN long-context prefill on a single RTX 5090\nOpen-source Apache-2.0 C++/CUDA implementation tuned for large Qwen MoE models",
+            cons: "Focused on single-GPU NVIDIA RTX 5090 Linux setups and Qwen architectures\nLarge host RAM footprint (~130–140 GiB) for FP8 weights and BF16 n-gram tables",
+            installCmd: "infernix serve Qwen3.8-Flash-Next-FP8-Infernix --kv int8"
         },
         {
             slug: "tensorrt-llm", name: "TensorRT-LLM",
@@ -155,7 +199,10 @@ export function matchEngineSpec(raw: string, modelId: string = ""): Option<Engin
     const specs = engineSpecs();
     if (lo !== "") {
         for (const spec of specs) {
-            if (lo === spec.slug || lo === spec.name.toLowerCase() || lo.includes(spec.slug)) { return spec; }
+            if (lo === spec.slug || lo === spec.name.toLowerCase()) { return spec; }
+        }
+        for (const spec of specs) {
+            if (lo.includes(spec.slug)) { return spec; }
             for (const alias of spec.aliases) {
                 if (alias.length <= 3 ? lo === alias : lo.includes(alias)) { return spec; }
             }

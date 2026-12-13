@@ -23,6 +23,12 @@ export function seedModels(): Vec<BenchModel> {
             created: SEED_TS, updated: SEED_TS
         },
         {
+            slug: "qwen3.8-flash-next", name: "Qwen3.8-Flash-Next", family: "Qwen", architecture: "MoE (512E + 1 shared, top-10, GDN + QSA + 51B n-gram + MTP)",
+            paramsTotalM: 180000, paramsActiveM: 6000, hfRepo: "Qwen/Qwen3.8-Flash-Next", contextMax: 262144,
+            notes: "180B-class hybrid MoE (125B main + 51B n-gram/PLE + 4B MTP, 6B active) evaluated on 1x RTX PRO 6000 96 GB and tiered 1x RTX 5090 32 GB.",
+            created: SEED_TS, updated: SEED_TS
+        },
+        {
             slug: "qwen3.8-27b", name: "Qwen3.8-27B", family: "Qwen", architecture: "Dense",
             paramsTotalM: 27000, paramsActiveM: 27000, hfRepo: "Qwen/Qwen3.8-27B", contextMax: 262144,
             notes: "Dense 27B model fitting up to 742K 4-bit KV cache positions on a single 32 GB consumer GPU.",
@@ -63,6 +69,12 @@ export function seedEngines(): Vec<BenchEngine> {
 
 export function seedHardware(): Vec<BenchHardware> {
     let out: Vec<BenchHardware> = [
+        {
+            slug: "nvidia-rtx-pro-6000-blackwell-server-edition-1x-96g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA RTX PRO 6000 Blackwell Server Edition", gpuArch: "sm_120", gpuCount: 1,
+            vramPerGpuMib: 97887, vramTotalMib: 97887, cpuModel: "Intel Xeon / AMD Threadripper", hostRamMib: 262144,
+            topology: "PCIe Gen5 x16 · 96 GB GDDR7 (1,792 GB/s, Blackwell 300–600 W)", created: SEED_TS, updated: SEED_TS
+        },
         {
             slug: "nvidia-rtx-5090-1x-32g-linux-cuda", os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA",
             gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5090", gpuArch: "sm_120", gpuCount: 1,

@@ -241,6 +241,7 @@ export function canonicalHardwareSlug(gpuModel: string, gpuCount: i64, vramPerGp
     const osTag = slugify(os);
     const beTag = backend === "ROCm/HIP" ? "hip" : slugify(backend);
     if (g === 1 && osTag === "linux" && beTag === "cuda") {
+        if (lo.includes("rtx pro 6000") || lo.includes("rtx 6000 pro")) { return "nvidia-rtx-pro-6000-blackwell-server-edition-1x-96g-linux-cuda"; }
         if (lo.includes("5090") && !lo.includes("laptop")) { return "nvidia-rtx-5090-1x-32g-linux-cuda"; }
         if (lo.includes("4090") && !lo.includes("laptop")) { return "nvidia-rtx-4090-1x-24g-linux-cuda"; }
         if (lo.includes("4070 ti super")) { return "nvidia-rtx-4070-ti-super-1x-16g-linux-cuda"; }
@@ -297,10 +298,38 @@ export function configSlotHash(
 /** Seeds verified datasets, writes the seed's rows again over an existing DB, and optionally imports JSON/JSONL runs idempotently. */
 export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws string {
     try {
+        const models = seedModels();
         const engines = seedEngines();
-        db.insertAll<BenchModel>(seedModels(), Query.Existing.keep());
+        const hardware = seedHardware();
+        db.insertAll<BenchModel>(models, Query.Existing.keep());
         db.insertAll<BenchEngine>(engines, Query.Existing.keep());
-        db.insertAll<BenchHardware>(seedHardware(), Query.Existing.keep());
+        db.insertAll<BenchHardware>(hardware, Query.Existing.keep());
+        for (const m of models) {
+            const cur = db.from<BenchModel>().filter((it) => it.slug === m.slug).first();
+            if (cur !== undefined && (cur!.name !== m.name || cur!.architecture !== m.architecture
+                || cur!.paramsTotalM !== m.paramsTotalM || cur!.paramsActiveM !== m.paramsActiveM
+                || cur!.hfRepo !== m.hfRepo || cur!.contextMax !== m.contextMax || cur!.notes !== m.notes)) {
+                db.from<BenchModel>().filter((it) => it.slug === m.slug).update(() => ({
+                    name: m.name,
+                    family: m.family,
+                    architecture: m.architecture,
+                    paramsTotalM: m.paramsTotalM,
+                    paramsActiveM: m.paramsActiveM,
+                    hfRepo: m.hfRepo,
+                    contextMax: m.contextMax,
+                    notes: m.notes
+                }));
+            }
+        }
+        for (const h of hardware) {
+            const cur = db.from<BenchHardware>().filter((it) => it.slug === h.slug).first();
+            if (cur !== undefined && (cur!.gpuArch !== h.gpuArch || cur!.topology !== h.topology)) {
+                db.from<BenchHardware>().filter((it) => it.slug === h.slug).update(() => ({
+                    gpuArch: h.gpuArch,
+                    topology: h.topology
+                }));
+            }
+        }
         for (const e of engines) {
             const cur = db.from<BenchEngine>().filter((it) => it.slug === e.slug).first();
             if (cur !== undefined && (cur!.backends !== e.backends || cur!.osList !== e.osList || cur!.website !== e.website
