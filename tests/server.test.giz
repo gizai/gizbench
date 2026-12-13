@@ -180,10 +180,10 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
 
         const patch = JSON.stringify({
             models: [{ slug: "live-model-9b", name: "LiveModel-9B", family: "Other", architecture: "Dense", params_total_m: 9000, params_active_m: 9000, hf_repo: "org/LiveModel-9B", context_max: 131072, notes: "Added live without redeploy." }],
-            engines: [{ slug: "liveengine", name: "LiveEngine", license: "Apache-2.0", website: "https://example.com", runtime_stack: "Native", backends: "CUDA", os_list: "Linux", pros: "Fast", cons: "New", install_cmd: "liveengine serve" }],
+            engines: [{ slug: "livestrata", name: "LiveStrata", license: "Apache-2.0", website: "https://example.com", runtime_stack: "Native", backends: "CUDA", os_list: "Linux", pros: "Fast", cons: "New", install_cmd: "livestrata serve" }],
             hardware: [{ slug: "nvidia-test-gpu-1x-48g-linux-cuda", os: "Linux", backend: "CUDA", gpu_vendor: "NVIDIA", gpu_model: "NVIDIA Test GPU", gpu_arch: "sm_120", gpu_count: 1, vram_per_gpu_mib: 49152, topology: "PCIe 5.0" }],
             runs: [{
-                id: "cat-live-test-1", model_slug: "live-model-9b", engine_slug: "liveengine", hardware_slug: "nvidia-test-gpu-1x-48g-linux-cuda",
+                id: "cat-live-test-1", model_slug: "live-model-9b", engine_slug: "livestrata", hardware_slug: "nvidia-test-gpu-1x-48g-linux-cuda",
                 engine_version: "1.0.0", quant: "FP8", kv_format: "FP8", draft_method: "MTP", workload: "solo-prose",
                 slots: 1, decode_solo_tps: 188.5, prefill_tps: 9200.0, ttft_ms: 42,
                 source_kind: "curated", source_label: "Official Docs", source_url: "https://example.com/bench",
@@ -198,19 +198,24 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         expect(syncJson.field("hardware").integer()).toBe(1);
         expect(syncJson.field("runs_created").integer()).toBe(1);
 
-        // Live-synced model, engine, and run immediately serve HTTP 200 and survive a restart bootstrap.
+        // Live-synced model, engine (even one containing another engine's slug as a substring), and run immediately work in SSR and API filters.
         expect(WebHttp.handleRequest(ctx, Request("GET", "/models/live-model-9b", [], b"")).status).toBe(200);
-        expect(WebHttp.handleRequest(ctx, Request("GET", "/engines/liveengine", [], b"")).status).toBe(200);
+        expect(WebHttp.handleRequest(ctx, Request("GET", "/engines/livestrata", [], b"")).status).toBe(200);
         expect(WebHttp.handleRequest(ctx, Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(200);
-        expect(Store.canonicalEngineSlug("LiveEngine", ctx.db)).toBe("liveengine");
+        expect(Store.canonicalEngineSlug("LiveStrata", ctx.db)).toBe("livestrata");
+        const liveApiRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?engine=livestrata", [], b""));
+        expect(liveApiRes.status).toBe(200);
+        const liveApiDoc = JsonMod.parseBytes(liveApiRes.body)!;
+        expect(liveApiDoc.field("count").integer()).toBe(1);
+        expect(liveApiDoc.field("runs").list()[0].field("engine_slug").text()).toBe("livestrata");
         const homeWithLive = string(WebHttp.handleRequest(ctx, Request("GET", "/", [], b"")).body);
-        expect(homeWithLive.includes("LiveEngine")).toBe(true);
+        expect(homeWithLive.includes("LiveStrata")).toBe(true);
         Store.bootstrap(ctx.db, "");
         expect(WebHttp.handleRequest(ctx, Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(200);
 
         // Remove live-synced run cleanly via remove_runs.
         const rmRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/admin/catalog", adminHdr, utf8(JSON.stringify({
-            remove_runs: ["cat-live-test-1"], remove_models: ["live-model-9b"], remove_engines: ["liveengine"], remove_hardware: ["nvidia-test-gpu-1x-48g-linux-cuda"]
+            remove_runs: ["cat-live-test-1"], remove_models: ["live-model-9b"], remove_engines: ["livestrata"], remove_hardware: ["nvidia-test-gpu-1x-48g-linux-cuda"]
         }))));
         expect(rmRes.status).toBe(200);
         expect(JsonMod.parseBytes(rmRes.body)!.field("runs_removed").integer()).toBe(1);

@@ -17,7 +17,7 @@ import {
     MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, validFlagReason, validSourceKind, validStatus
 } from "./schema.giz";
 import {seedModels, seedEngines, seedHardware, seedRuns} from "./seed.giz";
-import {matchEngineSpec} from "./engines.giz";
+import {engineSpecs, matchEngineSpec} from "./engines.giz";
 
 export type SubmitInput = {
     modelName: string;
@@ -206,16 +206,19 @@ export function canonicalVendor(rawVendor: string, gpuModel: string, backend: st
 export function canonicalEngineSlug(raw: string, db: Option<Data.Db> = undefined): string {
     const trimmed = raw.trim();
     if (trimmed === "") { return "gizstack"; }
-    const matched = matchEngineSpec(trimmed);
-    if (matched !== undefined) { return matched!.slug; }
     const lo = trimmed.toLowerCase();
+    for (const spec of engineSpecs()) {
+        if (lo === spec.slug || lo === spec.name.toLowerCase()) { return spec.slug; }
+    }
     if (db !== undefined) {
         try {
             for (const e of db!.from<BenchEngine>().rows()) {
                 if (lo === e.slug || lo === e.name.toLowerCase()) { return e.slug; }
             }
-        } catch { /* fall through to slugify when DB lookup is unavailable */ }
+        } catch { /* fall through to substring match / slugify when DB lookup is unavailable */ }
     }
+    const matched = matchEngineSpec(trimmed);
+    if (matched !== undefined) { return matched!.slug; }
     const s = slugify(trimmed);
     return s === "" ? "custom" : s;
 }

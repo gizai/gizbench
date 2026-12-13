@@ -208,14 +208,14 @@ function normalizeUserFilter(raw: string): string {
     return t.startsWith("@") ? t.byteSlice(1, t.byteLength).trim() : t;
 }
 
-function filterFromQuery(q: Http.Params): Query.Filter {
+function filterFromQuery(q: Http.Params, db: Data.Db): Query.Filter {
     const viewRaw = q.get("view").trim().toLowerCase();
     const verRaw = q.get("versions").trim().toLowerCase();
     const scopeRaw = q.get("scope").trim().toLowerCase();
     const rawModel = q.get("model").trim();
     const model = rawModel === "all" ? "" : rawModel;
     const rawEngine = q.get("engine").trim();
-    const engine = rawEngine === "" ? "" : Store.canonicalEngineSlug(rawEngine);
+    const engine = rawEngine === "" ? "" : Store.canonicalEngineSlug(rawEngine, db);
     return {
         q: q.get("q").trim(),
         model,
@@ -642,7 +642,7 @@ function handleApi(ctx: AppContext, request: Request, path: string, user: Option
         if (request.method === "GET") {
             const snap = Query.loadSnapshot(ctx.db);
             const q = Http.query(request).valueOr(Http.Params([], []));
-            const f = filterFromQuery(q);
+            const f = filterFromQuery(q, ctx.db);
             const limit = Math.maxI64(1, Math.minI64(500, parseI64Or(q.get("limit"), 200)));
             const rows = Query.filterRuns(snap, f);
             const sliced = rows.length > limit ? rows.slice(0, limit) : rows;
@@ -1029,7 +1029,7 @@ function explorerPage(ctx: AppContext, request: Request, user: Option<User>, adm
     const snap = Query.loadSnapshot(ctx.db);
     const meta = Query.catalogMeta(snap);
     const q = Http.query(request).valueOr(Http.Params([], []));
-    let f = filterFromQuery(q);
+    let f = filterFromQuery(q, ctx.db);
     if (kind === "") {
         // The matrix compares engines on one model unless the reader picks "All models".
         if (f.view === "matrix" && f.model === "" && !hasQueryKey(q, "model")) { f.model = "qwen4-35b-a3b"; }
