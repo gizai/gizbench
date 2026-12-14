@@ -11,12 +11,10 @@
 //   - SGLang (/get_server_info, /get_model_info)
 //   - MLX, Basalt, Strata, ExLlamaV2 (tabbyAPI), TensorRT-LLM (/v1/models + Server/owned_by/quant heuristics)
 import * as Http from "gizlang/http";
-import {Header, Request, Incoming} from "gizlang/http";
-import * as Tls from "gizlang/tls";
 import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
-import {USER_AGENT} from "../web/schema.giz";
 import {matchEngineSpec} from "../web/engines.giz";
+import {requestJson, trimTrailingSlash} from "../common/http_client.giz";
 
 export type DiscoveredTarget = {
     model: string;
@@ -37,41 +35,19 @@ type ProbeResp = {
     json: Option<Json>;
 };
 
-function trimTrailingSlash(url: string): string {
-    let out = url.trim();
-    while (out.endsWith("/") && out.byteLength > 1) {
-        out = out.byteSlice(0, out.byteLength - 1);
-    }
-    return out;
-}
-
 function probeJson(baseUrl: string, path: string, apiKey: string, method: string = "GET", body: bytes = b""): ProbeResp {
     const cleanBase = trimTrailingSlash(baseUrl);
     const full = path.startsWith("/") ? `${cleanBase}${path}` : `${cleanBase}/${path}`;
-    const u = Http.url(full);
-    if (u === undefined) { return { ok: false, status: 0, serverHdr: "", json: undefined }; }
-    let hs: Vec<Header> = [
-        Header("accept", "application/json"),
-        Header("user-agent", USER_AGENT)
-    ];
-    if (body.length > 0) { hs.push(Header("content-type", "application/json")); }
-    if (apiKey !== "") { hs.push(Header("authorization", `Bearer ${apiKey}`)); }
-    let incoming: Incoming;
     try {
-        incoming = Tls.openUrl(u!, Request(method, u!.target, hs, body));
+        const rep = requestJson(method, full, apiKey, body, 524288);
+        const serverHdr = Http.header(rep.headers, "server") ?? "";
+        if (rep.status < 200 || rep.status >= 300) {
+            return { ok: false, status: rep.status, serverHdr, json: undefined };
+        }
+        return { ok: rep.json !== undefined, status: rep.status, serverHdr, json: rep.json };
     } catch {
         return { ok: false, status: 0, serverHdr: "", json: undefined };
     }
-    const status = incoming.status;
-    const serverHdr = Http.header(incoming.headers, "server") ?? "";
-    let data = b"";
-    try { data = incoming.restUpTo(524288); } catch {}
-    incoming.dispose();
-    if (status < 200 || status >= 300) {
-        return { ok: false, status, serverHdr, json: undefined };
-    }
-    const parsed = JsonMod.parse(string(data)).maybe();
-    return { ok: parsed !== undefined, status, serverHdr, json: parsed };
 }
 
 /** Infers quantization format from model ID, filename, or GGUF tag. */

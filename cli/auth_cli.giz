@@ -4,12 +4,12 @@
 // CLI GitHub authentication manager (`gizbench login`, `gizbench whoami`, `gizbench logout`).
 // Persists revocable personal `gb_*` tokens bound to the user's verified GitHub account in `~/.config/gizbench/auth.json`.
 import * as Http from "gizlang/http";
-import {Header, Request, Incoming} from "gizlang/http";
-import * as Tls from "gizlang/tls";
+import {Header} from "gizlang/http";
 import * as Task from "gizlang/task";
 import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
 import {USER_AGENT, trimTrailingSlash} from "../web/schema.giz";
+import {requestUrl} from "../common/http_client.giz";
 
 export type SavedAuth = {
     endpoint: string;
@@ -52,7 +52,11 @@ export function saveAuth(a: SavedAuth): void throws string {
     const slash = path.lastIndexOf("/");
     if (slash > 0) {
         const dir = path.slice(0, slash);
-        try { sys.makeDirectories(dir); } catch {}
+        try { sys.makeDirectories(dir); } catch (e) {
+            throw `Could not create credentials directory ${dir}: ${e.message()}`;
+        }
+        // Restrict parent directory permissions on POSIX where supported.
+        void(sys.changeMode(dir, 448).maybe()); // 0o700
     }
     const content = JsonMod.stringifyIndented(Json.object(
         ["endpoint", "token", "login", "name", "avatar_url"],
@@ -60,35 +64,31 @@ export function saveAuth(a: SavedAuth): void throws string {
     ), 2);
     try {
         sys.replaceFile(path, utf8(`${content}\n`));
-        // Restrict permissions to owner read/write on Unix.
-        try { void(sys.run("chmod", ["600", path])); } catch {}
     } catch (e) {
         throw `Could not save credentials to ${path}: ${e.message()}`;
+    }
+    // Restrict token file to owner read/write (0o600); never silently leave credentials world-readable on Unix.
+    if (!(sys.environment("OS") ?? "").toLowerCase().includes("windows")) {
+        try {
+            void(sys.changeMode(path, 384));
+        } catch (e) {
+            void(sys.removeTree(path).maybe());
+            throw `Refusing to leave credentials readable by others: chmod 0600 failed on ${path}: ${e.message()}`;
+        }
     }
 }
 
 export function clearSavedAuth(): void {
     const path = authFilePath();
     if (sys.exists(path)) {
-        try { void(sys.removeTree(path)); } catch {}
+        void(sys.removeTree(path).maybe());
     }
 }
 
 function apiCall(fullUrl: string, method: string, headers: Vec<Header>, body: bytes): { status: i64; json: Option<Json>; raw: string; } throws string {
-    const u = Http.url(fullUrl);
-    if (u === undefined) { throw `Invalid URL: ${fullUrl}`; }
-    let incoming: Incoming;
-    try {
-        incoming = Tls.openUrl(u!, Request(method, u!.target, headers, body));
-    } catch (e) {
-        throw `Could not reach ${fullUrl}: ${e.message}`;
-    }
-    const status = incoming.status;
-    let data = b"";
-    try { data = incoming.restUpTo(131072); } catch {}
-    incoming.dispose();
-    const raw = string(data);
-    return { status, json: JsonMod.parse(raw).maybe(), raw };
+    const rep = requestUrl(method, fullUrl, headers, body, 131072);
+    const raw = string(rep.body);
+    return { status: rep.status, json: JsonMod.parse(raw).maybe(), raw };
 }
 
 /** Exchanges a GitHub access token (e.g. from `gh auth token` or a GitHub PAT with `read:user`) for a revocable GizBench `gb_*` token. */

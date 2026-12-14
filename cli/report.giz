@@ -3,9 +3,6 @@
 
 // Canonical GizBench CLI report serialization, Markdown formatting, live challenge fetching,
 // and challenge-attested batch submission (`POST ${endpoint}/api/v1/runs`).
-import * as Http from "gizlang/http";
-import {Header, Request} from "gizlang/http";
-import * as Tls from "gizlang/tls";
 import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
 import * as Text from "gizlang/text";
@@ -13,7 +10,8 @@ import * as Probe from "./probe.giz";
 import {HardwareProfile} from "./probe.giz";
 import {BenchReport, WorkloadResult, ChallengeParams} from "./runner.giz";
 import {GateCheckResult} from "../workloads/suite_v1.giz";
-import {VERSION, USER_AGENT, trimTrailingSlash} from "../web/schema.giz";
+import {VERSION, trimTrailingSlash} from "../web/schema.giz";
+import {requestJson} from "../common/http_client.giz";
 
 export const CLI_VERSION = VERSION;
 
@@ -242,28 +240,10 @@ export function renderMarkdown(r: BenchReport): string {
 /** Fetches a fresh HMAC-signed live challenge from `POST ${endpoint}/api/v1/challenge` before executing the suite. */
 export function fetchChallenge(endpoint: string, token: string): ChallengeParams throws string {
     const url = `${trimBase(endpoint)}/api/v1/challenge`;
-    const u = Http.url(url);
-    if (u === undefined) { throw `Invalid GizBench endpoint URL: ${url}`; }
-    let hs: Vec<Header> = [
-        Header("accept", "application/json"),
-        Header("user-agent", USER_AGENT)
-    ];
-    if (token.trim() !== "") {
-        hs.push(Header("authorization", `Bearer ${token.trim()}`));
-    }
-    let incoming: Http.Incoming;
-    try {
-        incoming = Tls.openUrl(u!, Request("POST", u!.target, hs, b""));
-    } catch (e) {
-        throw `Could not request challenge from ${url}: ${e.message}`;
-    }
-    const st = incoming.status;
-    let body = b"";
-    try { body = incoming.restUpTo(65536); } catch {}
-    incoming.dispose();
-    const doc = JsonMod.parse(string(body)).maybe();
-    if (st < 200 || st >= 300 || doc === undefined) {
-        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${st}`;
+    const rep = requestJson("POST", url, token.trim(), b"", 65536);
+    const doc = rep.json;
+    if (rep.status < 200 || rep.status >= 300 || doc === undefined) {
+        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${rep.status}`;
         throw `Challenge request failed: ${msg}`;
     }
     const j = doc!;
@@ -282,10 +262,6 @@ export function fetchChallenge(endpoint: string, token: string): ChallengeParams
 /** Submits the complete attested benchmark batch atomically to `POST ${endpoint}/api/v1/runs`. */
 export function submitReport(r: BenchReport, endpoint: string, token: string): Vec<SubmitReceipt> throws string {
     const targetUrl = `${trimBase(endpoint)}/api/v1/runs`;
-    const parsedUrl = Http.url(targetUrl);
-    if (parsedUrl === undefined) {
-        throw `Invalid submission endpoint URL: ${targetUrl}`;
-    }
     const hw = r.hardware;
     let arithOut = "";
     let jsonOut = "";
@@ -351,29 +327,12 @@ export function submitReport(r: BenchReport, endpoint: string, token: string): V
         ]
     );
 
-    let headers: Vec<Header> = [
-        Header("content-type", "application/json"),
-        Header("accept", "application/json"),
-        Header("user-agent", USER_AGENT)
-    ];
-    if (token.trim() !== "") {
-        headers.push(Header("authorization", `Bearer ${token.trim()}`));
-    }
-    let incoming: Http.Incoming;
-    try {
-        incoming = Tls.openUrl(parsedUrl!, Request("POST", parsedUrl!.target, headers, utf8(JsonMod.encode(bodyJson))));
-    } catch (e) {
-        throw `Could not connect to ${targetUrl}: ${e.message}`;
-    }
-    const st = incoming.status;
-    let respBytes = b"";
-    try { respBytes = incoming.restUpTo(262144); } catch {}
-    incoming.dispose();
-    const respDoc = JsonMod.parse(string(respBytes)).maybe();
-    if (st < 200 || st >= 300 || respDoc === undefined) {
+    const rep = requestJson("POST", targetUrl, token.trim(), utf8(JsonMod.encode(bodyJson)), 262144);
+    const respDoc = rep.json;
+    if (rep.status < 200 || rep.status >= 300 || respDoc === undefined) {
         const errMsg = respDoc !== undefined && respDoc!.field("error").text() !== ""
             ? respDoc!.field("error").text()
-            : `HTTP ${st}`;
+            : `HTTP ${rep.status}`;
         return [{ workload: "batch", ok: false, id: "", status: "", url: "", updated: false, autoFlagged: false, error: errMsg }];
     }
 
@@ -418,29 +377,10 @@ export type CatalogSyncReceipt = {
 /** Pushes a JSON catalog patch to `POST ${endpoint}/api/v1/admin/catalog` (zero-deploy DB update). */
 export function syncCatalog(endpoint: string, token: string, payloadJson: string): CatalogSyncReceipt throws string {
     const targetUrl = `${trimBase(endpoint)}/api/v1/admin/catalog`;
-    const parsedUrl = Http.url(targetUrl);
-    if (parsedUrl === undefined) { throw `Invalid catalog endpoint URL: ${targetUrl}`; }
-    let headers: Vec<Header> = [
-        Header("content-type", "application/json"),
-        Header("accept", "application/json"),
-        Header("user-agent", USER_AGENT)
-    ];
-    if (token.trim() !== "") {
-        headers.push(Header("authorization", `Bearer ${token.trim()}`));
-    }
-    let incoming: Http.Incoming;
-    try {
-        incoming = Tls.openUrl(parsedUrl!, Request("POST", parsedUrl!.target, headers, utf8(payloadJson)));
-    } catch (e) {
-        throw `Could not connect to ${targetUrl}: ${e.message}`;
-    }
-    const st = incoming.status;
-    let respBytes = b"";
-    try { respBytes = incoming.restUpTo(262144); } catch {}
-    incoming.dispose();
-    const doc = JsonMod.parse(string(respBytes)).maybe();
-    if (st < 200 || st >= 300 || doc === undefined) {
-        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${st}`;
+    const rep = requestJson("POST", targetUrl, token.trim(), utf8(payloadJson), 262144);
+    const doc = rep.json;
+    if (rep.status < 200 || rep.status >= 300 || doc === undefined) {
+        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${rep.status}`;
         throw `Catalog sync failed: ${msg}`;
     }
     return {
@@ -456,29 +396,10 @@ export function syncCatalog(endpoint: string, token: string, payloadJson: string
 /** Pulls the live DB catalog from `GET ${endpoint}/api/v1/admin/catalog` (admin-only). */
 export function pullCatalog(endpoint: string, token: string, includeAll: bool = false): string throws string {
     const targetUrl = `${trimBase(endpoint)}/api/v1/admin/catalog${includeAll ? "?all=1" : ""}`;
-    const parsedUrl = Http.url(targetUrl);
-    if (parsedUrl === undefined) { throw `Invalid catalog endpoint URL: ${targetUrl}`; }
-    let headers: Vec<Header> = [
-        Header("accept", "application/json"),
-        Header("user-agent", USER_AGENT)
-    ];
-    if (token.trim() !== "") {
-        headers.push(Header("authorization", `Bearer ${token.trim()}`));
-    }
-    let incoming: Http.Incoming;
-    try {
-        incoming = Tls.openUrl(parsedUrl!, Request("GET", parsedUrl!.target, headers, b""));
-    } catch (e) {
-        throw `Could not connect to ${targetUrl}: ${e.message}`;
-    }
-    const st = incoming.status;
-    let respBytes = b"";
-    try { respBytes = incoming.restUpTo(4194304); } catch {}
-    incoming.dispose();
-    const text = string(respBytes);
-    const doc = JsonMod.parse(text).maybe();
-    if (st < 200 || st >= 300 || doc === undefined) {
-        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${st}`;
+    const rep = requestJson("GET", targetUrl, token.trim(), b"", 4194304);
+    const doc = rep.json;
+    if (rep.status < 200 || rep.status >= 300 || doc === undefined) {
+        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${rep.status}`;
         throw `Catalog pull failed: ${msg}`;
     }
     return JsonMod.stringifyIndented(doc!, 2);

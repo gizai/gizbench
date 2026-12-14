@@ -443,3 +443,61 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         cleanupDb(dbPath);
     }
 });
+
+test("CSRF origin/fetch-site guard, POST-only logout, chunk_count check, and monitor gate parity", () => {
+    const { ctx, dbPath } = freshContext("sec-attest");
+    try {
+        const userTok = Auth.signSession(ctx.auth, "9001", "maintainer", "Test Maintainer", "", sys.time());
+        const cookieHdr = `${Auth.sessionCookieName(ctx.auth)}=${userTok}`;
+
+        // 1. GET /auth/logout must be rejected (405 Method Not Allowed).
+        const getLogout = WebHttp.handleRequest(ctx, Request("GET", "/auth/logout", [Header("cookie", cookieHdr)], b""));
+        expect(getLogout.status).toBe(405);
+
+        // 2. Cross-site POST to cookie-authenticated routes must be rejected (403).
+        for (const route of ["/auth/logout", "/auth/cli", "/submit/token", "/submit/token/revoke", "/moderate", "/moderate/curate"]) {
+            const badOrigin = WebHttp.handleRequest(ctx, Request(
+                "POST", route,
+                [Header("cookie", cookieHdr), Header("origin", "https://evil.example"), Header("host", "127.0.0.1:8080")],
+                b""
+            ));
+            expect(`${route} origin ${badOrigin.status}`).toBe(`${route} origin 403`);
+            const badSfs = WebHttp.handleRequest(ctx, Request(
+                "POST", route,
+                [Header("cookie", cookieHdr), Header("sec-fetch-site", "cross-site")],
+                b""
+            ));
+            expect(`${route} sfs ${badSfs.status}`).toBe(`${route} sfs 403`);
+        }
+
+        // 3. chunk_count telemetry coherence rejects zero or physically impossible chunk counts.
+        const now = sys.time();
+        const issued = Auth.issueApiToken(ctx.db, { sub: "777", githubId: "777", login: "alice", name: "Alice", avatarUrl: "", admin: false }, "cli", now);
+        const bearer = `Bearer ${issued.token}`;
+
+        const chZero = JsonMod.parseBytes(WebHttp.handleRequest(ctx, Request("POST", "/api/v1/challenge", [Header("authorization", bearer)], b"")).body)!;
+        const aZ = chZero.field("arith_a").integerOr(0) * chZero.field("arith_b").integerOr(0) + chZero.field("arith_c").integerOr(0);
+        const zeroChunkBody = `{"attestation":{"tool":"gizbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(chZero.field("token").text())},"gate_answers":{"arithmetic":"${aZ}","json":"{\\"engine\\":\\"llama.cpp\\",\\"status\\":\\"ok\\",\\"count\\":${chZero.field("json_nonce").integerOr(0)}}","niah":${JSON.stringify(chZero.field("niah_needle").text())}}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13050","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":0,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
+        const zeroRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", [Header("authorization", bearer)], utf8(zeroChunkBody)));
+        expect(zeroRes.status).toBe(400);
+
+        const chHuge = JsonMod.parseBytes(WebHttp.handleRequest(ctx, Request("POST", "/api/v1/challenge", [Header("authorization", bearer)], b"")).body)!;
+        const aH = chHuge.field("arith_a").integerOr(0) * chHuge.field("arith_b").integerOr(0) + chHuge.field("arith_c").integerOr(0);
+        const hugeChunkBody = `{"attestation":{"tool":"gizbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(chHuge.field("token").text())},"gate_answers":{"arithmetic":"${aH}","json":"{\\"engine\\":\\"llama.cpp\\",\\"status\\":\\"ok\\",\\"count\\":${chHuge.field("json_nonce").integerOr(0)}}","niah":${JSON.stringify(chHuge.field("niah_needle").text())}}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13050","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":99999,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
+        const hugeRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", [Header("authorization", bearer)], utf8(hugeChunkBody)));
+        expect(hugeRes.status).toBe(400);
+
+        // 4. tool:"gizstack-monitor" cannot bypass JSON/NIAH gates to earn exactPass=1.
+        const chMon = JsonMod.parseBytes(WebHttp.handleRequest(ctx, Request("POST", "/api/v1/challenge", [Header("authorization", bearer)], b"")).body)!;
+        const aM = chMon.field("arith_a").integerOr(0) * chMon.field("arith_b").integerOr(0) + chMon.field("arith_c").integerOr(0);
+        const monBody = `{"attestation":{"tool":"gizstack-monitor","version":"0.2.9","challenge_token":${JSON.stringify(chMon.field("token").text())},"gate_answers":{"arithmetic":"${aM}","json":"","niah":""}},"model":"Qwen4-35B-A3B","engine":"GizStack","engine_version":"0.2.9","quant":"NVFP4","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":50,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
+        const monRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", [Header("authorization", bearer)], utf8(monBody)));
+        expect(monRes.status).toBe(201);
+        const monDoc = JsonMod.parseBytes(monRes.body)!;
+        const monId = monDoc.field("results").list()[0].field("id").text();
+        const storedMon = ctx.db.from<BenchRun>().filter((it) => it.id === monId).first()!;
+        expect(storedMon.exactPass).toBe(0);
+    } finally {
+        cleanupDb(dbPath);
+    }
+});

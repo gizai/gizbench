@@ -3,7 +3,7 @@
 
 // GizBench Live Studio: unified native live dashboard (--ui), 1.0x real-time 1080p video recorder (--record),
 // and publication-grade 1280x720 thumbnail renderer (--thumb).
-// Zero Node.js, zero Python, zero Playwright: driven directly by cli/runner.giz LiveEvent stream + @giz/tools/browser/cdp + ffmpeg.
+// Zero Node.js, zero Python, zero Playwright: driven directly by cli/runner.giz LiveEvent stream + common/cdp.giz + ffmpeg.
 import * as Http from "gizlang/http";
 import {Request, Response, Header} from "gizlang/http";
 import {Listener, spawnOptions} from "gizlang/system";
@@ -12,8 +12,8 @@ import * as Memory from "gizlang/memory";
 import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
 import * as Text from "gizlang/text";
-import * as Cdp from "@giz/tools/browser/cdp";
-import {Browser} from "@giz/tools/browser/cdp";
+import * as Cdp from "../common/cdp.giz";
+import {Browser} from "../common/cdp.giz";
 import {LiveEvent} from "./runner.giz";
 import {POLYGLOT_LANGS, POLYGLOT_MODULES} from "../workloads/suite_v1.giz";
 

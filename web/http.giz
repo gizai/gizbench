@@ -156,10 +156,57 @@ function hasQueryKey(q: Http.Params, key: string): bool {
     return false;
 }
 
+function trustedProxies(): Vec<string> {
+    const raw = (sys.environment("GIZBENCH_TRUSTED_PROXIES") ?? "127.0.0.1,::1").trim();
+    if (raw === "" || raw.toLowerCase() === "none") { return []; }
+    let out: Vec<string> = [];
+    for (const part of raw.split(",")) {
+        const p = part.trim();
+        if (p !== "") { out.push(p); }
+    }
+    return out;
+}
+
+function clientIp(request: Request): string {
+    const peer = Http.peerAddress(request);
+    const proxies = trustedProxies();
+    if (peer !== "" && proxies.some((p) => p === peer)) {
+        const xff = header(request.headers, "x-forwarded-for") ?? "";
+        const hops = xff.split(",");
+        for (let i = hops.length - 1; i >= 0; i -= 1) {
+            const hop = hops[i].trim();
+            if (hop !== "" && !proxies.some((p) => p === hop)) { return hop; }
+        }
+    }
+    return peer;
+}
+
 function clientHash(request: Request): string {
-    const ip = header(request.headers, "x-forwarded-for") ?? Http.peerAddress(request);
-    const ua = header(request.headers, "user-agent") ?? "";
-    return Security.digest(utf8(`${ip}|${ua}`)).byteSlice(0, 24);
+    return Security.digest(utf8(clientIp(request))).byteSlice(0, 24);
+}
+
+/** CSRF guard for cookie-authenticated browser POST routes: rejects cross-site Sec-Fetch-Site or mismatched Origin. */
+function requireSameOrigin(request: Request, canonicalOrigin: string): Option<Response> {
+    const sfs = (header(request.headers, "sec-fetch-site") ?? "").trim().toLowerCase();
+    if (sfs !== "" && sfs !== "same-origin" && sfs !== "none") {
+        return Http.text(Http.STATUS_FORBIDDEN, "Cross-site POST request rejected.");
+    }
+    const orig = (header(request.headers, "origin") ?? "").trim();
+    if (orig !== "") {
+        const allowedOrigin = canonicalOrigin.endsWith("/")
+            ? canonicalOrigin.byteSlice(0, canonicalOrigin.byteLength - 1)
+            : canonicalOrigin;
+        const host = (header(request.headers, "host") ?? "").trim();
+        const matchesCanonical = allowedOrigin !== "" && orig.toLowerCase() === allowedOrigin.toLowerCase();
+        const matchesHost = host !== "" && (
+            orig.toLowerCase() === `https://${host.toLowerCase()}`
+            || orig.toLowerCase() === `http://${host.toLowerCase()}`
+        );
+        if (!matchesCanonical && !matchesHost) {
+            return Http.text(Http.STATUS_FORBIDDEN, "Cross-origin POST request rejected.");
+        }
+    }
+    return undefined;
 }
 
 function throttleSubmit(ctx: AppContext, request: Request): bool {
@@ -369,6 +416,8 @@ function handleRunWeb(ctx: AppContext, request: Request, path: string, user: Opt
     if (id === "") { return Http.text(Http.STATUS_NOT_FOUND, "Benchmark run not found."); }
 
     if (op === "flag" && request.method === "POST") {
+        const csrfErr = requireSameOrigin(request, ctx.auth.origin);
+        if (csrfErr !== undefined) { return csrfErr!; }
         if (!throttleFlag(ctx, request)) {
             return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flag_err=throttled`);
         }
@@ -414,6 +463,8 @@ function handleApiRunsPath(ctx: AppContext, request: Request, runId: string, op:
         return errJson(Http.STATUS_NOT_FOUND, "Benchmark run not found.");
     }
     if (op === "flag" && request.method === "POST") {
+        const csrfErr = requireSameOrigin(request, ctx.auth.origin);
+        if (csrfErr !== undefined) { return csrfErr!; }
         if (!throttleFlag(ctx, request)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many reports. Try again later."); }
         const parsed = JsonMod.parse(string(request.body)).maybe();
         if (parsed === undefined) { return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON."); }
@@ -585,13 +636,17 @@ function handleApi(ctx: AppContext, request: Request, path: string, user: Option
         return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(["ok"], [Json.boolean(ok)])));
     }
 
-    // ---- Live anti-tamper challenge issuance ----
+    // ---- Live challenge issuance ----
     if (path === "/api/v1/challenge" && request.method === "POST") {
         if (!throttleChallenge(ctx, request)) {
             return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many challenge requests. Try again shortly.");
         }
-        const ch = Attest.issueChallenge(ctx.auth.secret, sys.time());
-        return corsJson(Http.STATUS_OK, JsonMod.encode(Attest.challengeToJson(ch)));
+        try {
+            const ch = Attest.issueChallenge(ctx.auth.secret, sys.time());
+            return corsJson(Http.STATUS_OK, JsonMod.encode(Attest.challengeToJson(ch)));
+        } catch (why) {
+            return errJson(Http.STATUS_INTERNAL_ERROR, why);
+        }
     }
 
     // ---- Admin live DB catalog sync (zero-deploy data updates; requires admin auth) ----
@@ -789,7 +844,13 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
     // GitHub OAuth routes.
     if (path === "/auth/login") { return Auth.handleLogin(ctx.auth, request); }
     if (path === "/auth/callback") { return Auth.handleCallback(ctx.auth, request); }
-    if (path === "/auth/logout") { return Auth.handleLogout(ctx.auth, request); }
+    if (path === "/auth/logout") {
+        if (request.method === "POST") {
+            const csrfErr = requireSameOrigin(request, ctx.auth.origin);
+            if (csrfErr !== undefined) { return csrfErr!; }
+        }
+        return Auth.handleLogout(ctx.auth, request);
+    }
 
     const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
     const admin = Auth.isAdmin(ctx.auth, request, user);
@@ -803,6 +864,8 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
             return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode(next)}`);
         }
         if (request.method === "POST") {
+            const csrfErr = requireSameOrigin(request, ctx.auth.origin);
+            if (csrfErr !== undefined) { return csrfErr!; }
             const form = Http.decodeForm(string(request.body)).valueOr(Http.Params([], []));
             const fCode = form.get("code").trim().toUpperCase();
             try {
@@ -821,6 +884,8 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
             return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode("/auth/monitor-token")}`);
         }
         if (request.method === "POST") {
+            const csrfErr = requireSameOrigin(request, ctx.auth.origin);
+            if (csrfErr !== undefined) { return csrfErr!; }
             try {
                 const issued = Auth.issueApiToken(ctx.db, user!, "GizStack /monitor", sys.time());
                 const script = `<script>(function(){try{if(window.opener){window.opener.postMessage({type:"gizbench-token",token:${JsonMod.encode(Json.string(issued.token))},login:${JsonMod.encode(Json.string(user!.login))}},"*");window.close();}}catch(e){}})();</script>`;
@@ -896,6 +961,8 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         return ssrPage(ctx, request, "Submit Benchmarks · GizBench", View.submitPage(user, admin, ctx.auth.origin, engines, tokens, "", notice).markup);
     }
     if (path === "/submit/token" && request.method === "POST") {
+        const csrfErr = requireSameOrigin(request, ctx.auth.origin);
+        if (csrfErr !== undefined) { return csrfErr!; }
         if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/submit"); }
         const form = Http.decodeForm(string(request.body)).valueOr(Http.Params([], []));
         const label = form.get("label").trim();
@@ -909,6 +976,8 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         }
     }
     if (path === "/submit/token/revoke" && request.method === "POST") {
+        const csrfErr = requireSameOrigin(request, ctx.auth.origin);
+        if (csrfErr !== undefined) { return csrfErr!; }
         if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/submit"); }
         const form = Http.decodeForm(string(request.body)).valueOr(Http.Params([], []));
         void(Auth.revokeTokenById(ctx.db, user!.githubId, form.get("token_id").trim()));
@@ -917,6 +986,8 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
 
     // Admin Moderation Queue + Curated Source Ingest.
     if (path === "/moderate/curate" && request.method === "POST") {
+        const csrfErr = requireSameOrigin(request, ctx.auth.origin);
+        if (csrfErr !== undefined) { return csrfErr!; }
         if (!admin) { return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required."); }
         const f = Http.decodeForm(string(request.body)).valueOr(Http.Params([], []));
         const vramGb = parseF64Or(f.get("vram_gb"), 0.0);
@@ -982,6 +1053,8 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
             return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required to moderate benchmarks.");
         }
         if (request.method === "POST") {
+            const csrfErr = requireSameOrigin(request, ctx.auth.origin);
+            if (csrfErr !== undefined) { return csrfErr!; }
             const f = Http.decodeForm(string(request.body)).valueOr(Http.Params([], []));
             const runId = f.get("run_id").trim();
             const action = f.get("action").trim();

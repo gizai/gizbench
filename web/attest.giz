@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Anti-tamper live challenge-attestation engine for official GizBench tools (`gizbench` CLI & GizStack `/monitor`).
-// Prevents forged/manual API submissions via 4 independent checks:
+// Live challenge-response telemetry verification for GizBench tools (`gizbench` CLI & GizStack `/monitor`).
+// Deters low-effort scripting, replay, and inconsistent numbers via 4 automated server checks
+// (paired with 3x outlier quarantine and curator moderation — note that a malicious local client still owns its own host):
 //   1. HMAC-SHA256 signed, single-use, time-bounded server challenge (`POST /api/v1/challenge`, replay blocked in SQLite)
-//   2. Real server-observed wall-clock elapsed proof (`now - issued_at_ms >= claimed_wall_ms * 0.70`)
-//   3. Dynamic correctness gate proof (server-randomized arithmetic, JSON nonce, and NIAH needle verified live)
-//   4. Per-workload streaming telemetry coherence (tokens/wall/ttft/decode_ms/chunks match claimed tok/s)
-import * as Crypto from "gizlang/crypto";
+//   2. Real server-observed wall-clock elapsed check (`now - issued_at_ms >= claimed_wall_ms * 0.70`)
+//   3. Dynamic correctness gate verification (server-randomized arithmetic, JSON nonce, and NIAH needle)
+//   4. Per-workload streaming telemetry coherence (tokens/wall/ttft/decode_ms/chunk_count match claimed tok/s)
 import * as Security from "gizlang/security";
 import * as Text from "gizlang/text";
 import * as JsonMod from "gizlang/json";
@@ -59,13 +59,18 @@ export type VerifiedAttestation = {
     clientVersion: string;
 };
 
-function randomU64(fallbackSeed: i64): i64 {
-    const b = sys.randomBytes(8).valueOr(Crypto.sha256(utf8(`gb-${sys.time()}-${fallbackSeed}`)));
+function randomU63(): i64 throws string {
+    let b: bytes;
+    try {
+        b = sys.randomBytes(8);
+    } catch (e) {
+        throw `OS CSPRNG unavailable for challenge generation: ${e.message()}`;
+    }
     let v: i64 = 0;
-    for (const i of range(0, 7)) {
+    for (const i of range(0, 8)) {
         v = (v << 8) | i64(b[i]);
     }
-    return v < 0 ? -v : v;
+    return v & 0x7fffffffffffffff;
 }
 
 function challengeKey(secret: bytes): bytes {
@@ -73,20 +78,25 @@ function challengeKey(secret: bytes): bytes {
 }
 
 /** Issues a fresh, HMAC-signed, single-use benchmark challenge with dynamic correctness parameters. */
-export function issueChallenge(secret: bytes, now: i64): LiveChallenge {
-    const idBytes = sys.randomBytes(16).valueOr(Crypto.sha256(utf8(`cid-${now}`)).slice(0, 16));
+export function issueChallenge(secret: bytes, now: i64): LiveChallenge throws string {
+    let idBytes: bytes;
+    try {
+        idBytes = sys.randomBytes(16);
+    } catch (e) {
+        throw `OS CSPRNG unavailable for challenge ID generation: ${e.message()}`;
+    }
     const challengeId = Text.hexEncode(idBytes);
-    const r1 = randomU64(1);
-    const r2 = randomU64(2);
-    const r3 = randomU64(3);
-    const r4 = randomU64(4);
+    const r1 = randomU63();
+    const r2 = randomU63();
+    const r3 = randomU63();
+    const r4 = randomU63();
     const arithA = 13 + (r1 % 37); // 13..49
     const arithB = 11 + (r2 % 29); // 11..39
     const arithC = 19 + (r3 % 79); // 19..97
     const jsonNonce = 101 + (r4 % 887); // 101..987
     const words = ["QUARTZ", "COBALT", "PRISM", "AMBER", "VORTEX", "PULSE", "NOVA", "ZENITH", "TITAN", "VECTOR"];
-    const w = words[randomU64(5) % words.length];
-    const num = 1000 + (randomU64(6) % 9000);
+    const w = words[randomU63() % words.length];
+    const num = 1000 + (randomU63() % 9000);
     const niahNeedle = `GIZ-${w}-${num}`;
     const expiresAtMs = now + CHALLENGE_TTL_MS;
 
@@ -154,12 +164,21 @@ export function verifyRunTelemetry(t: RunTelemetry): void throws string {
     if (t.outputTokens < 0 || t.promptTokens < 0) {
         throw "Attestation rejected: negative token counts.";
     }
+    if (t.chunkCount < 0) {
+        throw "Attestation rejected: negative chunk_count telemetry.";
+    }
     if (t.decodeSoloTps <= 0.0 && t.decodeAggTps <= 0.0 && t.prefillTps <= 0.0) {
         throw "Attestation rejected: zero throughput across all metrics.";
     }
     if (t.slots === 1 && t.decodeSoloTps > 0.0) {
         if (t.outputTokens <= 0 || t.decodeMs <= 0) {
             throw "Attestation rejected: solo decode run requires positive output_tokens and decode_ms.";
+        }
+        if (t.chunkCount === 0) {
+            throw "Attestation rejected: solo decode run requires positive chunk_count telemetry.";
+        }
+        if (t.chunkCount > t.outputTokens * 4 + 32) {
+            throw "Attestation rejected: chunk_count exceeds plausible bound for output_tokens.";
         }
         const effectiveOut = t.outputTokens > 1 ? f64(t.outputTokens - 1) : f64(t.outputTokens);
         const computed = effectiveOut / (f64(t.decodeMs) / 1000.0);
@@ -175,6 +194,13 @@ export function verifyRunTelemetry(t: RunTelemetry): void throws string {
     if (t.slots > 1 && t.decodeAggTps > 0.0) {
         if (t.outputTokens <= 0) {
             throw "Attestation rejected: parallel run requires positive output_tokens.";
+        }
+        if (t.chunkCount === 0) {
+            throw "Attestation rejected: parallel decode run requires positive chunk_count telemetry.";
+        }
+        const totalOut = t.outputTokens * t.slots;
+        if (t.chunkCount > totalOut * 4 + 32 * t.slots) {
+            throw "Attestation rejected: parallel chunk_count exceeds plausible bound for slots * output_tokens.";
         }
         // outputTokens is per-stream average; total generated across `slots` streams over `wallMs`
         const computedAgg = (f64(t.outputTokens) * f64(t.slots)) / (f64(t.wallMs) / 1000.0);
@@ -274,13 +300,8 @@ export function verifyAndConsume(
     if (!gRes.arithOk) {
         throw "Dynamic challenge verification failed: arithmetic proof did not match this challenge.";
     }
-    // For full CLI runs, require all 3 gates to earn exactPass=1; /monitor runs arithmetic gate (and optional json/niah).
-    let exactPass: i64 = 0;
-    if (clientTool === "gizbench-cli") {
-        exactPass = (gRes.arithOk && gRes.jsonOk && gRes.niahOk) ? 1 : 0;
-    } else {
-        exactPass = gRes.arithOk ? 1 : 0;
-    }
+    // Every client tool (CLI or /monitor) must pass all 3 dynamic gates to earn exactPass=1 so no tool string can bypass json/niah checks.
+    const exactPass: i64 = (gRes.arithOk && gRes.jsonOk && gRes.niahOk) ? 1 : 0;
 
     // Consume the challenge atomically so it can never be replayed.
     try {

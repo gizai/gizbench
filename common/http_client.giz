@@ -1,0 +1,76 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Single shared HTTP/HTTPS client helper for GizBench CLI modules (auth, discovery, runner, report).
+// Eliminates duplicated Tls.openUrl / Incoming.restUpTo boilerplate and surfaces read errors explicitly.
+import * as Http from "gizlang/http";
+import {Header, Request, Incoming} from "gizlang/http";
+import * as Tls from "gizlang/tls";
+import * as JsonMod from "gizlang/json";
+import {Json} from "gizlang/json";
+import {USER_AGENT} from "../web/schema.giz";
+
+export type HttpReply = {
+    status: i64;
+    headers: Vec<Header>;
+    body: bytes;
+};
+
+/** Removes trailing slashes from a base URL while preserving a single "/" if given. */
+export function trimTrailingSlash(url: string): string {
+    let out = url.trim();
+    while (out.endsWith("/") && out.byteLength > 1) {
+        out = out.byteSlice(0, out.byteLength - 1);
+    }
+    return out;
+}
+
+/** Performs an HTTP/HTTPS request to `fullUrl` and reads up to `maxBytes` of response body.
+ * Throws a descriptive string on URL parse, connection, TLS, or body read failure. */
+export function requestUrl(
+    method: string,
+    fullUrl: string,
+    headers: Vec<Header>,
+    body: bytes = b"",
+    maxBytes: i64 = 524288
+): HttpReply throws string {
+    const u = Http.url(fullUrl);
+    if (u === undefined) { throw `Invalid URL: ${fullUrl}`; }
+    let hs = headers;
+    if (Http.header(hs, "user-agent") === undefined) {
+        hs = [...hs, Header("user-agent", USER_AGENT)];
+    }
+    let incoming: Incoming;
+    try {
+        incoming = Tls.openUrl(u!, Request(method, u!.target, hs, body));
+    } catch (e) {
+        throw `Could not reach ${fullUrl}: ${e.message}`;
+    }
+    try {
+        const data = incoming.restUpTo(maxBytes);
+        return { status: incoming.status, headers: incoming.headers, body: data };
+    } catch (e) {
+        throw `Failed reading response from ${fullUrl}: ${e.message}`;
+    } finally {
+        incoming.dispose();
+    }
+}
+
+/** Sends a JSON-oriented HTTP/HTTPS request and parses the body when present. */
+export function requestJson(
+    method: string,
+    fullUrl: string,
+    bearerToken: string = "",
+    bodyBytes: bytes = b"",
+    maxBytes: i64 = 524288
+): { status: i64; headers: Vec<Header>; body: bytes; json: Option<Json>; } throws string {
+    let hs: Vec<Header> = [
+        Header("accept", "application/json"),
+        Header("user-agent", USER_AGENT)
+    ];
+    if (bodyBytes.length > 0) { hs.push(Header("content-type", "application/json")); }
+    if (bearerToken !== "") { hs.push(Header("authorization", `Bearer ${bearerToken}`)); }
+    const rep = requestUrl(method, fullUrl, hs, bodyBytes, maxBytes);
+    const parsed = rep.body.length > 0 ? JsonMod.parse(string(rep.body)).maybe() : undefined;
+    return { status: rep.status, headers: rep.headers, body: rep.body, json: parsed };
+}

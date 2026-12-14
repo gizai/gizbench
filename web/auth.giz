@@ -121,11 +121,16 @@ export function signSession(
     return Security.signedClaims(Security.purposeKey(cfg.secret, SESSION_PURPOSE), claims);
 }
 
+function fallbackCookie(name: string, value: string, maxAge: i64, secure: bool): string {
+    const sec = secure ? "; Secure" : "";
+    return `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${sec}`;
+}
+
 export function setSessionCookieHeader(cfg: AuthConfig, token: string): string {
     try {
         return Http.setCookie(sessionCookieName(cfg), token, SESSION_LIFE_SECONDS, cfg.secure);
     } catch {
-        return `${sessionCookieName(cfg)}=${token}; Path=/; HttpOnly; SameSite=Lax`;
+        return fallbackCookie(sessionCookieName(cfg), token, SESSION_LIFE_SECONDS, cfg.secure);
     }
 }
 
@@ -133,7 +138,7 @@ export function clearSessionCookieHeader(cfg: AuthConfig): string {
     try {
         return Http.setCookie(sessionCookieName(cfg), "", 0, cfg.secure);
     } catch {
-        return `${sessionCookieName(cfg)}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+        return fallbackCookie(sessionCookieName(cfg), "", 0, cfg.secure);
     }
 }
 
@@ -141,7 +146,7 @@ function setFlowCookieHeader(cfg: AuthConfig, cookieVal: string): string {
     try {
         return Http.setCookie(flowCookieName(cfg), cookieVal, OAUTH_FLOW_LIFE_SECONDS, cfg.secure);
     } catch {
-        return `${flowCookieName(cfg)}=${cookieVal}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600`;
+        return fallbackCookie(flowCookieName(cfg), cookieVal, OAUTH_FLOW_LIFE_SECONDS, cfg.secure);
     }
 }
 
@@ -149,7 +154,7 @@ function clearFlowCookieHeader(cfg: AuthConfig): string {
     try {
         return Http.setCookie(flowCookieName(cfg), "", 0, cfg.secure);
     } catch {
-        return `${flowCookieName(cfg)}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+        return fallbackCookie(flowCookieName(cfg), "", 0, cfg.secure);
     }
 }
 

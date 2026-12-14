@@ -1,6 +1,6 @@
 # GizBench Methodology (`suite-v1`)
 
-GizBench standardizes local LLM throughput measurements across inference engines so numbers on [bench.gizstack.com](https://bench.gizstack.com) are apples-to-apples, reproducible, and tamper-resistant.
+GizBench standardizes local LLM throughput measurements across inference engines so numbers on [bench.gizstack.com](https://bench.gizstack.com) are apples-to-apples, reproducible, and verified for telemetry coherence.
 
 ## 1. Versioned Workload Suite (`suite-v1`)
 
@@ -26,14 +26,16 @@ A first-party Lab row states its method in `suite_version`, and the run page sho
 
 Compare rows of one method.
 
-## 2. Dynamic Correctness Gates & 4-Layer Live Attestation
+## 2. Dynamic Correctness Gates & 4-Layer Live Challenge Checks
 
-Manual web submission of raw numbers is disabled (`POST /submit` returns `405`). To publish results from `gizbench run --submit` or a local `/monitor` console, the client must authenticate with GitHub and complete a **4-layer live challenge attestation**:
+Manual web submission of raw numbers is disabled (`POST /submit` returns `405`). To publish results from `gizbench run --submit` or a local `/monitor` console, the client must authenticate with GitHub and pass **4 automated live challenge checks**:
 
 1. **Single-Use Server Challenge (`POST /api/v1/challenge`)**: The server issues an HMAC-signed, time-bounded, single-use nonce bound to a dynamic arithmetic problem (`A * B + C = expected`), a dynamic JSON key challenge, and a dynamic Needle-in-a-Haystack code.
-2. **Real Wall-Clock Proof**: Submission must arrive after the actual minimum wall-clock duration required for the reported tokens/throughput (rejects instant replay or synthetic pre-computed JSON).
-3. **Dynamic Correctness Gate Verification**: The server independently verifies the model's exact answers to the challenge's dynamic gates (`exact_pass = 1` vs `-1`).
+2. **Real Wall-Clock Elapsed Check**: Submission must arrive after the actual minimum wall-clock duration required for the reported tokens/throughput (rejects instant replay or synthetic pre-computed JSON).
+3. **Dynamic Correctness Gate Verification**: The server independently verifies the model's exact answers to all 3 dynamic gates (`arithmetic`, `json`, and `niah`) before awarding `exact_pass = 1` (for both CLI and `/monitor` submissions).
 4. **Per-Workload Telemetry Coherence**: Every submitted workload includes streaming `chunk_count`, `decode_ms`, and `wall_ms` checked for internal consistency against reported `decode_tok_s` and `agg_tok_s`, alongside physical sanity ceilings.
+
+> **Threat model note:** Because a local submitter controls their own machine and network, these challenge checks deter casual scripting, replay, and inconsistent telemetry rather than acting as hardware DRM. High-outlier submissions (`> 3×` the top verified row for the same `(model, hardware, workload)`) are automatically quarantined as `flagged` until a moderator reviews them.
 
 ## 3. Config Deduplication & Version History
 
