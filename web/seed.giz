@@ -5,8 +5,8 @@
 // engine descriptions, controlled same-hardware Lab H2H runs, and high-trust cited benchmarks.
 // Note: static seed entries always carry `attested: false`; live `Attested` badges are reserved
 // strictly for challenge-verified CLI and /monitor submissions.
-import {BenchModel, BenchEngine, BenchHardware, BenchRun, ENGINE_BENCH, inferConditions, inferTrack} from "./schema.giz";
-import {engineSpecs, matchEngineSpec} from "./engines.giz";
+import {BenchModel, BenchEngine, BenchHardware, BenchRun, ENGINE_BENCH} from "./schema.giz";
+import {engineSpecs} from "./engines.giz";
 import {curatedModels, curatedHardware, curatedRuns} from "./curated.giz";
 
 const SEED_TS: i64 = 1796860800000; // 2026-12-10T00:00:00Z
@@ -139,13 +139,9 @@ function runEx(
     suiteVersion: string, watts: i64, tokPerWX10: i64, exactPass: i64, ts: i64,
     explicitTrack: string = "", explicitConditions: string = ""
 ): BenchRun {
-    const spec = matchEngineSpec(engineSlug);
-    const engKind = spec !== undefined ? spec!.engineKind : "core";
-    const conditions = inferConditions(explicitConditions, engKind, suiteVersion, command, kvFormat);
-    const track = inferTrack(explicitTrack, engKind, suiteVersion, conditions, command);
     return {
         id, modelSlug, engineSlug, hardwareSlug, engineVersion, quant, kvFormat, draftMethod, workload, suiteVersion,
-        track, conditions,
+        track: explicitTrack, conditions: explicitConditions,
         promptTokens, cachedTokens, outputTokens, contextLen, slots,
         decodeSoloX10, decodeAggX10, prefillX10, ttftMs, watts, tokPerWX10, exactPass, vramUsedMib, ramUsedMib,
         command, notes, submitter, submitterId: "", submitterAvatar: "",

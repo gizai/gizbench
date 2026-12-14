@@ -7,7 +7,7 @@ import {Table, Key, Index, Column} from "@giz/model/model";
 export const VERSION = "0.2.0";
 export const USER_AGENT = "gizbench/0.2.0";
 export const MAX_SLOTS: i64 = 1024;
-export const SEED_VERSION = "2026-12-14-top-tier-arch-1";
+export const SEED_VERSION = "2026-12-14-unified-cond-2";
 
 export function trimTrailingSlash(url: string): string {
     let out = url.trim();
@@ -459,7 +459,7 @@ export function conditionSpecs(): Vec<ConditionInfo> {
     return [
         { id: "overlay", label: "Runtime Overlay", summary: "Custom CUDA/Triton/scheduler runtime layered over a base inference engine.", restrictsParity: true },
         { id: "custom-patch", label: "Custom Patch", summary: "Non-upstream source-level kernel, draft-head, or scheduler patch applied to the engine.", restrictsParity: true },
-        { id: "in-process", label: "In-Process", summary: "Executed inside the engine's own CLI bench binary with no HTTP/SSE serving path.", restrictsParity: true },
+        { id: "in-process", label: "In-Process", summary: "Executed inside the engine's own CLI bench binary with no HTTP/SSE serving path.", restrictsParity: false },
         { id: "text-only", label: "Text-Only", summary: "Vision/multimodal encoder disabled (--language-model-only / --no-vision).", restrictsParity: true },
         { id: "no-prefix-cache", label: "No Prefix Cache", summary: "Prefix caching explicitly disabled to unlock specialized decode graphs or kernels.", restrictsParity: true },
         { id: "short-ctx", label: "Short Ctx", summary: "Context window capped at <=16K tokens on a long-context (128K-262K+) model.", restrictsParity: true },
@@ -514,23 +514,64 @@ export function isInProcessCommand(command: string): bool {
         || lo.includes("rustingstrata bench ") || lo.includes("rustingstrata generate ");
 }
 
-/** Symmetrically derives objective condition disclosures from explicit tags, engine kind, and launch flags. */
+/** True for unified-memory platforms (Apple Silicon, AMD Strix Halo UMA, NVIDIA GB10) with no discrete VRAM-to-RAM PCIe offload. */
+export function isUnifiedHardware(backend: string, hardwareSlug: string): bool {
+    const b = backend.trim().toLowerCase();
+    const h = hardwareSlug.trim().toLowerCase();
+    return b === "metal" || h.includes("-uma-") || h.includes("strix-halo") || h.includes("gb10");
+}
+
+/** Conservative lower-bound weight footprint in MiB from parameter count and quantization tag (0 when unknown). */
+export function estimateWeightMib(paramsTotalM: i64, quant: string): i64 {
+    if (paramsTotalM <= 0) { return 0; }
+    const lo = quant.trim().toLowerCase();
+    if (lo === "" || lo === "unknown") { return 0; }
+    let bpwX10: i64 = 0;
+    if (lo.includes("bf16") || lo.includes("fp16") || lo.includes("f16")) { bpwX10 = 160; }
+    else if (lo.includes("q8") || lo.includes("int8") || lo === "fp8") { bpwX10 = 82; }
+    else if (lo.includes("nv4+q2") || lo.includes("iq2") || lo.includes("q2_") || lo.includes("2-bit")) { bpwX10 = 28; }
+    else if (lo.includes("q3") || lo.includes("iq3") || lo.includes("3-bit")) { bpwX10 = 35; }
+    else if (lo.includes("5.05") || lo.includes("q5") || lo.includes("5-bit")) { bpwX10 = 52; }
+    else if (lo.includes("nvfp4") || lo.includes("nv4") || lo.includes("mxfp4") || lo.includes("mx4")
+        || lo.includes("fp4") || lo.includes("w4a") || lo.includes("4-bit") || lo.includes("4.05")
+        || lo.includes("q4") || lo.includes("iq4")) { bpwX10 = 42; }
+    else if (lo.includes("q6") || lo.includes("6-bit")) { bpwX10 = 62; }
+    else if (lo.includes("fp8")) { bpwX10 = 82; }
+    return bpwX10 > 0 ? (paramsTotalM * bpwX10) / 85 : 0;
+}
+
+export type RunClassification = { track: string; conditions: string; };
+
+/** Symmetrically derives objective condition disclosures from explicit tags, engine kind, flags, notes, and VRAM physics. */
 export function inferConditions(
-    explicit: string, engineKind: string, suiteVersion: string, command: string, kvFormat: string
+    explicit: string, engineKind: string, suiteVersion: string, command: string, kvFormat: string,
+    draftMethod: string = "", notes: string = "", paramsTotalM: i64 = 0, quant: string = "",
+    vramTotalMib: i64 = 0, isUnifiedMem: bool = false
 ): string {
     let tags = new Set<string>();
     for (const t of parseConditions(explicit)) { tags.add(t); }
     const cmdLo = command.trim().toLowerCase();
     const kvLo = kvFormat.trim().toLowerCase();
+    const draftLo = draftMethod.trim().toLowerCase();
+    const noteLo = notes.trim().toLowerCase();
     if (engineKind === "overlay") { tags.add("overlay"); }
     if (suiteVersion === ENGINE_BENCH || isInProcessCommand(command)) { tags.add("in-process"); }
     if (cmdLo.includes("--no-vision") || cmdLo.includes("--language-model-only")) { tags.add("text-only"); }
     if (cmdLo.includes("--no-enable-prefix-caching")) { tags.add("no-prefix-cache"); }
+    if (draftLo.includes("dflash") || draftLo.includes("dspark") || draftLo.includes("eagle")) { tags.add("ext-drafter"); }
     if (kvLo.includes("q2") || kvLo.includes("seal")) { tags.add("low-bit-kv"); }
-    if (cmdLo.includes("--n-cpu-moe") || cmdLo.includes("--cpu-moe") || cmdLo.includes("--ple-offload")
-        || cmdLo.includes("--ple-io ram") || cmdLo.includes("strata_ds_gpu_experts")) {
-        tags.add("ram-offload");
-    }
+    const hasOffloadFlag = cmdLo.includes("--n-cpu-moe") || cmdLo.includes("-ncmoe")
+        || cmdLo.includes("--cpu-moe") || cmdLo.includes("-cmoe") || cmdLo.includes("--moe-cache-mib")
+        || cmdLo.includes("--ple-offload") || cmdLo.includes("--ple-io ram") || cmdLo.includes("strata_ds_gpu_experts");
+    const vramResidentNote = noteLo.includes("100% vram resident") || noteLo.includes("100% gpu vram resident");
+    const hasOffloadNote = !vramResidentNote && (
+        noteLo.includes("pinned host ram") || noteLo.includes("experts in ram") || noteLo.includes("n-gram in ram")
+        || noteLo.includes("ple offload") || noteLo.includes("host-mapped ple") || noteLo.includes("moe offload")
+        || noteLo.includes("nvme-streamed") || noteLo.includes("lfu expert cache") || noteLo.includes("tiered serving")
+    );
+    const estWeight = estimateWeightMib(paramsTotalM, quant);
+    const exceedsDiscreteVram = !isUnifiedMem && vramTotalMib > 0 && estWeight > (vramTotalMib * 92) / 100;
+    if (hasOffloadFlag || hasOffloadNote || exceedsDiscreteVram) { tags.add("ram-offload"); }
     let out: Vec<string> = [];
     for (const spec of conditionSpecs()) {
         if (tags.has(spec.id)) { out.push(spec.id); }
@@ -553,4 +594,18 @@ export function inferTrack(
         return "kernel";
     }
     return "serving";
+}
+
+/** One authoritative classification entrypoint resolving both `conditions` and `track` symmetrically. */
+export function classifyRun(
+    explicitTrack: string, explicitConditions: string, engineKind: string,
+    suiteVersion: string, command: string, kvFormat: string, draftMethod: string,
+    notes: string, paramsTotalM: i64, quant: string, vramTotalMib: i64, isUnifiedMem: bool
+): RunClassification {
+    const conditions = inferConditions(
+        explicitConditions, engineKind, suiteVersion, command, kvFormat,
+        draftMethod, notes, paramsTotalM, quant, vramTotalMib, isUnifiedMem
+    );
+    const track = inferTrack(explicitTrack, engineKind, suiteVersion, conditions, command);
+    return { track, conditions };
 }

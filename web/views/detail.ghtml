@@ -21,13 +21,14 @@ import {
 import {
     ModItem, Ex, statusBadgeClass, sourceBadgeClass, barPct, maxMetric,
     runHref, modelHref, engineHref, gpuHref, trackBadgeClass,
-    conditionTooltip, conditionLabelsShort, conditionOverflow, diamondPoints,
+    conditionTooltip, diamondPoints,
     filterHref, patchFilter, resetHref, revsHref, hasActiveFilters,
     useCaseOptions, provenanceBadgeClass, provenanceBadgeLabel,
     modelNameForSlug, osOptions, backendOptions, vramBudgets,
     cellPrimaryValue, advisorRunsHref, lines, formatPowerDetail,
     formatTokensTriple, displaySourceText, plural, coverage, indexLede
 } from "./format.giz";
+import * as Explorer from "./explorer.ghtml";
 </script>
 
 <template fn="detailBody(v: RunView, parentEngineName: string, peers: Vec<RunView>, flags: Vec<BenchFlag>, banner: string, bannerKind: string, isAdmin: bool)">
@@ -71,7 +72,7 @@ import {
                     </div>
                 </div>
 
-                <div if={!isComparableTrack(r.track) || condList.length > 0} class={r.track === "custom" ? "callout warn b-cond-callout" : "callout b-cond-callout"} role="note">
+                <div if={r.track === "custom" || condList.length > 0} class={r.track === "custom" ? "callout warn b-cond-callout" : "callout b-cond-callout"} role="note">
                     <p><strong>{"Comparability & Serving Conditions (" + trackLabel(r.track) + "):"}</strong></p>
                     <ul if={condList.length > 0} class="b-cond-list">
                         <li each={cid of condList}><span class="b-cond-chip">{conditionLabel(cid)}</span>{" — " + conditionSummary(cid)}</li>
@@ -161,7 +162,7 @@ import {
                         <thead>
                             <tr>
                                 <th>Engine</th>
-                                <th>Track &amp; Conditions</th>
+                                <th>Conditions</th>
                                 <th>Config</th>
                                 <th class="num">Solo tok/s</th>
                                 <th class="num">Aggregate</th>
@@ -175,8 +176,10 @@ import {
                                     <span if={pr.run.id === r.id} class="b-chip">This run</span>
                                 </td>
                                 <td>
-                                    <span class={trackBadgeClass(pr.run.track)}>{trackShortLabel(pr.run.track)}</span>
-                                    <span if={pr.run.conditions !== ""} class="muted small">{" · " + conditionLabelsShort(pr.run.conditions, 3).join(", ")}</span>
+                                    <span if={pr.run.track === "custom"} class="b-pill b-track-custom">Specialized</span>
+                                    <span if={pr.run.track === "suite"} class="b-pill b-track-suite">suite-v1</span>
+                                    <span if={pr.run.track === "serving" && pr.run.conditions === ""} class="muted small">HTTP Serving</span>
+                                    {Explorer.conditionChips(pr.run.conditions, 3)}
                                 </td>
                                 <td class="small mono">
                                     <a class="b-cell-link" href={runHref(pr.run)}>{workloadLabel(pr.run.workload) + " (C=" + string(pr.run.slots) + ") · " + pr.run.quant + (pr.run.contextLen > 0 ? " · " + fmtCtxShort(pr.run.contextLen) : "")}</a>

@@ -569,12 +569,12 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   border-style: dashed;
   background: var(--surface);
 }
-.b-mcell-conds {
-  margin-top: 3px;
-  font-size: 10.5px;
-  color: var(--warn);
-  font-weight: 600;
-  line-height: 1.3;
+.b-cond-row {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
 }
 .b-mcell-model {
   font-size: 11px;
@@ -997,13 +997,14 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 }
 .b-cond-chip {
   display: inline-block;
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: 4px;
-  background: var(--warn-bg);
-  border: 1px solid var(--warn-border);
-  color: var(--warn);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-2);
   font-size: 10.5px;
   font-weight: 600;
+  line-height: 1.45;
   white-space: nowrap;
 }
 .b-cond-callout { margin-bottom: 16px; }

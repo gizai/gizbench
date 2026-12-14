@@ -15,7 +15,7 @@ import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     BenchChallenge, BenchApiToken, BenchCliAuth, BenchMeta,
     MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, validFlagReason, validSourceKind, validStatus,
-    canonicalEngineKind, inferConditions, inferTrack
+    canonicalEngineKind, isUnifiedHardware, classifyRun, RunClassification
 } from "./schema.giz";
 import {seedModels, seedEngines, seedHardware, seedRuns} from "./seed.giz";
 import {engineSpecs, matchEngineSpec} from "./engines.giz";
@@ -348,6 +348,27 @@ function engineKindFor(db: Data.Db, engineSlug: string): string {
     return "core";
 }
 
+function classifyForDb(
+    db: Data.Db, explicitTrack: string, explicitConditions: string,
+    modelSlug: string, engineSlug: string, hardwareSlug: string,
+    suiteVersion: string, command: string, kvFormat: string, draftMethod: string, notes: string, quant: string
+): RunClassification {
+    const ek = engineKindFor(db, engineSlug);
+    let paramsTotalM: i64 = 0;
+    let vramTotalMib: i64 = 0;
+    let backend = "";
+    try {
+        const m = db.from<BenchModel>().filter((it) => it.slug === modelSlug).first();
+        if (m !== undefined) { paramsTotalM = m!.paramsTotalM; }
+        const h = db.from<BenchHardware>().filter((it) => it.slug === hardwareSlug).first();
+        if (h !== undefined) { vramTotalMib = h!.vramTotalMib; backend = h!.backend; }
+    } catch { /* fall back to flag/note-only classification when dimension tables are unavailable */ }
+    return classifyRun(
+        explicitTrack, explicitConditions, ek, suiteVersion, command, kvFormat, draftMethod, notes,
+        paramsTotalM, quant, vramTotalMib, isUnifiedHardware(backend, hardwareSlug)
+    );
+}
+
 /** DB-first bootstrap: seeds the built-in catalog once per SEED_VERSION without clobbering live DB edits on later restarts. */
 export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws string {
     try {
@@ -420,14 +441,19 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
             }
             let rows: Vec<BenchRun> = [];
             for (const s of seeds) {
+                const cl = classifyForDb(
+                    db, s.track, s.conditions, s.modelSlug, s.engineSlug, s.hardwareSlug,
+                    s.suiteVersion, s.command, s.kvFormat, s.draftMethod, s.notes, s.quant
+                );
+                const normSeed: BenchRun = { ...s, track: cl.track, conditions: cl.conditions };
                 const cur = held.get(s.id);
-                if (cur === undefined) { rows.push(s); continue; }
+                if (cur === undefined) { rows.push(normSeed); continue; }
                 const c = cur!;
                 // Preserve explicit live DB catalog overrides once they already carry track metadata;
                 // backfill older pre-track catalog rows from seed taxonomy cleanly.
                 if (c.dedupHash.startsWith("catalog:") && c.track !== "") { continue; }
                 rows.push({
-                    ...s,
+                    ...normSeed,
                     status: c.status,
                     flagCount: c.flagCount,
                     moderationNote: c.moderationNote,
@@ -438,18 +464,21 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
             if (rows.length > 0) {
                 db.insertAll<BenchRun>(rows, Query.Existing.replace());
             }
-            // Backfill engineKind on any custom DB engines and track/conditions on live attested/community rows.
+            // Backfill engineKind on any custom DB engines and re-normalize track/conditions symmetrically across all live rows.
             for (const e of db.from<BenchEngine>().rows()) {
                 if (e.engineKind === "") {
                     db.from<BenchEngine>().filter((it) => it.slug === e.slug).update(() => ({ engineKind: "core" }));
                 }
             }
             for (const r of db.from<BenchRun>().rows()) {
-                if (r.track !== "") { continue; }
-                const ek = engineKindFor(db, r.engineSlug);
-                const conds = inferConditions(r.conditions, ek, r.suiteVersion, r.command, r.kvFormat);
-                const tr = inferTrack("", ek, r.suiteVersion, conds, r.command);
-                db.from<BenchRun>().filter((it) => it.id === r.id).update(() => ({ track: tr, conditions: conds }));
+                if (r.dedupHash.startsWith("seed:")) { continue; }
+                const cl = classifyForDb(
+                    db, r.track, r.conditions, r.modelSlug, r.engineSlug, r.hardwareSlug,
+                    r.suiteVersion, r.command, r.kvFormat, r.draftMethod, r.notes, r.quant
+                );
+                if (cl.track !== r.track || cl.conditions !== r.conditions) {
+                    db.from<BenchRun>().filter((it) => it.id === r.id).update(() => ({ track: cl.track, conditions: cl.conditions }));
+                }
             }
             db.insertAll<BenchMeta>([{ key: "seed_version", value: SEED_VERSION, updated: sys.time() }], Query.Existing.replace());
         }
@@ -547,12 +576,13 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
             cpuModel: cleanText(r.field("cpu_model").text(), 80), hostRamMib: r.field("host_ram_mib").integerOr(0),
             topology: cleanText(r.field("topology").text(), 120), created: ts, updated: ts
         }], Query.Existing.keep());
-        const impEk = engineKindFor(db, engineSlug);
-        const impConds = inferConditions(cleanText(r.field("conditions").text(), 200), impEk, suiteVersion, command, kvFormat);
-        const impTrack = inferTrack(cleanText(r.field("track").text(), 24), impEk, suiteVersion, impConds, command);
+        const impCl = classifyForDb(
+            db, cleanText(r.field("track").text(), 24), cleanText(r.field("conditions").text(), 200),
+            modelSlug, engineSlug, hwSlug, suiteVersion, command, kvFormat, draftMethod, notes, quant
+        );
         db.insert<BenchRun>({
             id, modelSlug, engineSlug, hardwareSlug: hwSlug, engineVersion, quant, kvFormat, draftMethod,
-            workload, suiteVersion, track: impTrack, conditions: impConds,
+            workload, suiteVersion, track: impCl.track, conditions: impCl.conditions,
             promptTokens: r.field("prompt_tokens").integerOr(0),
             cachedTokens: r.field("cached_tokens").integerOr(0),
             outputTokens: r.field("output_tokens").integerOr(0),
@@ -739,16 +769,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         autoFlagged = true;
     }
 
-    const engKind = engineKindFor(db, engineSlug);
-    const conditions = inferConditions(cleanText(raw.conditions ?? "", 200), engKind, suiteVersion, command, kvFormat);
-    const track = inferTrack(cleanText(raw.track ?? "", 24), engKind, suiteVersion, conditions, command);
-
-    const slotHash = configSlotHash(
-        submitterKey, engineSlug, engineVersion, modelSlug, hwSlug,
-        quant, kvFormat, draftMethod, workload, raw.slots, track
-    );
-
-    // Ensure dimension records exist first.
+    // Ensure dimension records exist first so physics-based classification sees exact model params and hardware VRAM.
     try {
         db.insertAll<BenchModel>([{
             slug: modelSlug, name: modelName, family: inferFamily(modelName), architecture: "Community",
@@ -770,6 +791,18 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
     } catch (e) {
         throw `Could not save catalog dimensions: ${e.message}`;
     }
+
+    const cl = classifyForDb(
+        db, cleanText(raw.track ?? "", 24), cleanText(raw.conditions ?? "", 200),
+        modelSlug, engineSlug, hwSlug, suiteVersion, command, kvFormat, draftMethod, notes, quant
+    );
+    const conditions = cl.conditions;
+    const track = cl.track;
+
+    const slotHash = configSlotHash(
+        submitterKey, engineSlug, engineVersion, modelSlug, hwSlug,
+        quant, kvFormat, draftMethod, workload, raw.slots, track
+    );
 
     // Slot-key upsert: if this submitter already submitted this exact config + engine_version + workload, update in place!
     let existing: Option<BenchRun> = undefined;
@@ -1107,14 +1140,12 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64): CatalogSyncResul
             const resolvedStatus = validStatus(statusRaw) ? statusRaw : (cur !== undefined ? cur!.status : "verified");
             const day = cleanText(item.field("measured_day").text(), 16);
             const catCmd = cleanCommand(item.field("command").text(), 400);
-            const catEk = engineKindFor(db, engineSlug);
-            const catConds = inferConditions(
-                item.get("conditions") !== undefined ? cleanText(item.field("conditions").text(), 200) : (cur !== undefined ? cur!.conditions : ""),
-                catEk, suiteVersion, catCmd, kvFormat
-            );
-            const catTrack = inferTrack(
+            const catNotes = cleanText(item.field("notes").text(), 600);
+            const catCl = classifyForDb(
+                db,
                 item.get("track") !== undefined ? cleanText(item.field("track").text(), 24) : (cur !== undefined ? cur!.track : ""),
-                catEk, suiteVersion, catConds, catCmd
+                item.get("conditions") !== undefined ? cleanText(item.field("conditions").text(), 200) : (cur !== undefined ? cur!.conditions : ""),
+                modelSlug, engineSlug, hwSlug, suiteVersion, catCmd, kvFormat, draftMethod, catNotes, quant
             );
             const rec: BenchRun = {
                 id,
@@ -1127,8 +1158,8 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64): CatalogSyncResul
                 draftMethod,
                 workload,
                 suiteVersion,
-                track: catTrack,
-                conditions: catConds,
+                track: catCl.track,
+                conditions: catCl.conditions,
                 promptTokens: Math.maxI64(0, item.field("prompt_tokens").integerOr(0)),
                 cachedTokens: Math.maxI64(0, item.field("cached_tokens").integerOr(0)),
                 outputTokens: Math.maxI64(0, item.field("output_tokens").integerOr(0)),

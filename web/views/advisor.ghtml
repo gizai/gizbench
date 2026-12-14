@@ -21,7 +21,7 @@ import {
 import {
     ModItem, Ex, statusBadgeClass, sourceBadgeClass, barPct, maxMetric,
     runHref, modelHref, engineHref, gpuHref, trackBadgeClass,
-    conditionTooltip, conditionLabelsShort, conditionOverflow, diamondPoints,
+    conditionTooltip, diamondPoints,
     filterHref, patchFilter, resetHref, revsHref, hasActiveFilters,
     useCaseOptions, provenanceBadgeClass, provenanceBadgeLabel,
     modelNameForSlug, osOptions, backendOptions, vramBudgets,
@@ -101,7 +101,7 @@ import * as Explorer from "./explorer.ghtml";
                                 <h3><a class="b-cell-link" href={entityHref("engine", c.engine.slug)}>{c.engine.name}</a></h3>
                                 <span if={c.lineage !== ""} class="b-lineage-tag">{c.lineage}</span>
                                 <span if={c.recommended} class="b-pill b-verified">Recommended</span>
-                                <span if={!isComparableTrack(c.bestTrack)} class={trackBadgeClass(c.bestTrack)}>{trackShortLabel(c.bestTrack)}</span>
+                                <span if={c.bestTrack === "custom"} class="b-pill b-track-custom">Specialized</span>
                                 <span class="b-pill b-src-internal">{plural(c.totalCount, "run")}</span>
                             </div>
                             <p class="muted small">{c.engine.runtimeStack !== "" ? c.engine.runtimeStack : c.engine.license}</p>
@@ -112,10 +112,7 @@ import * as Explorer from "./explorer.ghtml";
                         </div>
                     </div>
 
-                    <div if={c.bestConditions !== ""} class="b-subline b-adv-conds" title={conditionTooltip(c.bestConditions)}>
-                        <span each={cl of conditionLabelsShort(c.bestConditions, 4)} class="b-cond-chip">{cl}</span>
-                        <span if={conditionOverflow(c.bestConditions, 4) > 0} class="b-cond-chip">{"+" + string(conditionOverflow(c.bestConditions, 4))}</span>
-                    </div>
+                    <div if={c.bestConditions !== ""} class="b-adv-conds">{Explorer.conditionChips(c.bestConditions, 4)}</div>
 
                     <div class="b-adv-bars">
                         <div>

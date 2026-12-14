@@ -21,7 +21,7 @@ import {
 import {
     ModItem, Ex, statusBadgeClass, sourceBadgeClass, barPct, maxMetric,
     runHref, modelHref, engineHref, gpuHref, trackBadgeClass,
-    conditionTooltip, conditionLabelsShort, conditionOverflow, diamondPoints,
+    conditionTooltip, diamondPoints,
     filterHref, patchFilter, resetHref, revsHref, hasActiveFilters,
     useCaseOptions, provenanceBadgeClass, provenanceBadgeLabel,
     modelNameForSlug, osOptions, backendOptions, vramBudgets,

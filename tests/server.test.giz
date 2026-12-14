@@ -524,8 +524,12 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         expect(paretoHtml.includes("b-pareto-svg")).toBe(true);
         expect(paretoHtml.includes("Pareto Frontier Points")).toBe(true);
 
-        // Symmetric flag disclosure: --no-vision automatically tags text-only on any engine.
-        const noVisRun = Store.submit(ctx.db, {
+        // Symmetric flag + VRAM physics disclosure:
+        // - GizStack RTX PRO 6000 (96 GB, 100% VRAM resident) gets text-only ONLY (NO ram-offload).
+        // - GizStack RTX 5090 (32 GB running 180B Qwen3.8-Flash-Next) gets text-only AND ram-offload automatically!
+        // - Basalt RTX 5090 (cur-ba-q38fn-5090-json) gets BOTH in-process AND ram-offload!
+        // - DFlash 2 runs symmetrically get ext-drafter across all engines!
+        const noVisPro = Store.submit(ctx.db, {
             modelName: "Qwen3.8-Flash-Next", modelHfRepo: "", engineName: "GizStack", engineVersion: "test-1",
             quant: "NVFP4", kvFormat: "Q8", draftMethod: "MTP", os: "Linux", osVersion: "", backend: "CUDA",
             gpuVendor: "NVIDIA", gpuModel: "NVIDIA RTX PRO 6000 Blackwell Server Edition", gpuArch: "sm_120",
@@ -533,11 +537,43 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
             workload: "solo-code", suiteVersion: "suite-v1", promptTokens: 64, cachedTokens: 0, outputTokens: 256,
             contextLen: 65536, slots: 1, decodeSolo: 255.0, decodeAgg: 255.0, prefillTps: 0.0, ttftMs: 50,
             watts: 300, tokPerW: 0.8, exactPass: 1, vramUsedMib: 90000, ramUsedMib: 0,
-            command: "giz serve model --no-vision --kv 8", notes: "test", submitter: "@test", submitterId: "github:55",
+            command: "giz serve model --no-vision --kv 8", notes: "100% VRAM resident", submitter: "@test", submitterId: "github:55",
             submitterAvatar: "", sourceKind: "cli", sourceLabel: "", sourceUrl: "", attested: true, measuredDay: "2026-12-14", verified: true
         }, sys.time(), true);
-        expect(noVisRun.run.track).toBe("suite");
-        expect(noVisRun.run.conditions.includes("text-only")).toBe(true);
+        expect(noVisPro.run.track).toBe("suite");
+        expect(noVisPro.run.conditions.includes("text-only")).toBe(true);
+        expect(noVisPro.run.conditions.includes("ram-offload")).toBe(false);
+
+        const noVis5090 = Store.submit(ctx.db, {
+            modelName: "Qwen3.8-Flash-Next", modelHfRepo: "", engineName: "GizStack", engineVersion: "test-1",
+            quant: "NVFP4", kvFormat: "Q4", draftMethod: "none", os: "Linux", osVersion: "", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5090", gpuArch: "sm_120",
+            gpuCount: 1, vramPerGpuMib: 32607, cpuModel: "", hostRamMib: 0, topology: "",
+            workload: "parallel-4x", suiteVersion: "suite-v1", promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 32768, slots: 4, decodeSolo: 23.0, decodeAgg: 91.1, prefillTps: 0.0, ttftMs: 120,
+            watts: 190, tokPerW: 0.5, exactPass: 1, vramUsedMib: 30854, ramUsedMib: 0,
+            command: "giz serve model --no-vision --kv 4", notes: "194/513 hot experts in VRAM and 319 in pinned host RAM", submitter: "@test", submitterId: "github:55",
+            submitterAvatar: "", sourceKind: "cli", sourceLabel: "", sourceUrl: "", attested: true, measuredDay: "2026-12-14", verified: true
+        }, sys.time(), true);
+        expect(noVis5090.run.track).toBe("suite");
+        expect(noVis5090.run.conditions.includes("text-only")).toBe(true);
+        expect(noVis5090.run.conditions.includes("ram-offload")).toBe(true);
+
+        const snapCheck = Query.loadSnapshot(ctx.db);
+        const ba5090 = snapCheck.runs.filter(r => r.id === "cur-ba-q38fn-5090-json")[0];
+        expect(ba5090.conditions).toBe("in-process,ram-offload");
+        const giQ4 = snapCheck.runs.filter(r => r.id === "seed-gi-q4-5090-3597-solo-json")[0];
+        expect(giQ4.conditions.includes("ext-drafter")).toBe(true);
+        expect(giQ4.conditions.includes("ram-offload")).toBe(false);
+        const gi4070 = snapCheck.runs.filter(r => r.id === "seed-gi-q4-4070tis-solo")[0];
+        expect(gi4070.conditions.includes("ram-offload")).toBe(true);
+
+        // Matrix uses unified .b-cond-chip styling for In-Process, RAM Offload, and Text-Only (no special-case b-track-kernel pill!).
+        const matHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=qwen3.8-flash-next", [], b"")).body);
+        expect(matHtml.includes("b-track-kernel")).toBe(false);
+        expect(matHtml.includes("b-cond-chip\">In-Process</span>")).toBe(true);
+        expect(matHtml.includes("b-cond-chip\">RAM Offload</span>")).toBe(true);
+        expect(matHtml.includes("b-cond-chip\">Text-Only</span>")).toBe(true);
 
         // Entity pages carry their own facts and keep their filters on their own path.
         const eng = string(WebHttp.handleRequest(ctx, Request("GET", "/engines/llama.cpp", [], b"")).body);

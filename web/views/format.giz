@@ -79,12 +79,12 @@ export function conditionTooltip(raw: string): string {
     return cs.map(c => `${conditionLabel(c)}: ${conditionSummary(c)}`).join(" | ");
 }
 
-export function conditionLabelsShort(raw: string, maxItems: i64): Vec<string> {
+export function conditionIdsShort(raw: string, maxItems: i64): Vec<string> {
     const cs = parseConditions(raw);
     let out: Vec<string> = [];
     for (const i of range(0, cs.length)) {
         if (i >= maxItems) { break; }
-        out.push(conditionLabel(cs[i]));
+        out.push(cs[i]);
     }
     return out;
 }

@@ -21,7 +21,7 @@ import {
 import {
     ModItem, Ex, statusBadgeClass, sourceBadgeClass, barPct, maxMetric,
     runHref, modelHref, engineHref, gpuHref, trackBadgeClass,
-    conditionTooltip, conditionLabelsShort, conditionOverflow, diamondPoints,
+    conditionTooltip, conditionIdsShort, conditionOverflow, diamondPoints,
     filterHref, patchFilter, resetHref, revsHref, hasActiveFilters,
     useCaseOptions, provenanceBadgeClass, provenanceBadgeLabel,
     modelNameForSlug, osOptions, backendOptions, vramBudgets,
@@ -29,6 +29,14 @@ import {
     formatTokensTriple, displaySourceText, plural, coverage, indexLede
 } from "./format.giz";
 </script>
+
+<!-- Shared: unified condition disclosure chips used identically across Matrix, Runs Table, Pareto, Advisor, and Peers -->
+<template fn="conditionChips(raw: string, maxItems: i64)" export>
+    <div if={raw !== ""} class="b-cond-row" title={conditionTooltip(raw)}>
+        <span each={cid of conditionIdsShort(raw, maxItems)} class="b-cond-chip">{conditionLabel(cid)}</span>
+        <span if={conditionOverflow(raw, maxItems) > 0} class="b-cond-chip">{"+" + string(conditionOverflow(raw, maxItems))}</span>
+    </div>
+</template>
 
 <!-- Shared: engine strengths and trade-offs (engine pages and Advisor cards) -->
 <template fn="tradeoffs(pros: Vec<string>, cons: Vec<string>)" export>
@@ -238,9 +246,9 @@ import {
                                 <a if={cell.hasRun} href={"/runs/" + cell.runId} title={conditionTooltip(cell.conditions)} class={cell.isBest ? "b-mcell b-mcell-best" : (cell.track === "custom" ? "b-mcell b-mcell-nonstd" : "b-mcell")}>
                                     <div class="b-mcell-top">
                                         <span class="b-mcell-val">{cellPrimaryValue(cell, matrix.metricKind)}</span>
-                                        <span if={cell.isBest || !isComparableTrack(cell.track)} class="b-mcell-pills">
+                                        <span if={cell.isBest || cell.track === "custom"} class="b-mcell-pills">
                                             <span if={cell.isBest} class="b-pill b-verified">Best</span>
-                                            <span if={!isComparableTrack(cell.track)} class={trackBadgeClass(cell.track)}>{trackShortLabel(cell.track)}</span>
+                                            <span if={cell.track === "custom"} class="b-pill b-track-custom">Specialized</span>
                                         </span>
                                     </div>
                                     <div if={f.model === "" && cell.modelName !== ""} class="b-mcell-model">{cell.modelName}</div>
@@ -248,9 +256,7 @@ import {
                                         {workloadLabel(cell.workload) + " · " + cell.quant + (cell.contextLen > 0 ? " · " + fmtCtxShort(cell.contextLen) : "")}
                                         {matrix.metricKind === "newest" && cell.measuredDay !== "" ? " · " + cell.measuredDay : (cell.tokPerWX10 > 0 ? " · " + fmtTokPerW(cell.tokPerWX10) : "")}
                                     </div>
-                                    <div if={cell.conditions !== "" && cell.conditions !== "in-process"} class="b-mcell-conds">
-                                        {conditionLabelsShort(cell.conditions, 2).join(" · ") + (conditionOverflow(cell.conditions, 2) > 0 ? " +" + string(conditionOverflow(cell.conditions, 2)) : "")}
-                                    </div>
+                                    {conditionChips(cell.conditions, 3)}
                                     <div if={cell.pct > 0 && mr.populatedCount >= 2 && (f.bestMode === "all" || isStandardRankTrack(cell.track))} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(cell.pct) + "%"}></span></div>
                                 </a>
                                 <div if={!cell.hasRun} class="b-mcell-empty">—</div>
@@ -331,7 +337,7 @@ import {
                                     <th>Workload &amp; Config</th>
                                     <th class="num">Per-User (tok/s)</th>
                                     <th class="num">Aggregate (tok/s)</th>
-                                    <th>Track</th>
+                                    <th>Conditions</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -341,7 +347,12 @@ import {
                                     <td class="small mono"><a class="b-cell-link" href={"/runs/" + fp.runId}>{fp.workloadLabel + " (C=" + string(fp.slots) + ") · " + fp.quant + (fp.contextLen > 0 ? " · " + fmtCtxShort(fp.contextLen) : "")}</a></td>
                                     <td class="num mono"><strong><a class="b-metric-link" href={"/runs/" + fp.runId}>{fmtTpsShort(fp.soloX10)}</a></strong></td>
                                     <td class="num mono"><strong><a class="b-metric-link" href={"/runs/" + fp.runId}>{fmtTpsShort(fp.aggX10)}</a></strong></td>
-                                    <td><span class={trackBadgeClass(fp.track)}>{trackShortLabel(fp.track)}</span></td>
+                                    <td>
+                                        <span if={fp.track === "custom"} class="b-pill b-track-custom">Specialized</span>
+                                        <span if={fp.track === "suite"} class="b-pill b-track-suite">suite-v1</span>
+                                        <span if={fp.track === "serving" && fp.conditions === ""} class="muted small">HTTP Serving</span>
+                                        {conditionChips(fp.conditions, 3)}
+                                    </td>
                                 </tr>
                             </tbody>
                         </table>
@@ -386,12 +397,9 @@ import {
                                     <span if={r.run.kvFormat !== "" && r.run.kvFormat !== "auto"} class="b-chip">{"KV " + r.run.kvFormat}</span>
                                     <span if={r.run.draftMethod !== "" && r.run.draftMethod !== "none" && r.run.draftMethod !== "auto"} class="b-chip">{r.run.draftMethod}</span>
                                     <a if={r.run.exactPass > 0} class="b-pill b-exact b-pill-link" href={patchFilter(x, "exact", "1")} data-keep-scroll="" title="Filter exact-pass runs">Exact</a>
-                                    <a if={!isComparableTrack(r.run.track)} class={trackBadgeClass(r.run.track) + " b-pill-link"} href={patchFilter(x, "track", r.run.track)} data-keep-scroll="" title={conditionTooltip(r.run.conditions)}>{trackShortLabel(r.run.track)}</a>
+                                    <a if={r.run.track === "custom"} class="b-pill b-track-custom b-pill-link" href={patchFilter(x, "track", "custom")} data-keep-scroll="" title={conditionTooltip(r.run.conditions)}>Specialized</a>
                                 </div>
-                                <div if={r.run.conditions !== ""} class="b-subline" title={conditionTooltip(r.run.conditions)}>
-                                    <span each={cl of conditionLabelsShort(r.run.conditions, 3)} class="b-cond-chip">{cl}</span>
-                                    <span if={conditionOverflow(r.run.conditions, 3) > 0} class="b-cond-chip">{"+" + string(conditionOverflow(r.run.conditions, 3))}</span>
-                                </div>
+                                {conditionChips(r.run.conditions, 3)}
                             </td>
                             <td class="c-engine">
                                 <a href={engineHref(r)} class="b-eng-name b-cell-link">{r.engine.name}</a>
