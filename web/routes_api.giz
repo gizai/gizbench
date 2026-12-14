@@ -14,8 +14,9 @@ import * as Attest from "./attest.giz";
 import * as Input from "./input.giz";
 import {
     AppContext, AppRoute, MAX_BODY_BYTES, RENDER_CACHE_SECONDS,
+    API_CORS_ORIGIN, API_CORS_METHODS, API_CORS_HEADERS,
     getSnapshot, bumpDataVersion, errJson, noStoreJson, cacheableJson,
-    clientHash, throttle, requireAdminApi
+    clientHash, throttle, requireAdminApi, sessionOf
 } from "./context.giz";
 
 type GithubTokenBody = { github_token: string; };
@@ -34,12 +35,12 @@ type MetaWire = {
 type ReceiptItemWire = { workload: string; id: string; status: string; updated: bool; auto_flagged: bool; url: string; };
 
 function handleAttestedSubmission(ctx: AppContext, request: Request, defaultSource: string): Response {
-    const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-    const admin = Auth.isAdmin(ctx.auth, request, user);
+    const s = sessionOf(ctx, request);
+    const user = s.user;
     if (!throttle(ctx, request, "sub", 60, 300)) {
         return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many submissions. Try again later.");
     }
-    if (user === undefined && !admin) {
+    if (user === undefined && !s.admin) {
         return errJson(Http.STATUS_UNAUTHORIZED, "GitHub authentication is required to submit benchmarks. Run `gizbench login` or sign in with GitHub on bench.gizstack.com.");
     }
     if (request.body.length > MAX_BODY_BYTES) {
@@ -111,7 +112,7 @@ function handleAttestedSubmission(ctx: AppContext, request: Request, defaultSour
 
 function cachedApiReads(cache: Server.RenderCache<AppContext>): Vec<AppRoute> {
     return cache.routes(Server.withGzip<AppContext>([
-        Server.get<AppContext>("/summary", (ctx, _r, _p) => cacheableJson(Query.inferenceSummaryWire(ctx.db))),
+        Server.get<AppContext>("/summary", (ctx, _r, _p) => cacheableJson(Query.inferenceSummaryWireFrom(getSnapshot(ctx)))),
         Server.get<AppContext>("/runs", (ctx, request, _p) => {
             const snap = getSnapshot(ctx);
             const q = Server.queryOf(request);
@@ -143,17 +144,8 @@ function cachedApiReads(cache: Server.RenderCache<AppContext>): Vec<AppRoute> {
         }),
         Server.get<AppContext>("/advisor", (ctx, request, _p) => {
             const snap = getSnapshot(ctx);
-            const q = Server.queryOf(request);
-            const rawModel = q.get("model").trim();
-            const model = rawModel === "all" ? "" : rawModel;
-            const rawUc = q.get("use_case").trim().toLowerCase();
-            const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
-            const rawTr = q.get("track").trim().toLowerCase();
-            const advTrack = rawTr === "all" ? "all" : (rawTr === "comparable" || rawTr === "suite" ? rawTr : "standard");
-            const cards = Query.advise(
-                snap, model, q.get("gpu").trim(), Input.parseI64Or(q.get("vram"), 0),
-                q.get("os").trim(), q.get("backend").trim(), useCase, advTrack
-            );
+            const a = Input.advisorQueryFrom(Server.queryOf(request), "");
+            const cards = Query.advise(snap, a.model, a.gpu, a.vram, a.os, a.backend, a.useCase, a.track);
             return cacheableJson({ count: cards.length, recommendations: cards.map(Query.advisorCardWire) });
         })
     ]), RENDER_CACHE_SECONDS, ["catalog"]);
@@ -202,11 +194,10 @@ function authAndSubmissionApi(): Vec<AppRoute> {
         Server.post<AppContext>("/runs", (ctx, request, _p) => handleAttestedSubmission(ctx, request, "cli")),
         Server.get<AppContext>("/runs/{id}", (ctx, request, params) => {
             const runId = params.get("id");
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            const admin = Auth.isAdmin(ctx.auth, request, user);
+            const s = sessionOf(ctx, request);
             const snap = getSnapshot(ctx);
             for (const r of snap.runs) {
-                if (r.id === runId && (r.status !== "removed" || admin)) {
+                if (r.id === runId && (r.status !== "removed" || s.admin)) {
                     return noStoreJson(Query.runWire(Query.hydrate(snap, r)));
                 }
             }
@@ -285,6 +276,6 @@ export function apiRoutes(cache: Server.RenderCache<AppContext>): Vec<AppRoute> 
             "/api/v1",
             cachedApiReads(cache).concat(authAndSubmissionApi()).concat(sameOriginApi).concat(adminApiRoutes())
         ),
-        "*", "GET, POST, OPTIONS", "content-type, authorization"
+        API_CORS_ORIGIN, API_CORS_METHODS, API_CORS_HEADERS
     );
 }

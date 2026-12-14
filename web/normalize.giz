@@ -3,7 +3,9 @@
 
 // Canonicalization, text hygiene, slot-key hashing, and physics-aware run classification helpers
 // shared by the benchmark store and catalog loader.
+import * as Model from "@giz/model/model";
 import * as Data from "@giz/model/data";
+import * as Query from "@giz/model/query";
 import * as Security from "gizlang/security";
 import {
     BenchModel, BenchEngine, BenchHardware,
@@ -225,6 +227,21 @@ export function toX10(v: f64): i64 {
 
 export function validFloat(v: f64, maxVal: f64): bool {
     return v >= 0.0 && v <= maxVal;
+}
+
+export function resolveTokPerWX10(tokPerW: f64, watts: i64, aggX10: i64): i64 {
+    const explicit = toX10(tokPerW);
+    if (explicit > 0) { return explicit; }
+    if (watts > 0 && aggX10 > 0) { return i64(Math.round(f64(aggX10) / f64(watts))); }
+    return 0;
+}
+
+export function ensureDimensionStubs(
+    db: Data.Db, model: BenchModel, engine: BenchEngine, hw: BenchHardware
+): void throws Model.Rejection {
+    db.insertAll<BenchModel>([model], Query.Existing.keep());
+    db.insertAll<BenchEngine>([engine], Query.Existing.keep());
+    db.insertAll<BenchHardware>([hw], Query.Existing.keep());
 }
 
 /** Natural slot key for same-submitter, same-config, same-engine-version upsert.

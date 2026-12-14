@@ -13,7 +13,8 @@
 import * as Http from "gizlang/http";
 import {Json} from "gizlang/json";
 import {matchEngineSpec, engineDisplayName} from "../common/engines.giz";
-import {requestJson, trimTrailingSlash} from "../common/http_client.giz";
+import {trimTrailingSlash} from "../web/schema.giz";
+import {requestJson} from "../common/http_client.giz";
 
 export type DiscoveredTarget = {
     model: string;

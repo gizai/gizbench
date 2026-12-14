@@ -16,15 +16,6 @@ export type HttpReply = {
     body: bytes;
 };
 
-/** Removes trailing slashes from a base URL while preserving a single "/" if given. */
-export function trimTrailingSlash(url: string): string {
-    let out = url.trim();
-    while (out.endsWith("/") && out.byteLength > 1) {
-        out = out.byteSlice(0, out.byteLength - 1);
-    }
-    return out;
-}
-
 /** Performs an HTTP/HTTPS request to `fullUrl` via standard `Tls.fetchUrl` and reads up to `maxBytes`.
  * Throws a descriptive string on URL parse, connection, TLS, or body read failure. */
 export function requestUrl(

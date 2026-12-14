@@ -20,7 +20,7 @@ import {
     cleanText, cleanCommand, slugify, isoDay,
     canonicalOs, canonicalBackend, canonicalVendor,
     canonicalEngineSlug, canonicalModelSlug, canonicalHardwareSlug,
-    inferFamily, toX10, validFloat, configSlotHash, classifyForDb
+    inferFamily, toX10, validFloat, resolveTokPerWX10, ensureDimensionStubs, configSlotHash, classifyForDb
 } from "./normalize.giz";
 import {applyBuiltinCatalog} from "./seed.giz";
 
@@ -199,10 +199,7 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
     const prefillX10 = toX10(preVal);
     const ttftMs = Math.maxI64(0, r.field("ttft_ms").integerOr(0));
     const watts = Math.maxI64(0, r.field("watts").integerOr(0));
-    let tokPerWX10 = toX10(r.field("tok_per_w").numberOr(0.0));
-    if (tokPerWX10 === 0 && watts > 0 && aggX10 > 0) {
-        tokPerWX10 = i64(Math.round(f64(aggX10) / f64(watts)));
-    }
+    const tokPerWX10 = resolveTokPerWX10(r.field("tok_per_w").numberOr(0.0), watts, aggX10);
     const exactPass = r.field("exact_pass").integerOr(0);
 
     const id = existingIdRaw !== ""
@@ -228,22 +225,20 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
     try {
         const exists = db.from<BenchRun>().filter((it) => it.id === id).first();
         if (exists !== undefined) { return 0; }
-        db.insertAll<BenchModel>([{
+        ensureDimensionStubs(db, {
             slug: modelSlug, name: modelRaw, family: cleanText(r.field("model_family").text(), 32) !== "" ? cleanText(r.field("model_family").text(), 32) : inferFamily(modelRaw),
             architecture: "Unknown", paramsTotalM: 0, paramsActiveM: 0, hfRepo,
             contextMax: r.field("context_len").integerOr(0), notes: "Imported benchmark model.", created: ts, updated: ts
-        }], Query.Existing.keep());
-        db.insertAll<BenchEngine>([{
+        }, {
             slug: engineSlug, name: engineName, license: "Unknown", website: "",
             runtimeStack: "Imported engine", backends: backend, osList: os,
             pros: "", cons: "", installCmd: "", engineKind: "core", baseEngine: "", created: ts, updated: ts
-        }], Query.Existing.keep());
-        db.insertAll<BenchHardware>([{
+        }, {
             slug: hwSlug, os, osVersion: cleanText(r.field("os_version").text(), 48), backend,
             gpuVendor: vendor, gpuModel: gpu, gpuArch, gpuCount, vramPerGpuMib: vramPerMib, vramTotalMib,
             cpuModel: cleanText(r.field("cpu_model").text(), 80), hostRamMib: r.field("host_ram_mib").integerOr(0),
             topology: cleanText(r.field("topology").text(), 120), created: ts, updated: ts
-        }], Query.Existing.keep());
+        });
         const impCl = classifyForDb(
             db, cleanText(r.field("track").text(), 24), cleanText(r.field("conditions").text(), 200),
             modelSlug, engineSlug, hwSlug, suiteVersion, command, kvFormat, draftMethod, notes, quant
@@ -413,10 +408,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
     const soloX10 = toX10(checked.solo);
     const aggX10 = toX10(checked.agg);
     const prefillX10 = toX10(raw.prefillTps);
-    let tokPerWX10 = toX10(raw.tokPerW);
-    if (tokPerWX10 === 0 && raw.watts > 0 && aggX10 > 0) {
-        tokPerWX10 = i64(Math.round(f64(aggX10) / f64(raw.watts)));
-    }
+    const tokPerWX10 = resolveTokPerWX10(raw.tokPerW, raw.watts, aggX10);
     const exactPass: i64 = raw.exactPass > 0 ? 1 : (raw.exactPass < 0 ? -1 : 0);
     const submitter = cleanText(raw.submitter, 60);
     const submitterId = cleanText(raw.submitterId, 120);
@@ -439,23 +431,21 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
 
     // Ensure dimension records exist first so physics-based classification sees exact model params and hardware VRAM.
     try {
-        db.insertAll<BenchModel>([{
+        ensureDimensionStubs(db, {
             slug: modelSlug, name: modelName, family: inferFamily(modelName), architecture: "Community",
             paramsTotalM: 0, paramsActiveM: 0, hfRepo, contextMax: raw.contextLen, notes: "",
             created: now, updated: now
-        }], Query.Existing.keep());
-        db.insertAll<BenchEngine>([{
+        }, {
             slug: engineSlug, name: engineName, license: "Unknown", website: "",
             runtimeStack: "Submitted engine", backends: backend, osList: os,
             pros: "", cons: "", installCmd: "", engineKind: "core", baseEngine: "", created: now, updated: now
-        }], Query.Existing.keep());
-        db.insertAll<BenchHardware>([{
+        }, {
             slug: hwSlug, os, osVersion: cleanText(raw.osVersion, 48), backend, gpuVendor: vendor,
             gpuModel, gpuArch: cleanText(raw.gpuArch, 32), gpuCount: raw.gpuCount,
             vramPerGpuMib: raw.vramPerGpuMib, vramTotalMib: raw.vramPerGpuMib * raw.gpuCount,
             cpuModel: cleanText(raw.cpuModel, 80), hostRamMib: raw.hostRamMib,
             topology: cleanText(raw.topology, 120), created: now, updated: now
-        }], Query.Existing.keep());
+        });
     } catch (e) {
         throw `Could not save catalog dimensions: ${e.message}`;
     }

@@ -104,6 +104,38 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Query.Filter {
     };
 }
 
+export type AdvisorQuery = {
+    model: string;
+    gpu: string;
+    vram: i64;
+    os: string;
+    backend: string;
+    useCase: string;
+    track: string;
+};
+
+/** Single canonical parser for both HTML `/advisor` and REST `/api/v1/advisor` query parameters. */
+export function advisorQueryFrom(q: Http.Params, defaultModel: string): AdvisorQuery {
+    const rawModel = q.get("model").trim();
+    const explicitModel = hasQueryKey(q, "model");
+    const model = (rawModel === "all" || (explicitModel && rawModel === ""))
+        ? ""
+        : (rawModel !== "" ? rawModel : defaultModel);
+    const rawUc = q.get("use_case").trim().toLowerCase();
+    const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
+    const rawTr = q.get("track").trim().toLowerCase();
+    const track = rawTr === "all" ? "all" : (rawTr === "comparable" || rawTr === "suite" ? rawTr : "standard");
+    return {
+        model,
+        gpu: q.get("gpu").trim(),
+        vram: parseI64Or(q.get("vram"), 0),
+        os: q.get("os").trim(),
+        backend: q.get("backend").trim(),
+        useCase,
+        track
+    };
+}
+
 export function submitInputFromJson(
     root: Json, item: Json, defaultSource: string, defaultVerified: bool,
     user: Option<User>, attested: bool, exactOverride: i64

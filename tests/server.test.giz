@@ -785,11 +785,29 @@ test("Gzip response compression, RenderCache 304 ETag, version invalidation, and
         expect(flagRes.status).toBe(200);
         expect(ctx.dataVersion.load() > verBefore).toBe(true);
 
-        // 3. Automatic 204 CORS OPTIONS preflight via Server.withCors.
+        // 3. Automatic 204 CORS OPTIONS preflight via Server.withCors + CORS headers on API 404/405.
         const opt = WebHttp.handleRequest(ctx, Request("OPTIONS", "/api/v1/runs", [], b""));
         expect(opt.status).toBe(204);
         expect(Http.header(opt.headers, "access-control-allow-origin") ?? "").toBe("*");
         expect(Http.header(opt.headers, "access-control-max-age") ?? "").toBe("86400");
+
+        const api404 = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/does-not-exist", [], b""));
+        expect(api404.status).toBe(404);
+        expect(Http.header(api404.headers, "access-control-allow-origin") ?? "").toBe("*");
+
+        const api405 = WebHttp.handleRequest(ctx, Request("DELETE", "/api/v1/runs", [], b""));
+        expect(api405.status).toBe(405);
+        expect(Http.header(api405.headers, "access-control-allow-origin") ?? "").toBe("*");
+
+        // 4. Snapshot-backed /api/v1/summary & unified advisor query parsing across SSR and API.
+        const sumRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/summary", [], b""));
+        expect(sumRes.status).toBe(200);
+        expect(JsonMod.parseBytes(sumRes.body)!.field("count").integer() > 0).toBe(true);
+        const advApi = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/advisor?model=qwen4-35b-a3b&use_case=solo", [], b""));
+        expect(advApi.status).toBe(200);
+        expect(JsonMod.parseBytes(advApi.body)!.field("count").integer() > 0).toBe(true);
+        const advPage = WebHttp.handleRequest(ctx, Request("GET", "/advisor?model=qwen4-35b-a3b&use_case=solo", [], b""));
+        expect(advPage.status).toBe(200);
     } finally {
         cleanupDb(dbPath);
     }

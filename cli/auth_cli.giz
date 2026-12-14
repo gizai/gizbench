@@ -4,12 +4,10 @@
 // CLI GitHub authentication manager (`gizbench login`, `gizbench whoami`, `gizbench logout`).
 // Persists revocable personal `gb_*` tokens bound to the user's verified GitHub account in `~/.config/gizbench/auth.json`.
 import * as Http from "gizlang/http";
-import {Header} from "gizlang/http";
 import * as Task from "gizlang/task";
 import * as JsonMod from "gizlang/json";
-import {Json} from "gizlang/json";
-import {USER_AGENT, trimTrailingSlash} from "../web/schema.giz";
-import {requestUrl} from "../common/http_client.giz";
+import {trimTrailingSlash} from "../web/schema.giz";
+import {requestJson} from "../common/http_client.giz";
 
 export type SavedAuth = {
     endpoint: string;
@@ -18,8 +16,6 @@ export type SavedAuth = {
     name: string;
     avatarUrl: string;
 };
-
-function trimSlash(url: string): string { return trimTrailingSlash(url); }
 
 export function authFilePath(): string {
     const xdg = (sys.environment("XDG_CONFIG_HOME") ?? "").trim();
@@ -39,7 +35,7 @@ export function loadSavedAuth(): Option<SavedAuth> {
     const token = j.field("token").text().trim();
     if (token === "") { return undefined; }
     return {
-        endpoint: trimSlash(j.field("endpoint").text()),
+        endpoint: trimTrailingSlash(j.field("endpoint").text()),
         token,
         login: j.field("login").text().trim(),
         name: j.field("name").text().trim(),
@@ -59,13 +55,13 @@ export function saveAuth(a: SavedAuth): void throws string {
         void(sys.changeMode(dir, 448).maybe()); // 0o700
     }
     const content = JsonMod.encodeIndented({
-        endpoint: trimSlash(a.endpoint),
+        endpoint: trimTrailingSlash(a.endpoint),
         token: a.token,
         login: a.login,
         name: a.name,
         avatar_url: a.avatarUrl
     }, 2).valueOr(JSON.stringify({
-        endpoint: trimSlash(a.endpoint),
+        endpoint: trimTrailingSlash(a.endpoint),
         token: a.token,
         login: a.login,
         name: a.name,
@@ -94,22 +90,11 @@ export function clearSavedAuth(): void {
     }
 }
 
-function apiCall(fullUrl: string, method: string, headers: Vec<Header>, body: bytes): { status: i64; json: Option<Json>; raw: string; } throws string {
-    const rep = requestUrl(method, fullUrl, headers, body, 131072);
-    const raw = string(rep.body);
-    return { status: rep.status, json: JsonMod.parse(raw).maybe(), raw };
-}
-
 /** Exchanges a GitHub access token (e.g. from `gh auth token` or a GitHub PAT with `read:user`) for a revocable GizBench `gb_*` token. */
 export function loginWithGithubToken(endpoint: string, ghToken: string): SavedAuth throws string {
-    const base = trimSlash(endpoint);
+    const base = trimTrailingSlash(endpoint);
     const body = utf8(JSON.stringify({ github_token: ghToken.trim() }));
-    const res = apiCall(
-        `${base}/api/v1/auth/github-token`,
-        "POST",
-        [Header("content-type", "application/json"), Header("accept", "application/json"), Header("user-agent", USER_AGENT)],
-        body
-    );
+    const res = requestJson("POST", `${base}/api/v1/auth/github-token`, "", body, 131072);
     if (res.status < 200 || res.status >= 300 || res.json === undefined) {
         const msg = res.json !== undefined && res.json!.field("error").text() !== "" ? res.json!.field("error").text() : `HTTP ${res.status}`;
         throw `GitHub token authentication failed: ${msg}`;
@@ -151,13 +136,8 @@ export function loginViaGhCli(endpoint: string): SavedAuth throws string {
 
 /** Runs browser-mediated GitHub OAuth CLI login (`gizbench login`). */
 export function loginViaBrowser(endpoint: string): SavedAuth throws string {
-    const base = trimSlash(endpoint);
-    const startRes = apiCall(
-        `${base}/api/v1/auth/cli/start`,
-        "POST",
-        [Header("accept", "application/json"), Header("user-agent", USER_AGENT)],
-        b""
-    );
+    const base = trimTrailingSlash(endpoint);
+    const startRes = requestJson("POST", `${base}/api/v1/auth/cli/start`, "", b"", 131072);
     if (startRes.status < 200 || startRes.status >= 300 || startRes.json === undefined) {
         const msg = startRes.json !== undefined && startRes.json!.field("error").text() !== "" ? startRes.json!.field("error").text() : `HTTP ${startRes.status}`;
         throw `Could not start CLI login: ${msg}`;
@@ -181,12 +161,7 @@ export function loginViaBrowser(endpoint: string): SavedAuth throws string {
     const deadline = sys.time() + expiresSec * 1000;
     while (sys.time() < deadline) {
         Task.sleep(2000);
-        const pollRes = apiCall(
-            `${base}/api/v1/auth/cli/poll?code=${Http.encode(deviceCode)}`,
-            "GET",
-            [Header("accept", "application/json"), Header("user-agent", USER_AGENT)],
-            b""
-        );
+        const pollRes = requestJson("GET", `${base}/api/v1/auth/cli/poll?code=${Http.encode(deviceCode)}`, "", b"", 131072);
         if (pollRes.json === undefined) { continue; }
         const pj = pollRes.json!;
         const st = pj.field("status").text().trim();
@@ -214,12 +189,7 @@ export function logout(): bool {
     const s = saved!;
     if (s.endpoint !== "" && s.token !== "") {
         try {
-            void(apiCall(
-                `${s.endpoint}/api/v1/auth/revoke`,
-                "POST",
-                [Header("authorization", `Bearer ${s.token}`), Header("accept", "application/json"), Header("user-agent", USER_AGENT)],
-                b""
-            ));
+            void(requestJson("POST", `${s.endpoint}/api/v1/auth/revoke`, s.token, b"", 131072));
         } catch (why) {
             sys.printError(`Warning: could not revoke token on ${s.endpoint} (removed locally): ${why}`);
         }

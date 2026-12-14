@@ -17,10 +17,14 @@ import * as PagesView from "./views/pages.ghtml";
 export const MAX_BODY_BYTES: i64 = 131072;
 export const RENDER_CACHE_BYTES: i64 = 16 * 1024 * 1024;
 export const RENDER_CACHE_SECONDS: i64 = 60;
+export const API_CORS_ORIGIN = "*";
+export const API_CORS_METHODS = "GET, POST, OPTIONS";
+export const API_CORS_HEADERS = "content-type, authorization";
 
 export type AppRoute = Http.Route<Server.Handle<AppContext>>;
 export type AppHandler = (ctx: AppContext, request: Request, params: Http.Params) => Response;
 export type CachedSnapshot = { version: i64; snap: Option<Query.Snapshot>; };
+export type RequestSession = { user: Option<User>; admin: bool; };
 
 export type AppContext = {
     db: Data.Db;
@@ -103,11 +107,29 @@ export function throttle(ctx: AppContext, request: Request, scope: string, perCl
     ], sys.time());
 }
 
+export function sessionOf(ctx: AppContext, request: Request): RequestSession {
+    const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+    return { user, admin: Auth.isAdmin(ctx.auth, request, user) };
+}
+
+export function withApiCors(res: Response): Response {
+    const cors: Vec<Header> = [
+        Header("access-control-allow-origin", API_CORS_ORIGIN),
+        Header("access-control-allow-methods", API_CORS_METHODS),
+        Header("access-control-allow-headers", API_CORS_HEADERS),
+        Header("access-control-max-age", "86400")
+    ];
+    let merged = res.headers;
+    for (const ch of cors) {
+        if (Http.header(res.headers, ch.name) === undefined) { merged = merged.concat([ch]); }
+    }
+    return Response(res.status, merged, res.body);
+}
+
 /** Middleware: enforces admin authentication on protected API endpoints. */
 export function requireAdminApi(routes: Vec<AppRoute>): Vec<AppRoute> {
     return Server.before<AppContext>(routes, (ctx, request, _params) => {
-        const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-        if (!Auth.isAdmin(ctx.auth, request, user)) {
+        if (!sessionOf(ctx, request).admin) {
             return errJson(Http.STATUS_FORBIDDEN, "Admin authentication is required.");
         }
         return undefined;

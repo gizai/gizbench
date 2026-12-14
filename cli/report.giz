@@ -26,8 +26,6 @@ export type SubmitReceipt = {
     error: string;
 };
 
-function trimBase(endpoint: string): string { return trimTrailingSlash(endpoint); }
-
 function fmt1(v: f64): string {
     if (!(v > 0.0)) { return "—"; }
     const x10 = i64(Math.round(v * 10.0));
@@ -277,7 +275,7 @@ export function renderMarkdown(r: BenchReport): string {
 
 /** Fetches a fresh HMAC-signed live challenge from `POST ${endpoint}/api/v1/challenge` before executing the suite. */
 export function fetchChallenge(endpoint: string, token: string): ChallengeParams throws string {
-    const url = `${trimBase(endpoint)}/api/v1/challenge`;
+    const url = `${trimTrailingSlash(endpoint)}/api/v1/challenge`;
     const rep = requestJson("POST", url, token.trim(), b"", 65536);
     const doc = rep.json;
     if (rep.status < 200 || rep.status >= 300 || doc === undefined) {
@@ -333,7 +331,7 @@ type SubmitRunWire = {
 
 /** Submits the complete attested benchmark batch atomically to `POST ${endpoint}/api/v1/runs`. */
 export function submitReport(r: BenchReport, endpoint: string, token: string): Vec<SubmitReceipt> throws string {
-    const targetUrl = `${trimBase(endpoint)}/api/v1/runs`;
+    const targetUrl = `${trimTrailingSlash(endpoint)}/api/v1/runs`;
     const hw = r.hardware;
     let arithOut = "";
     let jsonOut = "";
@@ -427,7 +425,7 @@ export type CatalogSyncReceipt = {
 
 /** Pushes a JSON catalog patch to `POST ${endpoint}/api/v1/admin/catalog` (zero-deploy DB update). */
 export function syncCatalog(endpoint: string, token: string, payloadJson: string): CatalogSyncReceipt throws string {
-    const targetUrl = `${trimBase(endpoint)}/api/v1/admin/catalog`;
+    const targetUrl = `${trimTrailingSlash(endpoint)}/api/v1/admin/catalog`;
     const rep = requestJson("POST", targetUrl, token.trim(), utf8(payloadJson), 262144);
     const doc = rep.json;
     if (rep.status < 200 || rep.status >= 300 || doc === undefined) {
@@ -446,7 +444,7 @@ export function syncCatalog(endpoint: string, token: string, payloadJson: string
 
 /** Pulls the live DB catalog from `GET ${endpoint}/api/v1/admin/catalog` (admin-only). */
 export function pullCatalog(endpoint: string, token: string, includeAll: bool = false): string throws string {
-    const targetUrl = `${trimBase(endpoint)}/api/v1/admin/catalog${includeAll ? "?all=1" : ""}`;
+    const targetUrl = `${trimTrailingSlash(endpoint)}/api/v1/admin/catalog${includeAll ? "?all=1" : ""}`;
     const rep = requestJson("GET", targetUrl, token.trim(), b"", 4194304);
     const doc = rep.json;
     if (rep.status < 200 || rep.status >= 300 || doc === undefined) {

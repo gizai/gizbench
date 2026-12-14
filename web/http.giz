@@ -10,11 +10,10 @@ import * as Server from "@giz/app/server";
 import * as Memory from "gizlang/memory";
 import * as Task from "gizlang/task";
 import * as Data from "@giz/model/data";
-import * as Auth from "./auth.giz";
 import {AuthConfig} from "./auth.giz";
 import {
     AppContext, CachedSnapshot, RENDER_CACHE_BYTES,
-    errJson, notFoundPage
+    errJson, notFoundPage, sessionOf, withApiCors
 } from "./context.giz";
 import {apiRoutes} from "./routes_api.giz";
 import {webRoutes} from "./routes_web.giz";
@@ -79,13 +78,12 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         ? { ...request, origin: ctx.auth.origin }
         : request;
     const res = Server.dispatch<AppContext>(ctx.router, ctx, req, (c, r) => {
-        if (path.startsWith("/api/")) { return errJson(Http.STATUS_NOT_FOUND, "Unknown GizBench API endpoint."); }
-        const user = Auth.authenticateRequest(c.db, c.auth, r);
-        const admin = Auth.isAdmin(c.auth, r, user);
-        return notFoundPage(c, r, user, admin, "Page not found", "The page you requested does not exist on GizBench.");
+        if (path.startsWith("/api/")) { return withApiCors(errJson(Http.STATUS_NOT_FOUND, "Unknown GizBench API endpoint.")); }
+        const s = sessionOf(c, r);
+        return notFoundPage(c, r, s.user, s.admin, "Page not found", "The page you requested does not exist on GizBench.");
     });
     if (path.startsWith("/api/") && res.status === Http.STATUS_METHOD_NOT_ALLOWED) {
-        return errJson(Http.STATUS_METHOD_NOT_ALLOWED, "Method not allowed.");
+        return withApiCors(errJson(Http.STATUS_METHOD_NOT_ALLOWED, "Method not allowed."));
     }
     return res;
 }

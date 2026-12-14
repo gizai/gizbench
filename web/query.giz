@@ -9,7 +9,7 @@ import {
     isComparableTrack, trackLabel, parseConditions, canonicalEngineKind
 } from "./schema.giz";
 import {
-    RunView, fmtTpsX10, fmtVram, gpuShortLabel, loadSnapshot, hydrate
+    RunView, Snapshot, fmtTpsX10, fmtVram, gpuShortLabel, loadSnapshot, hydrate
 } from "./snapshot.giz";
 
 export {
@@ -58,7 +58,10 @@ export type SummaryWire = {
 };
 
 export function inferenceSummaryWire(db: Data.Db): SummaryWire {
-    const snap = loadSnapshot(db);
+    return inferenceSummaryWireFrom(loadSnapshot(db));
+}
+
+export function inferenceSummaryWireFrom(snap: Snapshot): SummaryWire {
     let keys: Vec<string> = [];
     let bestC1: Vec<i64> = [];
     let bestPeak: Vec<i64> = [];

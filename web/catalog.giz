@@ -17,7 +17,7 @@ import {
     cleanText, cleanCommand, slugify, isoDay,
     canonicalOs, canonicalBackend, canonicalVendor,
     canonicalEngineSlug, canonicalModelSlug, canonicalHardwareSlug,
-    inferFamily, toX10, validFloat, classifyForDb
+    inferFamily, toX10, validFloat, resolveTokPerWX10, ensureDimensionStubs, classifyForDb
 } from "./normalize.giz";
 
 export type CatalogSyncResult = {
@@ -242,36 +242,30 @@ function upsertCatalogRuns(
         const aggX10 = toX10(agg);
         const prefillX10 = toX10(prefill);
         const watts = Math.maxI64(0, Math.minI64(20000, item.field("watts").integerOr(0)));
-        let tokPerWX10 = toX10(item.field("tok_per_w").numberOr(0.0));
-        if (tokPerWX10 === 0 && watts > 0 && aggX10 > 0) {
-            tokPerWX10 = i64(Math.round(f64(aggX10) / f64(watts)));
-        }
+        const tokPerWX10 = resolveTokPerWX10(item.field("tok_per_w").numberOr(0.0), watts, aggX10);
         const rawId = cleanText(item.field("id").text(), 96);
         const id = rawId !== ""
             ? rawId
             : `cat-${Security.digest(utf8(`${modelSlug}|${engineSlug}|${hwSlug}|${quant}|${kvFormat}|${draftMethod}|${workload}|${slots}|${engineVersion}`)).byteSlice(0, 16)}`;
 
         try {
-            db.insertAll<BenchModel>([{
+            const gpuCount = Math.maxI64(1, item.field("gpu_count").integerOr(1));
+            const vramPerGpuMib = item.field("vram_per_gpu_mib").integerOr(0);
+            ensureDimensionStubs(db, {
                 slug: modelSlug, name: rawModel, family: inferFamily(rawModel), architecture: "Unknown",
                 paramsTotalM: 0, paramsActiveM: 0, hfRepo: "", contextMax: item.field("context_len").integerOr(0),
                 notes: "", created: now, updated: now
-            }], Query.Existing.keep());
-            db.insertAll<BenchEngine>([{
+            }, {
                 slug: engineSlug, name: rawEngine, license: "Unknown", website: "",
                 runtimeStack: "", backends: "CUDA", osList: "Linux", pros: "", cons: "", installCmd: "",
-                engineKind: "core", baseEngine: "",
-                created: now, updated: now
-            }], Query.Existing.keep());
-            db.insertAll<BenchHardware>([{
+                engineKind: "core", baseEngine: "", created: now, updated: now
+            }, {
                 slug: hwSlug, os: canonicalOs(item.field("os").text()), osVersion: "",
                 backend: canonicalBackend(item.field("backend").text(), rawHw),
                 gpuVendor: canonicalVendor("", rawHw, "CUDA"), gpuModel: rawHw, gpuArch: "",
-                gpuCount: Math.maxI64(1, item.field("gpu_count").integerOr(1)),
-                vramPerGpuMib: item.field("vram_per_gpu_mib").integerOr(0),
-                vramTotalMib: item.field("vram_per_gpu_mib").integerOr(0) * Math.maxI64(1, item.field("gpu_count").integerOr(1)),
+                gpuCount, vramPerGpuMib, vramTotalMib: vramPerGpuMib * gpuCount,
                 cpuModel: "", hostRamMib: 0, topology: "", created: now, updated: now
-            }], Query.Existing.keep());
+            });
 
             const cur = db.from<BenchRun>().filter((it) => it.id === id).first();
             if (seedMode && cur !== undefined && cur!.dedupHash.startsWith("catalog:") && cur!.track !== "") {

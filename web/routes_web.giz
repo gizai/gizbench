@@ -17,7 +17,7 @@ import * as PagesView from "./views/pages.ghtml";
 import {ModItem} from "./views/format.giz";
 import {
     AppContext, AppRoute, AppHandler, RENDER_CACHE_SECONDS,
-    getSnapshot, bumpDataVersion, ssrPage, notFoundPage, safeForm, clientHash, throttle
+    getSnapshot, bumpDataVersion, ssrPage, notFoundPage, safeForm, clientHash, throttle, sessionOf
 } from "./context.giz";
 
 const INSTALL_SH = "#!/bin/sh\n" +
@@ -37,43 +37,43 @@ const INSTALL_SH = "#!/bin/sh\n" +
     "echo \"Next: gizbench login && gizbench run --url http://127.0.0.1:8000 --submit\"\n";
 
 function explorerPage(ctx: AppContext, request: Request, kind: string, key: string): Response {
-    const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-    const admin = Auth.isAdmin(ctx.auth, request, user);
+    const s = sessionOf(ctx, request);
     const snap = getSnapshot(ctx);
     const meta = Query.catalogMeta(snap);
     const q = Server.queryOf(request);
     let f = Input.filterFromQuery(q, ctx.db);
+    let entity: Option<Query.EntityPage> = undefined;
     if (kind === "") {
         if ((f.view === "matrix" || f.view === "pareto") && f.model === "" && !Input.hasQueryKey(q, "model")) { f.model = "qwen4-35b-a3b"; }
         f.user = "";
-        const rows = Query.filterRuns(snap, f);
-        const notice = Input.authNoticeMessage(q.get("auth_notice").trim());
-        const matrix = f.view === "matrix" ? Query.buildMatrix(rows, f.sort, f.track, snap, f.bestMode) : Query.buildMatrix([], f.sort, f.track, snap, f.bestMode);
-        const pareto = f.view === "pareto" ? Query.buildPareto(rows, f.track, snap, f.bestMode) : Query.buildPareto([], f.track, snap, f.bestMode);
-        return ssrPage(ctx, request, "GizBench · Open LLM Inference Benchmarks", LeaderboardView.leaderboardPage(user, admin, meta, f, rows, matrix, pareto, notice).markup);
+    } else {
+        entity = Query.entityPage(snap, kind, key);
+        if (entity === undefined) {
+            const what = Query.kindLabel(kind, false);
+            return notFoundPage(ctx, request, s.user, s.admin, `${what} not found`, `No ${what.toLowerCase()} named "${key}" has benchmark runs on GizBench.`);
+        }
+        const e = entity!;
+        if (kind === "model") { f.model = e.key; }
+        else if (kind === "engine") { f.engine = e.key; }
+        else if (kind === "gpu") { f.gpu = e.key; }
+        else { f.user = e.key; }
     }
-    const page = Query.entityPage(snap, kind, key);
-    if (page === undefined) {
-        const what = Query.kindLabel(kind, false);
-        return notFoundPage(ctx, request, user, admin, `${what} not found`, `No ${what.toLowerCase()} named "${key}" has benchmark runs on GizBench.`);
-    }
-    const e = page!;
-    if (kind === "model") { f.model = e.key; }
-    else if (kind === "engine") { f.engine = e.key; }
-    else if (kind === "gpu") { f.gpu = e.key; }
-    else { f.user = e.key; }
     const rows = Query.filterRuns(snap, f);
     const matrix = f.view === "matrix" ? Query.buildMatrix(rows, f.sort, f.track, snap, f.bestMode) : Query.buildMatrix([], f.sort, f.track, snap, f.bestMode);
     const pareto = f.view === "pareto" ? Query.buildPareto(rows, f.track, snap, f.bestMode) : Query.buildPareto([], f.track, snap, f.bestMode);
-    return ssrPage(ctx, request, `${e.title} · GizBench`, LeaderboardView.entityPage(user, admin, meta, e, f, rows, matrix, pareto).markup);
+    if (entity === undefined) {
+        const notice = Input.authNoticeMessage(q.get("auth_notice").trim());
+        return ssrPage(ctx, request, "GizBench · Open LLM Inference Benchmarks", LeaderboardView.leaderboardPage(s.user, s.admin, meta, f, rows, matrix, pareto, notice).markup);
+    }
+    const e = entity!;
+    return ssrPage(ctx, request, `${e.title} · GizBench`, LeaderboardView.entityPage(s.user, s.admin, meta, e, f, rows, matrix, pareto).markup);
 }
 
 function indexRoute(kind: string): AppHandler {
     return (ctx, request, _p) => {
-        const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-        const admin = Auth.isAdmin(ctx.auth, request, user);
+        const s = sessionOf(ctx, request);
         const rows = Query.entityIndex(getSnapshot(ctx), kind);
-        return ssrPage(ctx, request, `${Query.kindLabel(kind, true)} · GizBench`, LeaderboardView.indexPage(user, admin, kind, rows).markup);
+        return ssrPage(ctx, request, `${Query.kindLabel(kind, true)} · GizBench`, LeaderboardView.indexPage(s.user, s.admin, kind, rows).markup);
     };
 }
 
@@ -99,35 +99,25 @@ function cachedWebPages(cache: Server.RenderCache<AppContext>): Vec<AppRoute> {
         Server.get<AppContext>("/gpus/{key}", entityRoute("gpu")),
         Server.get<AppContext>("/users/{key}", entityRoute("user")),
         Server.get<AppContext>("/advisor", (ctx, request, _p) => {
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            const admin = Auth.isAdmin(ctx.auth, request, user);
+            const s = sessionOf(ctx, request);
             const snap = getSnapshot(ctx);
             const meta = Query.catalogMeta(snap);
-            const q = Server.queryOf(request);
-            const rawModel = q.get("model").trim();
-            const explicitModel = Input.hasQueryKey(q, "model");
-            const model = (rawModel === "all" || (explicitModel && rawModel === "")) ? "" : (rawModel !== "" ? rawModel : "qwen4-35b-a3b");
-            const rawUc = q.get("use_case").trim().toLowerCase();
-            const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
-            const rawTr = q.get("track").trim().toLowerCase();
-            const advTrack = rawTr === "all" ? "all" : (rawTr === "comparable" || rawTr === "suite" ? rawTr : "standard");
-            const cards = Query.advise(snap, model, q.get("gpu").trim(), Input.parseI64Or(q.get("vram"), 0), q.get("os").trim(), q.get("backend").trim(), useCase, advTrack);
-            return ssrPage(ctx, request, "Engine Advisor · GizBench", AdvisorView.advisorPage(user, admin, meta, model, q.get("gpu").trim(), Input.parseI64Or(q.get("vram"), 0), q.get("os").trim(), q.get("backend").trim(), useCase, advTrack, cards).markup);
+            const a = Input.advisorQueryFrom(Server.queryOf(request), "qwen4-35b-a3b");
+            const cards = Query.advise(snap, a.model, a.gpu, a.vram, a.os, a.backend, a.useCase, a.track);
+            return ssrPage(ctx, request, "Engine Advisor · GizBench", AdvisorView.advisorPage(s.user, s.admin, meta, a.model, a.gpu, a.vram, a.os, a.backend, a.useCase, a.track, cards).markup);
         }),
         Server.get<AppContext>("/methodology", (ctx, request, _p) => {
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            const admin = Auth.isAdmin(ctx.auth, request, user);
-            return ssrPage(ctx, request, "Methodology & API · GizBench", PagesView.methodologyPage(user, admin, Query.catalogMeta(getSnapshot(ctx))).markup);
+            const s = sessionOf(ctx, request);
+            return ssrPage(ctx, request, "Methodology & API · GizBench", PagesView.methodologyPage(s.user, s.admin, Query.catalogMeta(getSnapshot(ctx))).markup);
         }),
         Server.get<AppContext>("/runs/{id}", (ctx, request, params) => {
             const id = params.get("id");
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            const admin = Auth.isAdmin(ctx.auth, request, user);
+            const s = sessionOf(ctx, request);
             const snap = getSnapshot(ctx);
             let found: Option<BenchRun> = undefined;
             for (const r of snap.runs) { if (r.id === id) { found = r; break; } }
-            if (found === undefined || (found!.status === "removed" && !admin)) {
-                return notFoundPage(ctx, request, user, admin, "Benchmark run not found", "This benchmark run does not exist or has been removed.");
+            if (found === undefined || (found!.status === "removed" && !s.admin)) {
+                return notFoundPage(ctx, request, s.user, s.admin, "Benchmark run not found", "This benchmark run does not exist or has been removed.");
             }
             const v = Query.hydrate(snap, found!);
             const q = Server.queryOf(request);
@@ -138,8 +128,8 @@ function cachedWebPages(cache: Server.RenderCache<AppContext>): Vec<AppRoute> {
             else if (q.get("flagged") === "1") { banner = "Thank you — your report has been logged for moderation review."; }
             else if (q.get("flag_err") !== "") { banner = Input.flagErrorMessage(q.get("flag_err").trim()); bannerKind = "warning"; }
             else if (q.get("moderated") !== "") { banner = Input.moderationNoticeMessage(q.get("moderated").trim()); }
-            const flags = admin ? Query.flagsOf(ctx.db, v.run.id) : [];
-            return ssrPage(ctx, request, `${v.model.name} · ${v.engine.name} · GizBench`, DetailView.detailPage(user, admin, v, Query.engineBaseName(snap, v.engine), Query.peerRuns(snap, v), flags, banner, bannerKind).markup);
+            const flags = s.admin ? Query.flagsOf(ctx.db, v.run.id) : [];
+            return ssrPage(ctx, request, `${v.model.name} · ${v.engine.name} · GizBench`, DetailView.detailPage(s.user, s.admin, v, Query.engineBaseName(snap, v.engine), Query.peerRuns(snap, v), flags, banner, bannerKind).markup);
         })
     ]), RENDER_CACHE_SECONDS, ["catalog"]);
 }
@@ -167,38 +157,34 @@ function dynamicWebRoutes(): Vec<AppRoute> {
         Server.get<AppContext>("/auth/login", (ctx, request, _p) => Auth.handleLogin(ctx.auth, request)),
         Server.get<AppContext>("/auth/callback", (ctx, request, _p) => Auth.handleCallback(ctx.auth, request)),
         Server.get<AppContext>("/auth/cli", (ctx, request, _p) => {
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            const admin = Auth.isAdmin(ctx.auth, request, user);
+            const s = sessionOf(ctx, request);
             const code = Server.queryOf(request).get("code").trim().toUpperCase();
-            if (user === undefined) {
+            if (s.user === undefined) {
                 return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode(code !== "" ? `/auth/cli?code=${Http.encode(code)}` : "/auth/cli")}`);
             }
-            return ssrPage(ctx, request, "Authorize CLI · GizBench", PagesView.cliAuthPage(user, admin, code, false, "").markup);
+            return ssrPage(ctx, request, "Authorize CLI · GizBench", PagesView.cliAuthPage(s.user, s.admin, code, false, "").markup);
         }),
         Server.get<AppContext>("/auth/monitor-token", (ctx, request, _p) => {
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            const admin = Auth.isAdmin(ctx.auth, request, user);
-            if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode("/auth/monitor-token")}`); }
-            return ssrPage(ctx, request, "Connect /monitor · GizBench", PagesView.monitorTokenPage(user, admin, "", user!.login).markup);
+            const s = sessionOf(ctx, request);
+            if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode("/auth/monitor-token")}`); }
+            return ssrPage(ctx, request, "Connect /monitor · GizBench", PagesView.monitorTokenPage(s.user, s.admin, "", s.user!.login).markup);
         }),
         Server.get<AppContext>("/submit", (ctx, request, _p) => {
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            const admin = Auth.isAdmin(ctx.auth, request, user);
+            const s = sessionOf(ctx, request);
             const q = Server.queryOf(request);
             const authMsg = Input.authNoticeMessage(q.get("auth_notice").trim());
             const notice = authMsg !== "" ? authMsg : Input.submitNoticeMessage(q.get("notice").trim());
-            const tokens = user !== undefined ? Auth.listUserTokens(ctx.db, user!.githubId) : [];
-            return ssrPage(ctx, request, "Submit Benchmarks · GizBench", PagesView.submitPage(user, admin, ctx.auth.origin, Query.catalogMeta(getSnapshot(ctx)).allEngines, tokens, "", notice).markup);
+            const tokens = s.user !== undefined ? Auth.listUserTokens(ctx.db, s.user!.githubId) : [];
+            return ssrPage(ctx, request, "Submit Benchmarks · GizBench", PagesView.submitPage(s.user, s.admin, ctx.auth.origin, Query.catalogMeta(getSnapshot(ctx)).allEngines, tokens, "", notice).markup);
         }),
         Server.post<AppContext>("/submit", (_c, _r, _p) => Http.text(
             Http.STATUS_METHOD_NOT_ALLOWED,
             "Manual web form submission is disabled. Sign in with GitHub and submit via `gizbench run --url <server> --submit` or GizStack /monitor."
         )),
         Server.get<AppContext>("/moderate", (ctx, request, _p) => {
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            const admin = Auth.isAdmin(ctx.auth, request, user);
-            if (!admin) {
-                if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/moderate"); }
+            const s = sessionOf(ctx, request);
+            if (!s.admin) {
+                if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/moderate"); }
                 return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required to moderate benchmarks.");
             }
             const snap = getSnapshot(ctx);
@@ -211,7 +197,7 @@ function dynamicWebRoutes(): Vec<AppRoute> {
                 if (matchTab) { items.push({ view: Query.hydrate(snap, r), flags: Query.flagsOf(ctx.db, r.id) }); }
             }
             items.sort((a, b) => a.view.run.updated > b.view.run.updated);
-            return ssrPage(ctx, request, "Moderation · GizBench", PagesView.moderatePage(user, admin, Query.catalogMeta(snap), tab, items, Input.moderationNoticeMessage(q.get("moderated").trim())).markup);
+            return ssrPage(ctx, request, "Moderation · GizBench", PagesView.moderatePage(s.user, s.admin, Query.catalogMeta(snap), tab, items, Input.moderationNoticeMessage(q.get("moderated").trim())).markup);
         })
     ]);
 }
@@ -220,43 +206,40 @@ function protectedWebPosts(): Vec<AppRoute> {
     return Server.protectOrigin<AppContext>([
         Server.post<AppContext>("/auth/logout", (ctx, request, _p) => Auth.handleLogout(ctx.auth, request)),
         Server.post<AppContext>("/auth/cli", (ctx, request, _p) => {
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            const admin = Auth.isAdmin(ctx.auth, request, user);
-            if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/auth/cli"); }
+            const s = sessionOf(ctx, request);
+            if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/auth/cli"); }
             const fCode = safeForm(request).get("code").trim().toUpperCase();
             try {
-                void(Auth.approveCliAuth(ctx.db, fCode, user!, sys.time()));
-                return ssrPage(ctx, request, "CLI Authorized · GizBench", PagesView.cliAuthPage(user, admin, fCode, true, "").markup);
+                void(Auth.approveCliAuth(ctx.db, fCode, s.user!, sys.time()));
+                return ssrPage(ctx, request, "CLI Authorized · GizBench", PagesView.cliAuthPage(s.user, s.admin, fCode, true, "").markup);
             } catch (why) {
-                return ssrPage(ctx, request, "Authorize CLI · GizBench", PagesView.cliAuthPage(user, admin, fCode, false, why).markup);
+                return ssrPage(ctx, request, "Authorize CLI · GizBench", PagesView.cliAuthPage(s.user, s.admin, fCode, false, why).markup);
             }
         }),
         Server.post<AppContext>("/auth/monitor-token", (ctx, request, _p) => {
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            const admin = Auth.isAdmin(ctx.auth, request, user);
-            if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode("/auth/monitor-token")}`); }
+            const s = sessionOf(ctx, request);
+            if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode("/auth/monitor-token")}`); }
             try {
-                const issued = Auth.issueApiToken(ctx.db, user!, "GizStack /monitor", sys.time());
-                const script = `<script>(function(){try{if(window.opener){window.opener.postMessage({type:"gizbench-token",token:${JSON.stringify(issued.token)},login:${JSON.stringify(user!.login)}},"*");window.close();}}catch(e){}})();</script>`;
-                return ssrPage(ctx, request, "Connected /monitor · GizBench", PagesView.monitorTokenPage(user, admin, issued.token, user!.login).markup + utf8(script));
+                const issued = Auth.issueApiToken(ctx.db, s.user!, "GizStack /monitor", sys.time());
+                const script = `<script>(function(){try{if(window.opener){window.opener.postMessage({type:"gizbench-token",token:${JSON.stringify(issued.token)},login:${JSON.stringify(s.user!.login)}},"*");window.close();}}catch(e){}})();</script>`;
+                return ssrPage(ctx, request, "Connected /monitor · GizBench", PagesView.monitorTokenPage(s.user, s.admin, issued.token, s.user!.login).markup + utf8(script));
             } catch (why) { return Http.text(Http.STATUS_INTERNAL_ERROR, why); }
         }),
         Server.post<AppContext>("/submit/token", (ctx, request, _p) => {
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            const admin = Auth.isAdmin(ctx.auth, request, user);
-            if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/submit"); }
+            const s = sessionOf(ctx, request);
+            if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/submit"); }
             try {
-                const issued = Auth.issueApiToken(ctx.db, user!, safeForm(request).get("label").trim(), sys.time());
-                return ssrPage(ctx, request, "Submit Benchmarks · GizBench", PagesView.submitPage(user, admin, ctx.auth.origin, Query.catalogMeta(getSnapshot(ctx)).allEngines, Auth.listUserTokens(ctx.db, user!.githubId), issued.token, "").markup);
+                const issued = Auth.issueApiToken(ctx.db, s.user!, safeForm(request).get("label").trim(), sys.time());
+                return ssrPage(ctx, request, "Submit Benchmarks · GizBench", PagesView.submitPage(s.user, s.admin, ctx.auth.origin, Query.catalogMeta(getSnapshot(ctx)).allEngines, Auth.listUserTokens(ctx.db, s.user!.githubId), issued.token, "").markup);
             } catch (why) {
                 sys.printError(`[gizbench] personal token creation failed: ${why}`);
                 return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?notice=token_err");
             }
         }),
         Server.post<AppContext>("/submit/token/revoke", (ctx, request, _p) => {
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/submit"); }
-            void(Auth.revokeTokenById(ctx.db, user!.githubId, safeForm(request).get("token_id").trim()));
+            const s = sessionOf(ctx, request);
+            if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/submit"); }
+            void(Auth.revokeTokenById(ctx.db, s.user!.githubId, safeForm(request).get("token_id").trim()));
             return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?notice=revoked");
         }),
         Server.post<AppContext>("/runs/{id}/flag", (ctx, request, params) => {
@@ -273,23 +256,21 @@ function protectedWebPosts(): Vec<AppRoute> {
             }
         }),
         Server.post<AppContext>("/moderate", (ctx, request, _p) => {
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            const admin = Auth.isAdmin(ctx.auth, request, user);
-            if (!admin) {
-                if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/moderate"); }
+            const s = sessionOf(ctx, request);
+            if (!s.admin) {
+                if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/moderate"); }
                 return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required to moderate benchmarks.");
             }
             const f = safeForm(request);
             const safeBack = f.get("return_to").trim() !== "" && Http.localPath(f.get("return_to").trim()) ? f.get("return_to").trim() : "/moderate";
             try {
-                Store.moderateRun(ctx.db, f.get("run_id").trim(), f.get("action").trim(), f.get("note").trim(), user !== undefined ? `@${user!.login}` : "admin", sys.time());
+                Store.moderateRun(ctx.db, f.get("run_id").trim(), f.get("action").trim(), f.get("note").trim(), s.user !== undefined ? `@${s.user!.login}` : "admin", sys.time());
                 bumpDataVersion(ctx);
                 return Http.redirect(Http.STATUS_SEE_OTHER, `${safeBack}${safeBack.includes("?") ? "&" : "?"}moderated=${Http.encode(f.get("action").trim())}`);
             } catch (why) { return Http.text(Http.STATUS_BAD_REQUEST, why); }
         }),
         Server.post<AppContext>("/moderate/curate", (ctx, request, _p) => {
-            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            if (!Auth.isAdmin(ctx.auth, request, user)) { return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required."); }
+            if (!sessionOf(ctx, request).admin) { return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required."); }
             const f = safeForm(request);
             const vramGb = Input.parseF64Or(f.get("vram_gb"), 0.0);
             try {
