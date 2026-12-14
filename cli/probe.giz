@@ -30,12 +30,6 @@ export type HardwareProfile = {
     topology: string;
 };
 
-export type PowerSample = {
-    watts: f64;
-    tempC: i64;
-    vramUsedMib: i64;
-};
-
 function runCmd(program: string, args: Vec<string>, timeoutMs: i64 = 4000): { ok: bool; out: string; } {
     const r = sys.ranBounded(program, args, spawnOptions(), undefined, { milliseconds: timeoutMs, outputBytes: 131072 });
     return { ok: r.code === 0, out: r.out.trim() };
@@ -367,44 +361,6 @@ function probeWindowsGpu(): GpuProbe {
         };
     }
     return emptyGpuProbe();
-}
-
-/** Samples live GPU power draw (W), temperature (°C), and used VRAM (MiB) if available. */
-export function samplePower(): PowerSample {
-    const nv = runCmd("nvidia-smi", nvidiaQuery("power.draw,temperature.gpu,memory.used"), 2500);
-    if (nv.ok && nv.out !== "") {
-        let watts = 0.0;
-        let maxTemp: i64 = 0;
-        let vramUsed: i64 = 0;
-        for (const rawLine of nv.out.split("\n")) {
-            const cols = rawLine.trim().split(",").map(s => s.trim());
-            if (cols.length >= 3) {
-                watts += parseF64(cols[0]);
-                const t = parseI64(cols[1]);
-                if (t > maxTemp) { maxTemp = t; }
-                vramUsed += parseI64(cols[2]);
-            }
-        }
-        return { watts, tempC: maxTemp, vramUsedMib: vramUsed };
-    }
-    // Linux AMD sysfs power fallback.
-    let amdWatts = 0.0;
-    let amdVram: i64 = 0;
-    for (const idx of range(0, 8)) {
-        const base = `/sys/class/drm/card${idx}/device`;
-        if (!sys.exists(`${base}/vendor`)) { continue; }
-        // Optional Linux DRM sysfs probe; card entries without readable vendor IDs are skipped.
-        const vendorBytes = sys.readFile(`${base}/vendor`).maybe();
-        const vendorHex = vendorBytes !== undefined ? string(vendorBytes!).trim().toLowerCase() : "";
-        if (vendorHex !== "0x1002") { continue; }
-        const usedBytes = readSysfsI64(`${base}/mem_info_vram_used`);
-        if (usedBytes > 0) { amdVram += usedBytes / (1024 * 1024); }
-        for (const hw of range(0, 6)) {
-            const uw = readSysfsI64(`${base}/hwmon/hwmon${hw}/power1_average`);
-            if (uw > 0) { amdWatts += f64(uw) / 1000000.0; break; }
-        }
-    }
-    return { watts: amdWatts, tempC: 0, vramUsedMib: amdVram };
 }
 
 /** Detects complete local host OS, CPU, RAM, and GPU hardware profile. */

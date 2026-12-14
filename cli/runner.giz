@@ -20,7 +20,6 @@ import {HardwareProfile} from "./probe.giz";
 import * as Engines from "./engines.giz";
 import {isoDay} from "../web/store.giz";
 import {USER_AGENT, trimTrailingSlash} from "../web/schema.giz";
-import {requestJson} from "../common/http_client.giz";
 
 export type ChallengeParams = {
     token: string;
@@ -178,50 +177,29 @@ type MonitorSample = {
     vramUsedMib: i64; vramTotalMib: i64; watts: i64; kvPos: i64; genTokens: i64;
 };
 
-function fetchMonitorJson(baseUrl: string, apiKey: string): Option<Json> {
-    const full = `${trimTrailingSlash(baseUrl)}/monitor/data`;
-    try {
-        const rep = requestJson("GET", full, apiKey, b"", 131072);
-        if (rep.status < 200 || rep.status >= 300 || rep.json === undefined || !rep.json!.isObject()) {
-            return undefined;
-        }
-        return rep.json;
-    } catch {
-        return undefined;
-    }
-}
-
-function sampleMonitor(baseUrl: string, apiKey: string): MonitorSample {
-    const empty: MonitorSample = {
+function emptyMonitor(): MonitorSample {
+    return {
         liveTps: 0.0, slotsRunning: 0, waiting: 0,
         vramUsedMib: 0, vramTotalMib: 0, watts: 0, kvPos: 0, genTokens: 0
     };
-    const doc = fetchMonitorJson(baseUrl, apiKey);
-    if (doc === undefined) { return empty; }
-    const models = doc!.field("models").list();
-    const gpus = doc!.field("gpus").list();
-    let liveTps = 0.0; let slotsRunning: i64 = 0; let waiting: i64 = 0;
-    let kvPos: i64 = 0; let genTokens: i64 = 0;
-    if (models.length > 0) {
-        const m = models[0];
-        liveTps = m.field("live_gen_tps").numberOr(0.0);
-        slotsRunning = m.field("slots_running").integerOr(0);
-        waiting = m.field("requests_waiting").integerOr(0);
-        kvPos = (m.field("kv_pages_used").integerOr(0) + m.field("kv_pages_free").integerOr(0)) * 16;
-        genTokens = m.field("generated_tokens").integerOr(0);
-    }
-    let vramUsedMib: i64 = 0; let vramTotalMib: i64 = 0; let watts: i64 = 0;
-    if (gpus.length > 0) {
-        const g = gpus[0];
-        const taken = g.field("taken_bytes").integerOr(g.field("used_bytes").integerOr(0));
-        const total = g.field("total_bytes").integerOr(0);
-        if (taken > 0) { vramUsedMib = taken / 1048576; }
-        if (total > 0) { vramTotalMib = total / 1048576; }
-        watts = i64(Math.round(g.field("power_w").numberOr(0.0)));
-    }
-    return { liveTps, slotsRunning, waiting, vramUsedMib, vramTotalMib, watts, kvPos, genTokens };
 }
 
+function sampleMonitor(doc: Json, model: string): MonitorSample {
+    const m = Engines.modelRow(doc.field("models").list(), model);
+    let power = 0.0; let taken: i64 = 0; let total: i64 = 0;
+    for (const g of doc.field("gpus").list()) {
+        taken += g.field("taken_bytes").integerOr(g.field("used_bytes").integerOr(0));
+        total += g.field("total_bytes").integerOr(0);
+        power += g.field("power_w").numberOr(0.0);
+    }
+    const pages = m.field("kv_pages_used").integerOr(0) + m.field("kv_pages_free").integerOr(0);
+    return {
+        liveTps: m.field("live_gen_tps").numberOr(0.0), slotsRunning: m.field("slots_running").integerOr(0),
+        waiting: m.field("requests_waiting").integerOr(0), genTokens: m.field("generated_tokens").integerOr(0),
+        kvPos: m.field("context").integerOr(pages * 16), watts: i64(Math.round(power)),
+        vramUsedMib: taken / 1048576, vramTotalMib: total / 1048576
+    };
+}
 function percentileI64(vals: Vec<i64>, pct: f64): i64 {
     if (vals.length === 0) { return 0; }
     let sorted = vals.slice(0, vals.length);
@@ -443,22 +421,21 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
         ev.text = spec.prompts.length > 0 ? spec.prompts[0] : "";
         opts.events!.push(ev);
     }
-    const baseMon = sampleMonitor(opts.url, opts.apiKey);
-    const baseGenTokens = baseMon.genTokens;
-    const tWallStart = Task.now();
-    const stopSampler = Task.lasting<i64>(0);
     const monUrl = opts.url;
     const monKey = opts.apiKey;
     const monEvq = opts.events;
+    const baseMon = sampleMonitor(Engines.monitor(monUrl, monKey), model);
+    const baseGenTokens = baseMon.genTokens;
+    const tWallStart = Task.now();
+    const stopSampler = Task.lasting<i64>(0);
     const samplerTask = Task.spawn((): MonitorSample => {
-        let best: MonitorSample = {
-            liveTps: 0.0, slotsRunning: 0, waiting: 0,
-            vramUsedMib: 0, vramTotalMib: baseMon.vramTotalMib, watts: 0, kvPos: baseMon.kvPos, genTokens: 0
-        };
+        let best = emptyMonitor();
+        best.vramTotalMib = baseMon.vramTotalMib;
+        best.kvPos = baseMon.kvPos;
         while (stopSampler.load() === 0) {
             Task.sleep(200);
             if (stopSampler.load() !== 0) { break; }
-            const ms = sampleMonitor(monUrl, monKey);
+            const ms = sampleMonitor(Engines.monitor(monUrl, monKey), model);
             if (ms.liveTps > best.liveTps) { best.liveTps = ms.liveTps; }
             if (ms.slotsRunning > best.slotsRunning) { best.slotsRunning = ms.slotsRunning; }
             if (ms.vramUsedMib > best.vramUsedMib) { best.vramUsedMib = ms.vramUsedMib; }
@@ -487,16 +464,11 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
 
     const finishSampler = (): MonitorSample => {
         stopSampler.store(1);
-        let mon: MonitorSample = {
-            liveTps: 0.0, slotsRunning: 0, waiting: 0,
-            vramUsedMib: 0, vramTotalMib: 0, watts: 0, kvPos: 0, genTokens: 0
-        };
-        try {
-            mon = Task.join(samplerTask);
-        } catch (f) {
+        try { return Task.join(samplerTask); }
+        catch (f) {
             sys.printError(`Warning: background monitor sampler exited early: ${f.described()}`);
+            return emptyMonitor();
         }
-        return mon;
     };
     if (spec.slots <= 1) {
         const prompt = spec.prompts[0];
@@ -627,40 +599,40 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
 
 /** HW with the GPUs the server reports (GizStack's /monitor/data names its own cards): the probe reads the machine
  * gizbench runs on, so a run against another machine's server (an ssh tunnel, a LAN box) named this machine's GPU. */
-function servedHardware(hw: Probe.HardwareProfile, baseUrl: string, apiKey: string): Probe.HardwareProfile {
-    const doc = fetchMonitorJson(baseUrl, apiKey);
-    if (doc === undefined) { return hw; }
-    const gpus = doc!.field("gpus").list();
+function servedHardware(hw: Probe.HardwareProfile, doc: Json): Probe.HardwareProfile {
+    const gpus = doc.field("gpus").list();
     if (gpus.length === 0) { return hw; }
     const g = gpus[0]; const name = g.field("name").text();
     // The server runs on this machine (its digest of the host name is this one's; a server before it, a card of the same
     // name): the probe's fuller profile stands. A name alone missed a local AMD card that the two name differently.
-    const machine = doc!.field("machine").text();
+    const machine = doc.field("machine").text();
     const host = sys.hostname().maybe() ?? "";
     const here = host !== "" ? Text.hexEncode(Crypto.sha256(utf8(host))).byteSlice(0, 16) : "";
     const local = machine !== "" ? machine === here : (hw.gpuModel.includes(name) || name.includes(hw.gpuModel));
     if (name === "" || local) { return hw; }
     const kind = g.field("kind").text();
+    const usage = sampleMonitor(doc, "");
     const vram = g.field("total_bytes").integerOr(0) / 1048576;
     let out = hw;
     out.gpuModel = kind === "cuda" && !name.startsWith("NVIDIA") ? `NVIDIA ${name}` : name;
     out.gpuVendor = kind === "cuda" ? "NVIDIA" : (kind === "hip" ? "AMD" : (kind === "metal" ? "Apple" : ""));
     out.gpuArch = g.field("arch").text();
-    out.gpuCount = gpus.length; out.vramPerGpuMib = vram; out.vramTotalMib = vram * gpus.length;
+    out.gpuCount = gpus.length; out.vramPerGpuMib = vram; out.vramTotalMib = usage.vramTotalMib;
     out.backend = kind === "cuda" ? "CUDA" : (kind === "hip" ? "ROCm/HIP" : (kind === "metal" ? "Metal" : kind));
-    out.watts = i64(Math.round(g.field("power_w").numberOr(0.0))); out.tempC = g.field("temp_c").integerOr(0);
+    out.watts = usage.watts; out.tempC = g.field("temp_c").integerOr(0);
     out.topology = `${gpus.length}x ${out.gpuModel} (reported by the server)`;
     // The rest of the probe is this machine's, not the server's: only what the server says stays.
-    const os = doc!.field("os").text();
-    out.os = os !== "" ? os : hw.os; out.osVersion = out.os; out.arch = doc!.field("cpu_arch").text();
+    const os = doc.field("os").text();
+    out.os = os !== "" ? os : hw.os; out.osVersion = out.os; out.arch = doc.field("cpu_arch").text();
     out.cpuModel = ""; out.cpuCores = 0; out.hostRamMib = 0; out.driverVersion = "";
     return out;
 }
 
 /** Runs the full GizBench suite-v1 benchmark + dynamic correctness gates against any OpenAI-compatible server. */
 export function runSuite(opts: RunOptions): BenchReport throws string {
-    const hw = servedHardware(Probe.probeHardware(), opts.url, opts.apiKey);
-    const discovered = Engines.discoverTarget(opts.url, opts.apiKey);
+    const snapshot = Engines.monitor(opts.url, opts.apiKey);
+    const hw = servedHardware(Probe.probeHardware(), snapshot);
+    const discovered = Engines.discoverTarget(opts.url, opts.apiKey, opts.model.trim(), snapshot);
 
     const model = opts.model.trim() !== "" ? opts.model.trim() : discovered.model;
     const engine = opts.engine.trim() !== "" ? opts.engine.trim() : (discovered.engine !== "" ? discovered.engine : "OpenAI-Compatible");

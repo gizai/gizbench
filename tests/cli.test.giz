@@ -95,7 +95,7 @@ test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and GizStack 
             Http.serve(l3, (req: Request): Response => {
                 if (Http.pathOf(req) === "/monitor/data") {
                     // As GizStack writes it: no model or slots at the top, the served models in rows.
-                    return Http.json(200, utf8(`{"model":"","gpus":[],"models":[{"id":"q","slots_total":1,"draft_mode":"DFlash 2"}]}`));
+                    return Http.json(200, utf8(`{"model":"","gpus":[],"models":[{"id":"q","slots_total":1,"draft_mode":"DFlash 2"},{"id":"flash","slots_total":32,"context":16384,"draft_mode":"AR"}]}`));
                 }
                 return Http.text(404, "not found");
             });
@@ -129,6 +129,15 @@ test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and GizStack 
         const d3 = Engines.discoverTarget(`http://127.0.0.1:${p3}`, "");
         expect(d3.engine).toBe("GizStack");
         expect(d3.draftMethod).toBe("DFlash 2");
+        expect(d3.model).toBe("q");
+        const flash = Engines.discoverTarget(`http://127.0.0.1:${p3}`, "", "flash");
+        expect(flash.model).toBe("flash");
+        expect(flash.draftMethod).toBe("none");
+        expect(flash.slots).toBe(32);
+        expect(flash.contextLen).toBe(16384);
+        const absent = Engines.discoverTarget(`http://127.0.0.1:${p3}`, "", "absent");
+        expect(absent.slots).toBe(0);
+        expect(absent.draftMethod).toBe("");
         const d4 = Engines.discoverTarget(`http://127.0.0.1:${p4}`, "");
         expect(d4.engine).toBe("RustingStrata");
         expect(d4.model).toBe("Qwen4-35B-A3B-UD-Q5_K_M.gguf");
@@ -191,7 +200,7 @@ test("CLI runner fetches live challenge, passes dynamic gates, and submits attes
             Http.serve(llmListener, (req: Request): Response => {
                 const path = Http.pathOf(req);
                 if (path === "/monitor/data") {
-                    return Http.json(200, utf8(`{"gpus":[{"power_w":213,"taken_bytes":21474836480}],"models":[{"peak_gen_tps":9999999}]}`));
+                    return Http.json(200, utf8(`{"gpus":[{"power_w":100,"taken_bytes":10737418240},{"power_w":113,"taken_bytes":10737418240}],"models":[{"id":"other","live_gen_tps":9999999},{"id":"mock-qwen4-nv4","peak_gen_tps":9999999}]}`));
                 }
                 if (path === "/v1/models") {
                     return Http.json(200, utf8(`{"object":"list","data":[{"id":"mock-qwen4-nv4","owned_by":"vllm"}]}`));

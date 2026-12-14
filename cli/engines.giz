@@ -93,8 +93,19 @@ function inferEngineFromHints(serverHdr: string, ownedBy: string, modelId: strin
     return matched !== undefined ? matched!.name : "";
 }
 
-/** Auto-discovers engine, version, model, quant, KV cache, draft method, slots, and context across every major engine. */
-export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarget {
+export function monitor(baseUrl: string, apiKey: string): Json {
+    return probeJson(baseUrl, "/monitor/data", apiKey).json ?? Json.null();
+}
+
+/** Never borrow another model's context, draft mode or running counters. */
+export function modelRow(rows: Vec<Json>, requested: string): Json {
+    if (rows.length === 0) { return Json.null(); }
+    if (requested === "" || (rows.length === 1 && rows[0].field("id").text() === "")) { return rows[0]; }
+    return rows.find(row => row.field("id").text() === requested) ?? Json.null();
+}
+
+/** Auto-discover the selected server and model from a shared monitor snapshot. */
+export function discoverTarget(baseUrl: string, apiKey: string, requested: string = "", snapshot?: Json): DiscoveredTarget {
     let out: DiscoveredTarget = {
         model: "", engine: "", engineVersion: "", quant: "",
         kvFormat: "", draftMethod: "", contextLen: 0, slots: 0, vramUsedMib: 0
@@ -104,8 +115,8 @@ export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarge
     const modelsRes = probeJson(baseUrl, "/v1/models", apiKey);
     if (modelsRes.ok && modelsRes.json !== undefined) {
         const data = modelsRes.json!.field("data").list();
-        if (data.length > 0) {
-            const m0 = data[0];
+        const m0 = modelRow(data, requested);
+        if (m0.isObject()) {
             out.model = m0.field("id").text().trim();
             const owned = m0.field("owned_by").text().trim();
             out.engine = inferEngineFromHints(modelsRes.serverHdr, owned, out.model);
@@ -128,10 +139,11 @@ export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarge
 
     // 2. GizStack native /monitor/data
     if (out.engine === "" || out.engine === gizStackName) {
-        const mon = probeJson(baseUrl, "/monitor/data", apiKey);
-        if (mon.ok && mon.json !== undefined) {
-            const j = mon.json!;
-            const mdl = j.field("model").text().trim();
+        const j = snapshot ?? monitor(baseUrl, apiKey);
+        if (j.isObject()) {
+            const selected = modelRow(j.field("models").list(), requested !== "" ? requested : out.model);
+            const id = selected.field("id").text().trim();
+            const mdl = id !== "" ? id : j.field("model").text().trim();
             const hasGiFields = j.get("slots") !== undefined || j.get("kv_capacity") !== undefined
                 || j.get("vram_used_mb") !== undefined || j.get("models") !== undefined || mdl !== "";
             if (hasGiFields) {
@@ -147,14 +159,13 @@ export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarge
                 else if (kvBits > 0) { out.kvFormat = `Q${kvBits}`; }
                 const draft = j.field("draft_method").text().trim();
                 // GizStack names each model's draft mode (DFlash 2, MTP, Self-Spec, AR) in its "models" rows.
-                const served = j.field("models").list();
-                const mode = served.length > 0 ? served[0].field("draft_mode").text().trim() : "";
+                const mode = selected.field("draft_mode").text().trim();
                 if (draft !== "") { out.draftMethod = draft; }
                 else if (j.field("drafter").text().trim() !== "") { out.draftMethod = j.field("drafter").text().trim(); }
                 else if (mode !== "") { out.draftMethod = mode === "AR" ? "none" : mode; }
-                const ctx = j.field("kv_capacity").integerOr(j.field("context").integerOr(0));
+                const ctx = selected.field("context").integerOr(j.field("kv_capacity").integerOr(j.field("context").integerOr(0)));
                 if (ctx > 0) { out.contextLen = ctx; }
-                const sl = j.field("slots").integerOr(0);
+                const sl = selected.field("slots_total").integerOr(j.field("slots").integerOr(0));
                 if (sl > 0) { out.slots = sl; }
                 const vram = j.field("vram_used_mb").integerOr(0);
                 if (vram > 0) { out.vramUsedMib = vram; }
