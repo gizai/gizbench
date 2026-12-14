@@ -668,3 +668,45 @@ test("CSRF origin/fetch-site guard, POST-only logout, chunk_count check, and mon
         cleanupDb(dbPath);
     }
 });
+
+test("DeepSeek-V4.1-Flash curated catalog spans multi-engine Standard and Specialized tiers with H2H overlap", () => {
+    const { ctx, dbPath } = freshContext("dsv41-curated");
+    try {
+        const rows = ctx.db.from<BenchRun>().filter((it) => it.modelSlug === "deepseek-v4.1-flash").rows();
+        expect(rows.length >= 40).toBe(true);
+        let engines = new Set<string>();
+        let standardEngines = new Set<string>();
+        let spark4Engines = new Set<string>();
+        let spark2Engines = new Set<string>();
+        for (const r of rows) {
+            engines.add(r.engineSlug);
+            if (r.track !== "custom") { standardEngines.add(r.engineSlug); }
+            if (r.hardwareSlug === "nvidia-dgx-spark-gb10-4x-512g-linux-cuda") { spark4Engines.add(r.engineSlug); }
+            if (r.hardwareSlug === "nvidia-dgx-spark-gb10-2x-256g-linux-cuda") { spark2Engines.add(r.engineSlug); }
+            expect(r.sourceUrl.startsWith("https://")).toBe(true);
+        }
+        // 9 engines total (GizStack, vLLM, SGLang, TensorFold, Basalt, MLX, Strata, llama.cpp, RustingStrata).
+        expect(engines.size >= 8).toBe(true);
+        // Unmodified Standard track spans >= 5 engines (GizStack, vLLM, Basalt, MLX, TensorFold, RustingStrata).
+        expect(standardEngines.size >= 5).toBe(true);
+        // Same-hardware multi-engine H2H on 4x DGX Spark (vLLM vs SGLang) and 2x DGX Spark (TensorFold vs vLLM).
+        expect(spark4Engines.size >= 2).toBe(true);
+        expect(spark2Engines.size >= 2).toBe(true);
+        // Official Lambda 4x B200 vLLM stays in Standard serving track with text-only + short-ctx + ext-drafter disclosures.
+        const b200 = ctx.db.from<BenchRun>().filter((it) => it.id === "cur-vl-dsv41-4xb200-c256").first()!;
+        expect(b200.track).toBe("serving");
+        expect(b200.conditions.includes("text-only")).toBe(true);
+        expect(b200.conditions.includes("short-ctx")).toBe(true);
+        expect(b200.conditions.includes("ext-drafter")).toBe(true);
+        expect(b200.conditions.includes("ram-offload")).toBe(false);
+        // Matrix page renders cleanly for DeepSeek-V4.1-Flash in both Standard and All modes.
+        const htmlStd = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=deepseek-v4.1-flash", [], b"")).body);
+        expect(htmlStd.includes("NVIDIA B200 (192 GB)")).toBe(true);
+        expect(htmlStd.includes("Apple M5 Ultra")).toBe(true);
+        const htmlAll = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=deepseek-v4.1-flash&best=all", [], b"")).body);
+        expect(htmlAll.includes("NVIDIA GB10 (DGX Spark)")).toBe(true);
+        expect(htmlAll.includes("NVIDIA RTX PRO 6000D (84 GB)")).toBe(true);
+    } finally {
+        cleanupDb(dbPath);
+    }
+});
