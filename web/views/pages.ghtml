@@ -49,7 +49,7 @@ import {
         <div class="b-cli-grid">
             <section class="card">
                 <div class="card-in">
-                    <h3>Live Anti-Tamper Attestation</h3>
+                    <h3>Live Challenge Attestation</h3>
                     <p class="hint">Every CLI &amp; <code>/monitor</code> submission passes 4 server-verified gates before it lands on the leaderboard:</p>
                     <ul class="b-guide-list">
                         <li><strong>GitHub identity:</strong> anonymous or spoofed submissions are refused; every run is tied to a verified GitHub <code>@handle</code> and shows on its contributor page.</li>

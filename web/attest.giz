@@ -77,6 +77,8 @@ function challengeKey(secret: bytes): bytes {
     return Security.purposeKey(secret, CHALLENGE_PURPOSE);
 }
 
+type ChallengeClaims = { cid: string; iat: i64; exp: i64; a: i64; b: i64; c: i64; jn: i64; nd: string; };
+
 /** Issues a fresh, HMAC-signed, single-use benchmark challenge with dynamic correctness parameters. */
 export function issueChallenge(secret: bytes, now: i64): LiveChallenge throws string {
     let idBytes: bytes;
@@ -100,11 +102,11 @@ export function issueChallenge(secret: bytes, now: i64): LiveChallenge throws st
     const niahNeedle = `GIZ-${w}-${num}`;
     const expiresAtMs = now + CHALLENGE_TTL_MS;
 
-    const claims = JsonMod.parse(JSON.stringify({
+    const claims: ChallengeClaims = {
         cid: challengeId, iat: now, exp: expiresAtMs,
         a: arithA, b: arithB, c: arithC, jn: jsonNonce, nd: niahNeedle
-    })).valueOr(Json.null());
-    const token = Security.signedClaims(challengeKey(secret), claims);
+    };
+    const token = Security.signClaims(challengeKey(secret), claims);
     return {
         challengeId, issuedAtMs: now, expiresAtMs,
         arithA, arithB, arithC, jsonNonce, niahNeedle, token
@@ -137,14 +139,14 @@ export function challengeWire(c: LiveChallenge): ChallengeWire {
     };
 }
 
-function verifyDynamicGates(claims: Json, ans: GateAnswers): { arithOk: bool; jsonOk: bool; niahOk: bool; } {
-    const a = claims.field("a").integerOr(0);
-    const b = claims.field("b").integerOr(0);
-    const c = claims.field("c").integerOr(0);
+function verifyDynamicGates(claims: ChallengeClaims, ans: GateAnswers): { arithOk: bool; jsonOk: bool; niahOk: bool; } {
+    const a = claims.a;
+    const b = claims.b;
+    const c = claims.c;
     const expectedArith = `${a * b + c}`;
     const arithOk = a > 0 && ans.arithOutput.includes(expectedArith);
 
-    const jn = claims.field("jn").integerOr(0);
+    const jn = claims.jn;
     let jsonOk = false;
     if (jn > 0 && ans.jsonOutput.trim() !== "") {
         const parsed = JsonMod.parse(extractJsonObject(ans.jsonOutput)).maybe();
@@ -156,7 +158,7 @@ function verifyDynamicGates(claims: Json, ans: GateAnswers): { arithOk: bool; js
         }
     }
 
-    const needle = claims.field("nd").text().trim().toUpperCase();
+    const needle = claims.nd.trim().toUpperCase();
     const niahOk = needle !== "" && ans.niahOutput.toUpperCase().includes(needle);
     return { arithOk, jsonOk, niahOk };
 }
@@ -250,14 +252,14 @@ export function verifyAndConsume(
     if (clientTool !== "gizbench-cli" && clientTool !== "gizstack-monitor" && clientTool !== "gizinfer-monitor") {
         throw "Unrecognized attestation client tool. Use the official gizbench CLI or GizStack /monitor.";
     }
-    const verified = Security.verifiedClaims(challengeKey(secret), token);
+    const verified = Security.verifyClaims<ChallengeClaims>(challengeKey(secret), token);
     if (verified === undefined) {
         throw "Invalid or tampered challenge_token signature.";
     }
     const claims = verified!;
-    const cid = claims.field("cid").text().trim();
-    const issuedAt = claims.field("iat").integerOr(0);
-    const expiresAt = claims.field("exp").integerOr(0);
+    const cid = claims.cid.trim();
+    const issuedAt = claims.iat;
+    const expiresAt = claims.exp;
     if (cid === "" || issuedAt <= 0 || expiresAt <= 0) {
         throw "Malformed challenge_token claims.";
     }

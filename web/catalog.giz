@@ -8,6 +8,7 @@ import * as Data from "@giz/model/data";
 import * as Query from "@giz/model/query";
 import {Json} from "gizlang/json";
 import * as Security from "gizlang/security";
+import * as Task from "gizlang/task";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchMeta,
     MAX_SLOTS, defaultWorkloadForSlots, validSourceKind, validStatus, canonicalEngineKind
@@ -69,15 +70,9 @@ function pickStr(item: Json, key: string, fallback: string, maxLen: i64): string
     return cleanText(item.field(key).text(), maxLen);
 }
 
-/** Applies a declarative JSON catalog patch (models, engines, hardware, runs, removals) directly to SQLite.
- * When `seedMode` is true (built-in bootstrap), existing live `catalog:` admin overrides and moderation state
- * are preserved and seed rows are tagged with `dedupHash = "seed:<id>"`. */
-export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = false): CatalogSyncResult throws string {
-    if (!doc.isObject()) { throw "Catalog payload must be a JSON object."; }
-    let res: CatalogSyncResult = { models: 0, engines: 0, hardware: 0, runsCreated: 0, runsUpdated: 0, runsRemoved: 0 };
-
-    // 1. Upsert models
-    for (const item of doc.field("models").list()) {
+function upsertCatalogModels(db: Data.Db, items: Vec<Json>, now: i64, seedMode: bool): i64 throws string {
+    let count: i64 = 0;
+    for (const item of items) {
         if (!item.isObject()) { continue; }
         const rawSlug = cleanText(item.field("slug").text(), 72);
         const name = cleanText(item.field("name").text() !== "" ? item.field("name").text() : rawSlug, 120);
@@ -101,12 +96,16 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = 
                 updated: seedMode ? itemUpdated : now
             };
             db.insertAll<BenchModel>([rec], Query.Existing.replace());
-            res.models += 1;
+            count += 1;
+            if ((count & 7) === 0) { Task.pause(); }
         } catch (e) { throw `Failed saving catalog model ${slug}: ${e.message}`; }
     }
+    return count;
+}
 
-    // 2. Upsert engines
-    for (const item of doc.field("engines").list()) {
+function upsertCatalogEngines(db: Data.Db, items: Vec<Json>, now: i64, seedMode: bool): i64 throws string {
+    let count: i64 = 0;
+    for (const item of items) {
         if (!item.isObject()) { continue; }
         const rawSlug = cleanText(item.field("slug").text(), 72);
         const name = cleanText(item.field("name").text() !== "" ? item.field("name").text() : rawSlug, 60);
@@ -136,12 +135,16 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = 
                 updated: seedMode ? itemUpdated : now
             };
             db.insertAll<BenchEngine>([rec], Query.Existing.replace());
-            res.engines += 1;
+            count += 1;
+            if ((count & 7) === 0) { Task.pause(); }
         } catch (e) { throw `Failed saving catalog engine ${slug}: ${e.message}`; }
     }
+    return count;
+}
 
-    // 3. Upsert hardware profiles
-    for (const item of doc.field("hardware").list()) {
+function upsertCatalogHardware(db: Data.Db, items: Vec<Json>, now: i64, seedMode: bool): i64 throws string {
+    let count: i64 = 0;
+    for (const item of items) {
         if (!item.isObject()) { continue; }
         const rawSlug = cleanText(item.field("slug").text(), 96);
         const gpuModel = cleanText(item.field("gpu_model").text(), 96);
@@ -179,13 +182,23 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = 
                 updated: seedMode ? itemUpdated : now
             };
             db.insertAll<BenchHardware>([rec], Query.Existing.replace());
-            res.hardware += 1;
+            count += 1;
+            if ((count & 7) === 0) { Task.pause(); }
         } catch (e) { throw `Failed saving catalog hardware ${slug}: ${e.message}`; }
     }
+    return count;
+}
 
-    // 4. Upsert catalog/curated/vendor runs by ID
-    for (const item of doc.field("runs").list()) {
+function upsertCatalogRuns(
+    db: Data.Db, items: Vec<Json>, now: i64, seedMode: bool
+): { created: i64; updated: i64; } throws string {
+    let created: i64 = 0;
+    let updated: i64 = 0;
+    let idx: i64 = 0;
+    for (const item of items) {
         if (!item.isObject()) { continue; }
+        idx += 1;
+        if ((idx & 7) === 0) { Task.pause(); }
         const rawModel = cleanText(item.field("model_slug").text() !== "" ? item.field("model_slug").text() : item.field("model").text(), 120);
         const rawEngine = cleanText(item.field("engine_slug").text() !== "" ? item.field("engine_slug").text() : item.field("engine").text(), 60);
         const rawHw = cleanText(item.field("hardware_slug").text() !== "" ? item.field("hardware_slug").text() : item.field("gpu_model").text(), 96);
@@ -239,7 +252,6 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = 
             : `cat-${Security.digest(utf8(`${modelSlug}|${engineSlug}|${hwSlug}|${quant}|${kvFormat}|${draftMethod}|${workload}|${slots}|${engineVersion}`)).byteSlice(0, 16)}`;
 
         try {
-            // Ensure referenced dimensions exist (keep rich entries if already synced).
             db.insertAll<BenchModel>([{
                 slug: modelSlug, name: rawModel, family: inferFamily(rawModel), architecture: "Unknown",
                 paramsTotalM: 0, paramsActiveM: 0, hfRepo: "", contextMax: item.field("context_len").integerOr(0),
@@ -262,7 +274,6 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = 
             }], Query.Existing.keep());
 
             const cur = db.from<BenchRun>().filter((it) => it.id === id).first();
-            // In seedMode, preserve live DB admin catalog overrides once they already carry track metadata.
             if (seedMode && cur !== undefined && cur!.dedupHash.startsWith("catalog:") && cur!.track !== "") {
                 continue;
             }
@@ -287,42 +298,21 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = 
             const itemUpdated = item.field("updated").integerOr(now);
             const defaultModBy = seedMode ? "seed" : "catalog";
             const rec: BenchRun = {
-                id,
-                modelSlug,
-                engineSlug,
-                hardwareSlug: hwSlug,
-                engineVersion,
-                quant,
-                kvFormat,
-                draftMethod,
-                workload,
-                suiteVersion,
-                track: catCl.track,
-                conditions: catCl.conditions,
+                id, modelSlug, engineSlug, hardwareSlug: hwSlug, engineVersion, quant, kvFormat, draftMethod,
+                workload, suiteVersion, track: catCl.track, conditions: catCl.conditions,
                 promptTokens: Math.maxI64(0, item.field("prompt_tokens").integerOr(0)),
                 cachedTokens: Math.maxI64(0, item.field("cached_tokens").integerOr(0)),
                 outputTokens: Math.maxI64(0, item.field("output_tokens").integerOr(0)),
                 contextLen: Math.maxI64(0, item.field("context_len").integerOr(0)),
-                slots,
-                decodeSoloX10: soloX10,
-                decodeAggX10: aggX10,
-                prefillX10,
+                slots, decodeSoloX10: soloX10, decodeAggX10: aggX10, prefillX10,
                 ttftMs: Math.maxI64(0, item.field("ttft_ms").integerOr(0)),
-                watts,
-                tokPerWX10,
-                exactPass: item.field("exact_pass").integerOr(0),
+                watts, tokPerWX10, exactPass: item.field("exact_pass").integerOr(0),
                 vramUsedMib: Math.maxI64(0, item.field("vram_used_mib").integerOr(0)),
                 ramUsedMib: Math.maxI64(0, item.field("ram_used_mib").integerOr(0)),
-                command: catCmd,
-                notes: catNotes,
-                submitter: cleanText(item.field("submitter").text(), 60),
-                submitterId: "",
-                submitterAvatar: "",
-                sourceKind,
-                sourceLabel: cleanText(item.field("source_label").text(), 60),
-                sourceUrl,
-                attested: false,
-                status: resolvedStatus,
+                command: catCmd, notes: catNotes,
+                submitter: cleanText(item.field("submitter").text(), 60), submitterId: "", submitterAvatar: "",
+                sourceKind, sourceLabel: cleanText(item.field("source_label").text(), 60), sourceUrl,
+                attested: false, status: resolvedStatus,
                 flagCount: cur !== undefined ? cur!.flagCount : 0,
                 moderationNote: cur !== undefined ? cur!.moderationNote : "",
                 moderatedBy: cur !== undefined && cur!.moderatedBy !== "" ? cur!.moderatedBy : defaultModBy,
@@ -333,11 +323,14 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = 
                 updated: seedMode ? itemUpdated : now
             };
             db.insertAll<BenchRun>([rec], Query.Existing.replace());
-            if (cur === undefined) { res.runsCreated += 1; } else { res.runsUpdated += 1; }
+            if (cur === undefined) { created += 1; } else { updated += 1; }
         } catch (e) { throw `Failed saving catalog run ${id}: ${e.message}`; }
     }
+    return { created, updated };
+}
 
-    // 5. Optional removals
+function applyCatalogRemovals(db: Data.Db, doc: Json): i64 throws string {
+    let removed: i64 = 0;
     for (const rid of doc.field("remove_runs").list()) {
         const id = cleanText(rid.text(), 96);
         if (id === "") { continue; }
@@ -345,7 +338,7 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = 
             const cur = db.from<BenchRun>().filter((it) => it.id === id).first();
             if (cur !== undefined) {
                 void(db.from<BenchRun>().filter((it) => it.id === id).remove());
-                res.runsRemoved += 1;
+                removed += 1;
             }
         } catch (e) { throw `Failed removing run ${id}: ${e.message}`; }
     }
@@ -376,7 +369,22 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = 
             }
         } catch { /* skip missing or referenced hardware */ }
     }
-    return res;
+    return removed;
+}
+
+/** Applies a declarative JSON catalog patch (models, engines, hardware, runs, removals) directly to SQLite.
+ * Yields cooperatively with `Task.pause()` so startup seeding and live admin sync never stall concurrent tasks. */
+export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = false): CatalogSyncResult throws string {
+    if (!doc.isObject()) { throw "Catalog payload must be a JSON object."; }
+    const models = upsertCatalogModels(db, doc.field("models").list(), now, seedMode);
+    const engines = upsertCatalogEngines(db, doc.field("engines").list(), now, seedMode);
+    const hardware = upsertCatalogHardware(db, doc.field("hardware").list(), now, seedMode);
+    const runRes = upsertCatalogRuns(db, doc.field("runs").list(), now, seedMode);
+    const runsRemoved = applyCatalogRemovals(db, doc);
+    return {
+        models, engines, hardware,
+        runsCreated: runRes.created, runsUpdated: runRes.updated, runsRemoved
+    };
 }
 
 /** Exports the live DB catalog in the exact round-trip schema accepted by `applyCatalog` (admin-only). */

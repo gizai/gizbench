@@ -1,0 +1,321 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Declarative SSR web routes built on @giz/app/server (RenderCache + withGzip + protectOrigin + modular views).
+import * as Http from "gizlang/http";
+import {Request, Response, Header} from "gizlang/http";
+import * as Server from "@giz/app/server";
+import {BenchRun} from "./schema.giz";
+import * as Store from "./store.giz";
+import * as Query from "./query.giz";
+import * as Auth from "./auth.giz";
+import * as Input from "./input.giz";
+import * as LeaderboardView from "./views/leaderboard.ghtml";
+import * as AdvisorView from "./views/advisor.ghtml";
+import * as DetailView from "./views/detail.ghtml";
+import * as PagesView from "./views/pages.ghtml";
+import {ModItem} from "./views/format.giz";
+import {
+    AppContext, AppRoute, AppHandler, RENDER_CACHE_SECONDS,
+    getSnapshot, bumpDataVersion, ssrPage, notFoundPage, safeForm, clientHash, throttle
+} from "./context.giz";
+
+const INSTALL_SH = "#!/bin/sh\n" +
+    "set -eu\n" +
+    "REPO=\"https://github.com/gizai/gizbench.git\"\n" +
+    "BIN_DIR=\"${GIZBENCH_BIN_DIR:-$HOME/.local/bin}\"\n" +
+    "SRC_DIR=\"${GIZBENCH_SRC_DIR:-$HOME/.local/share/gizbench}\"\n" +
+    "if ! command -v giz >/dev/null 2>&1; then\n" +
+    "  echo \"giz CLI not found. Installing @gizai/cli first...\"\n" +
+    "  if command -v npm >/dev/null 2>&1; then npm install -g @gizai/cli; else echo \"Install the Gizlang toolchain from https://github.com/gizai/gizlang first.\" >&2; exit 1; fi\n" +
+    "fi\n" +
+    "mkdir -p \"$BIN_DIR\" \"$(dirname \"$SRC_DIR\")\"\n" +
+    "if [ -d \"$SRC_DIR/.git\" ]; then git -C \"$SRC_DIR\" pull --ff-only; else git clone --depth 1 \"$REPO\" \"$SRC_DIR\"; fi\n" +
+    "cd \"$SRC_DIR\"\n" +
+    "giz build main.giz --release -o \"$BIN_DIR/gizbench\"\n" +
+    "echo \"Installed gizbench to $BIN_DIR/gizbench\"\n" +
+    "echo \"Next: gizbench login && gizbench run --url http://127.0.0.1:8000 --submit\"\n";
+
+function explorerPage(ctx: AppContext, request: Request, kind: string, key: string): Response {
+    const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+    const admin = Auth.isAdmin(ctx.auth, request, user);
+    const snap = getSnapshot(ctx);
+    const meta = Query.catalogMeta(snap);
+    const q = Server.queryOf(request);
+    let f = Input.filterFromQuery(q, ctx.db);
+    if (kind === "") {
+        if ((f.view === "matrix" || f.view === "pareto") && f.model === "" && !Input.hasQueryKey(q, "model")) { f.model = "qwen4-35b-a3b"; }
+        f.user = "";
+        const rows = Query.filterRuns(snap, f);
+        const notice = Input.authNoticeMessage(q.get("auth_notice").trim());
+        const matrix = f.view === "matrix" ? Query.buildMatrix(rows, f.sort, f.track, snap, f.bestMode) : Query.buildMatrix([], f.sort, f.track, snap, f.bestMode);
+        const pareto = f.view === "pareto" ? Query.buildPareto(rows, f.track, snap, f.bestMode) : Query.buildPareto([], f.track, snap, f.bestMode);
+        return ssrPage(ctx, request, "GizBench · Open LLM Inference Benchmarks", LeaderboardView.leaderboardPage(user, admin, meta, f, rows, matrix, pareto, notice).markup);
+    }
+    const page = Query.entityPage(snap, kind, key);
+    if (page === undefined) {
+        const what = Query.kindLabel(kind, false);
+        return notFoundPage(ctx, request, user, admin, `${what} not found`, `No ${what.toLowerCase()} named "${key}" has benchmark runs on GizBench.`);
+    }
+    const e = page!;
+    if (kind === "model") { f.model = e.key; }
+    else if (kind === "engine") { f.engine = e.key; }
+    else if (kind === "gpu") { f.gpu = e.key; }
+    else { f.user = e.key; }
+    const rows = Query.filterRuns(snap, f);
+    const matrix = f.view === "matrix" ? Query.buildMatrix(rows, f.sort, f.track, snap, f.bestMode) : Query.buildMatrix([], f.sort, f.track, snap, f.bestMode);
+    const pareto = f.view === "pareto" ? Query.buildPareto(rows, f.track, snap, f.bestMode) : Query.buildPareto([], f.track, snap, f.bestMode);
+    return ssrPage(ctx, request, `${e.title} · GizBench`, LeaderboardView.entityPage(user, admin, meta, e, f, rows, matrix, pareto).markup);
+}
+
+function indexRoute(kind: string): AppHandler {
+    return (ctx, request, _p) => {
+        const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+        const admin = Auth.isAdmin(ctx.auth, request, user);
+        const rows = Query.entityIndex(getSnapshot(ctx), kind);
+        return ssrPage(ctx, request, `${Query.kindLabel(kind, true)} · GizBench`, LeaderboardView.indexPage(user, admin, kind, rows).markup);
+    };
+}
+
+function entityRoute(kind: string): AppHandler {
+    return (ctx, request, params) => {
+        const key = params.get("key");
+        if (kind === "engine" && key.toLowerCase() === "gizinfer") {
+            return Http.redirect(Http.STATUS_MOVED_PERMANENTLY, "/engines/gizstack");
+        }
+        return explorerPage(ctx, request, kind, key);
+    };
+}
+
+function cachedWebPages(cache: Server.RenderCache<AppContext>): Vec<AppRoute> {
+    return cache.routes(Server.withGzip<AppContext>([
+        Server.get<AppContext>("/", (ctx, request, _p) => explorerPage(ctx, request, "", "")),
+        Server.get<AppContext>("/models", indexRoute("model")),
+        Server.get<AppContext>("/engines", indexRoute("engine")),
+        Server.get<AppContext>("/gpus", indexRoute("gpu")),
+        Server.get<AppContext>("/users", indexRoute("user")),
+        Server.get<AppContext>("/models/{key}", entityRoute("model")),
+        Server.get<AppContext>("/engines/{key}", entityRoute("engine")),
+        Server.get<AppContext>("/gpus/{key}", entityRoute("gpu")),
+        Server.get<AppContext>("/users/{key}", entityRoute("user")),
+        Server.get<AppContext>("/advisor", (ctx, request, _p) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const admin = Auth.isAdmin(ctx.auth, request, user);
+            const snap = getSnapshot(ctx);
+            const meta = Query.catalogMeta(snap);
+            const q = Server.queryOf(request);
+            const rawModel = q.get("model").trim();
+            const explicitModel = Input.hasQueryKey(q, "model");
+            const model = (rawModel === "all" || (explicitModel && rawModel === "")) ? "" : (rawModel !== "" ? rawModel : "qwen4-35b-a3b");
+            const rawUc = q.get("use_case").trim().toLowerCase();
+            const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
+            const rawTr = q.get("track").trim().toLowerCase();
+            const advTrack = rawTr === "all" ? "all" : (rawTr === "comparable" || rawTr === "suite" ? rawTr : "standard");
+            const cards = Query.advise(snap, model, q.get("gpu").trim(), Input.parseI64Or(q.get("vram"), 0), q.get("os").trim(), q.get("backend").trim(), useCase, advTrack);
+            return ssrPage(ctx, request, "Engine Advisor · GizBench", AdvisorView.advisorPage(user, admin, meta, model, q.get("gpu").trim(), Input.parseI64Or(q.get("vram"), 0), q.get("os").trim(), q.get("backend").trim(), useCase, advTrack, cards).markup);
+        }),
+        Server.get<AppContext>("/methodology", (ctx, request, _p) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const admin = Auth.isAdmin(ctx.auth, request, user);
+            return ssrPage(ctx, request, "Methodology & API · GizBench", PagesView.methodologyPage(user, admin, Query.catalogMeta(getSnapshot(ctx))).markup);
+        }),
+        Server.get<AppContext>("/runs/{id}", (ctx, request, params) => {
+            const id = params.get("id");
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const admin = Auth.isAdmin(ctx.auth, request, user);
+            const snap = getSnapshot(ctx);
+            let found: Option<BenchRun> = undefined;
+            for (const r of snap.runs) { if (r.id === id) { found = r; break; } }
+            if (found === undefined || (found!.status === "removed" && !admin)) {
+                return notFoundPage(ctx, request, user, admin, "Benchmark run not found", "This benchmark run does not exist or has been removed.");
+            }
+            const v = Query.hydrate(snap, found!);
+            const q = Server.queryOf(request);
+            let banner = "";
+            let bannerKind = "note";
+            if (q.get("submitted") === "1") { banner = "Attested benchmark run published!"; }
+            else if (q.get("submitted") === "flagged") { banner = "Benchmark run recorded and auto-flagged as a statistical outlier for admin review."; bannerKind = "warning"; }
+            else if (q.get("flagged") === "1") { banner = "Thank you — your report has been logged for moderation review."; }
+            else if (q.get("flag_err") !== "") { banner = Input.flagErrorMessage(q.get("flag_err").trim()); bannerKind = "warning"; }
+            else if (q.get("moderated") !== "") { banner = Input.moderationNoticeMessage(q.get("moderated").trim()); }
+            const flags = admin ? Query.flagsOf(ctx.db, v.run.id) : [];
+            return ssrPage(ctx, request, `${v.model.name} · ${v.engine.name} · GizBench`, DetailView.detailPage(user, admin, v, Query.engineBaseName(snap, v.engine), Query.peerRuns(snap, v), flags, banner, bannerKind).markup);
+        })
+    ]), RENDER_CACHE_SECONDS, ["catalog"]);
+}
+
+function dynamicWebRoutes(): Vec<AppRoute> {
+    return Server.withGzip<AppContext>([
+        Server.get<AppContext>("/health", (ctx, _r, _p) => {
+            const meta = Query.catalogMeta(getSnapshot(ctx));
+            return Server.jsonReply({ ok: true, service: "gizbench", runs: meta.totalRuns, verified: meta.verifiedRuns }, Http.STATUS_OK, [
+                Header("access-control-allow-origin", "*"), Header("cache-control", "no-store")
+            ]);
+        }),
+        Server.get<AppContext>("/install.sh", (_c, _r, _p) => Response(Http.STATUS_OK, [
+            Header("content-type", "text/plain; charset=utf-8"), Header("cache-control", "public, max-age=300")
+        ], utf8(INSTALL_SH))),
+        Server.get<AppContext>("/assets/logo-light.svg", (ctx, request, _p) => Http.assetReply(request, ctx.logoLightAsset, [
+            Header("content-type", ctx.logoLightAsset.contentType), Header("cache-control", "public, max-age=86400")
+        ])),
+        Server.get<AppContext>("/assets/logo-dark.svg", (ctx, request, _p) => Http.assetReply(request, ctx.logoDarkAsset, [
+            Header("content-type", ctx.logoDarkAsset.contentType), Header("cache-control", "public, max-age=86400")
+        ])),
+        Server.get<AppContext>("/assets/mark.svg", (ctx, request, _p) => Http.assetReply(request, ctx.markAsset, [
+            Header("content-type", ctx.markAsset.contentType), Header("cache-control", "public, max-age=86400")
+        ])),
+        Server.get<AppContext>("/auth/login", (ctx, request, _p) => Auth.handleLogin(ctx.auth, request)),
+        Server.get<AppContext>("/auth/callback", (ctx, request, _p) => Auth.handleCallback(ctx.auth, request)),
+        Server.get<AppContext>("/auth/cli", (ctx, request, _p) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const admin = Auth.isAdmin(ctx.auth, request, user);
+            const code = Server.queryOf(request).get("code").trim().toUpperCase();
+            if (user === undefined) {
+                return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode(code !== "" ? `/auth/cli?code=${Http.encode(code)}` : "/auth/cli")}`);
+            }
+            return ssrPage(ctx, request, "Authorize CLI · GizBench", PagesView.cliAuthPage(user, admin, code, false, "").markup);
+        }),
+        Server.get<AppContext>("/auth/monitor-token", (ctx, request, _p) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const admin = Auth.isAdmin(ctx.auth, request, user);
+            if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode("/auth/monitor-token")}`); }
+            return ssrPage(ctx, request, "Connect /monitor · GizBench", PagesView.monitorTokenPage(user, admin, "", user!.login).markup);
+        }),
+        Server.get<AppContext>("/submit", (ctx, request, _p) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const admin = Auth.isAdmin(ctx.auth, request, user);
+            const q = Server.queryOf(request);
+            const authMsg = Input.authNoticeMessage(q.get("auth_notice").trim());
+            const notice = authMsg !== "" ? authMsg : Input.submitNoticeMessage(q.get("notice").trim());
+            const tokens = user !== undefined ? Auth.listUserTokens(ctx.db, user!.githubId) : [];
+            return ssrPage(ctx, request, "Submit Benchmarks · GizBench", PagesView.submitPage(user, admin, ctx.auth.origin, Query.catalogMeta(getSnapshot(ctx)).allEngines, tokens, "", notice).markup);
+        }),
+        Server.post<AppContext>("/submit", (_c, _r, _p) => Http.text(
+            Http.STATUS_METHOD_NOT_ALLOWED,
+            "Manual web form submission is disabled. Sign in with GitHub and submit via `gizbench run --url <server> --submit` or GizStack /monitor."
+        )),
+        Server.get<AppContext>("/moderate", (ctx, request, _p) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const admin = Auth.isAdmin(ctx.auth, request, user);
+            if (!admin) {
+                if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/moderate"); }
+                return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required to moderate benchmarks.");
+            }
+            const snap = getSnapshot(ctx);
+            const q = Server.queryOf(request);
+            const tabRaw = q.get("state").trim().toLowerCase();
+            const tab = (tabRaw === "unverified" || tabRaw === "removed" || tabRaw === "all") ? tabRaw : "flagged";
+            let items: Vec<ModItem> = [];
+            for (const r of snap.runs) {
+                const matchTab = tab === "all" || r.status === tab || (tab === "flagged" && r.flagCount > 0 && r.status !== "removed");
+                if (matchTab) { items.push({ view: Query.hydrate(snap, r), flags: Query.flagsOf(ctx.db, r.id) }); }
+            }
+            items.sort((a, b) => a.view.run.updated > b.view.run.updated);
+            return ssrPage(ctx, request, "Moderation · GizBench", PagesView.moderatePage(user, admin, Query.catalogMeta(snap), tab, items, Input.moderationNoticeMessage(q.get("moderated").trim())).markup);
+        })
+    ]);
+}
+
+function protectedWebPosts(): Vec<AppRoute> {
+    return Server.protectOrigin<AppContext>([
+        Server.post<AppContext>("/auth/logout", (ctx, request, _p) => Auth.handleLogout(ctx.auth, request)),
+        Server.post<AppContext>("/auth/cli", (ctx, request, _p) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const admin = Auth.isAdmin(ctx.auth, request, user);
+            if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/auth/cli"); }
+            const fCode = safeForm(request).get("code").trim().toUpperCase();
+            try {
+                void(Auth.approveCliAuth(ctx.db, fCode, user!, sys.time()));
+                return ssrPage(ctx, request, "CLI Authorized · GizBench", PagesView.cliAuthPage(user, admin, fCode, true, "").markup);
+            } catch (why) {
+                return ssrPage(ctx, request, "Authorize CLI · GizBench", PagesView.cliAuthPage(user, admin, fCode, false, why).markup);
+            }
+        }),
+        Server.post<AppContext>("/auth/monitor-token", (ctx, request, _p) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const admin = Auth.isAdmin(ctx.auth, request, user);
+            if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode("/auth/monitor-token")}`); }
+            try {
+                const issued = Auth.issueApiToken(ctx.db, user!, "GizStack /monitor", sys.time());
+                const script = `<script>(function(){try{if(window.opener){window.opener.postMessage({type:"gizbench-token",token:${JSON.stringify(issued.token)},login:${JSON.stringify(user!.login)}},"*");window.close();}}catch(e){}})();</script>`;
+                return ssrPage(ctx, request, "Connected /monitor · GizBench", PagesView.monitorTokenPage(user, admin, issued.token, user!.login).markup + utf8(script));
+            } catch (why) { return Http.text(Http.STATUS_INTERNAL_ERROR, why); }
+        }),
+        Server.post<AppContext>("/submit/token", (ctx, request, _p) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const admin = Auth.isAdmin(ctx.auth, request, user);
+            if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/submit"); }
+            try {
+                const issued = Auth.issueApiToken(ctx.db, user!, safeForm(request).get("label").trim(), sys.time());
+                return ssrPage(ctx, request, "Submit Benchmarks · GizBench", PagesView.submitPage(user, admin, ctx.auth.origin, Query.catalogMeta(getSnapshot(ctx)).allEngines, Auth.listUserTokens(ctx.db, user!.githubId), issued.token, "").markup);
+            } catch (why) {
+                sys.printError(`[gizbench] personal token creation failed: ${why}`);
+                return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?notice=token_err");
+            }
+        }),
+        Server.post<AppContext>("/submit/token/revoke", (ctx, request, _p) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/submit"); }
+            void(Auth.revokeTokenById(ctx.db, user!.githubId, safeForm(request).get("token_id").trim()));
+            return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?notice=revoked");
+        }),
+        Server.post<AppContext>("/runs/{id}/flag", (ctx, request, params) => {
+            const id = params.get("id");
+            if (!throttle(ctx, request, "flg", 30, 150)) { return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flag_err=throttled`); }
+            const form = safeForm(request);
+            try {
+                Store.flagRun(ctx.db, id, form.get("reason").trim() !== "" ? form.get("reason").trim() : "impossible-speed", form.get("detail").trim(), clientHash(request), sys.time());
+                bumpDataVersion(ctx);
+                return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flagged=1`);
+            } catch (why) {
+                sys.printError(`[gizbench] flag run ${id} failed: ${why}`);
+                return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flag_err=failed`);
+            }
+        }),
+        Server.post<AppContext>("/moderate", (ctx, request, _p) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const admin = Auth.isAdmin(ctx.auth, request, user);
+            if (!admin) {
+                if (user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/moderate"); }
+                return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required to moderate benchmarks.");
+            }
+            const f = safeForm(request);
+            const safeBack = f.get("return_to").trim() !== "" && Http.localPath(f.get("return_to").trim()) ? f.get("return_to").trim() : "/moderate";
+            try {
+                Store.moderateRun(ctx.db, f.get("run_id").trim(), f.get("action").trim(), f.get("note").trim(), user !== undefined ? `@${user!.login}` : "admin", sys.time());
+                bumpDataVersion(ctx);
+                return Http.redirect(Http.STATUS_SEE_OTHER, `${safeBack}${safeBack.includes("?") ? "&" : "?"}moderated=${Http.encode(f.get("action").trim())}`);
+            } catch (why) { return Http.text(Http.STATUS_BAD_REQUEST, why); }
+        }),
+        Server.post<AppContext>("/moderate/curate", (ctx, request, _p) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            if (!Auth.isAdmin(ctx.auth, request, user)) { return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required."); }
+            const f = safeForm(request);
+            const vramGb = Input.parseF64Or(f.get("vram_gb"), 0.0);
+            try {
+                const res = Store.submit(ctx.db, {
+                    modelName: f.get("model"), modelHfRepo: "", engineName: f.get("engine"), engineVersion: f.get("engine_version"),
+                    quant: f.get("quant"), kvFormat: "auto", draftMethod: "auto", os: f.get("os"), osVersion: "", backend: f.get("backend"),
+                    gpuVendor: "", gpuModel: f.get("gpu"), gpuArch: "", gpuCount: Input.parseI64Or(f.get("gpu_count"), 1),
+                    vramPerGpuMib: i64(Math.round(vramGb * 1024.0)), cpuModel: "", hostRamMib: 0, topology: "",
+                    workload: f.get("workload"), suiteVersion: "", track: f.get("track"), conditions: f.get("conditions"),
+                    promptTokens: 0, cachedTokens: 0, outputTokens: 0, contextLen: 0, slots: Input.parseI64Or(f.get("slots"), 1),
+                    decodeSolo: Input.parseF64Or(f.get("decode_solo"), 0.0), decodeAgg: Input.parseF64Or(f.get("decode_agg"), 0.0),
+                    prefillTps: Input.parseF64Or(f.get("prefill_tps"), 0.0), ttftMs: Input.parseI64Or(f.get("ttft_ms"), 0),
+                    watts: 0, tokPerW: 0.0, exactPass: 0, vramUsedMib: 0, ramUsedMib: 0, command: "", notes: f.get("notes"),
+                    submitter: f.get("submitter"), submitterId: "", submitterAvatar: "", sourceKind: "curated",
+                    sourceLabel: f.get("source_label"), sourceUrl: f.get("source_url"), attested: false, measuredDay: "", verified: true
+                }, sys.time(), true);
+                bumpDataVersion(ctx);
+                return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${res.run.id}?submitted=1`);
+            } catch (why) {
+                sys.printError(`[gizbench] admin curate failed: ${why}`);
+                return Http.redirect(Http.STATUS_SEE_OTHER, "/moderate?moderated=curate_err");
+            }
+        })
+    ]);
+}
+
+export function webRoutes(cache: Server.RenderCache<AppContext>): Vec<AppRoute> {
+    return cachedWebPages(cache).concat(dynamicWebRoutes()).concat(protectedWebPosts());
+}

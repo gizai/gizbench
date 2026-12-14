@@ -61,7 +61,7 @@ import * as Explorer from "./explorer.ghtml";
 
         <section class="b-foot-strip card">
             <div class="card-in">
-                <h3>Tamper-Resistant Benchmarking Across Every Engine</h3>
+                <h3>Attested Benchmarking Across Every Engine</h3>
                 <p class="hint">Sign in with GitHub and run the official CLI against {engineNamesSummary(meta.allEngines, "or")}: <code>gizbench login &amp;&amp; gizbench run --url http://127.0.0.1:8000 --submit</code>.</p>
                 <p class="small muted">
                     <a href="/submit">Submit via Official Tool →</a>{" · "}

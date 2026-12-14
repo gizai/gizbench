@@ -101,21 +101,24 @@ export function isAdminLogin(cfg: AuthConfig, login: string): bool {
     return cfg.admins.includes(clean);
 }
 
-/** Signs a GitHub user session cookie payload with HMAC-SHA256 via gizlang/security. */
+type SessionClaims = { sub: string; gid: string; login: string; name: string; avatar: string; exp: i64; };
+type OAuthFlowClaims = { s: string; to: string; e: i64; };
+
+/** Signs a GitHub user session cookie payload with HMAC-SHA256 via typed `Security.signClaims<T>`. */
 export function signSession(
     cfg: AuthConfig, githubId: string, login: string, name: string, avatarUrl: string, now: i64
 ): string {
     const exp = now + SESSION_LIFE_SECONDS * 1000;
     const cleanLogin = login.trim();
-    const claims = JsonMod.parse(JSON.stringify({
+    const claims: SessionClaims = {
         sub: `github:${githubId.trim()}`,
         gid: githubId.trim(),
         login: cleanLogin,
         name: name.trim() !== "" ? name.trim() : cleanLogin,
         avatar: avatarUrl.trim(),
         exp
-    })).valueOr(Json.null());
-    return Security.signedClaims(Security.purposeKey(cfg.secret, SESSION_PURPOSE), claims);
+    };
+    return Security.signClaims(Security.purposeKey(cfg.secret, SESSION_PURPOSE), claims);
 }
 
 function fallbackCookie(name: string, value: string, maxAge: i64, secure: bool): string {
@@ -143,20 +146,19 @@ function clearFlowCookieHeader(cfg: AuthConfig): string {
         .valueOr(fallbackCookie(flowCookieName(cfg), "", 0, cfg.secure));
 }
 
-/** Verifies the signed GitHub session cookie on `request`. */
+/** Verifies the signed GitHub session cookie on `request` via typed `Security.verifyClaims<T>`. */
 export function currentUser(cfg: AuthConfig, request: Request): Option<User> {
     const raw = Http.cookie(request, sessionCookieName(cfg));
     if (raw === undefined || raw! === "") { return undefined; }
-    const verified = Security.verifiedClaims(Security.purposeKey(cfg.secret, SESSION_PURPOSE), raw!);
+    const verified = Security.verifyClaims<SessionClaims>(Security.purposeKey(cfg.secret, SESSION_PURPOSE), raw!);
     if (verified === undefined) { return undefined; }
     const c = verified!;
-    const exp = c.field("exp").integerOr(0);
-    if (exp <= 0 || exp <= sys.time()) { return undefined; }
-    const login = c.field("login").text().trim();
-    const gid = c.field("gid").text().trim();
-    const sub = c.field("sub").text().trim();
-    const name = c.field("name").text().trim();
-    const avatarUrl = c.field("avatar").text().trim();
+    if (c.exp <= 0 || c.exp <= sys.time()) { return undefined; }
+    const login = c.login.trim();
+    const gid = c.gid.trim();
+    const sub = c.sub.trim();
+    const name = c.name.trim();
+    const avatarUrl = c.avatar.trim();
     if (login === "" || sub === "") { return undefined; }
     return {
         sub,
@@ -348,10 +350,8 @@ export function handleLogin(cfg: AuthConfig, request: Request): Response {
         return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?auth_notice=unconfigured");
     }
     const state = Text.hexEncode(sys.randomBytes(24).valueOr(Crypto.sha256(utf8(`st-${sys.time()}`)).slice(0, 24)));
-    const flowClaims = JsonMod.parse(JSON.stringify({
-        s: state, to: next, e: sys.time() + OAUTH_FLOW_LIFE_SECONDS * 1000
-    })).valueOr(Json.null());
-    const flowCookie = Security.signedClaims(Security.purposeKey(cfg.secret, FLOW_PURPOSE), flowClaims);
+    const flowClaims: OAuthFlowClaims = { s: state, to: next, e: sys.time() + OAUTH_FLOW_LIFE_SECONDS * 1000 };
+    const flowCookie = Security.signClaims(Security.purposeKey(cfg.secret, FLOW_PURPOSE), flowClaims);
     const callback = `${cfg.origin}/auth/callback`;
     const authUrl = `${cfg.githubAuthorizeUrl}?client_id=${Http.encode(cfg.githubClientId)}` +
         `&redirect_uri=${Http.encode(callback)}&scope=${Http.encode("read:user")}&state=${Http.encode(state)}`;
@@ -379,7 +379,7 @@ export function handleCallback(cfg: AuthConfig, request: Request): Response {
     const code = q.get("code").trim();
     const state = q.get("state").trim();
     const flowRaw = Http.cookie(request, flowCookieName(cfg)) ?? "";
-    const flowClaims = flowRaw !== "" ? Security.verifiedClaims(Security.purposeKey(cfg.secret, FLOW_PURPOSE), flowRaw) : undefined;
+    const flowClaims = flowRaw !== "" ? Security.verifyClaims<OAuthFlowClaims>(Security.purposeKey(cfg.secret, FLOW_PURPOSE), flowRaw) : undefined;
     if (code === "" || state === "" || flowClaims === undefined) {
         return Response(Http.STATUS_SEE_OTHER, [
             Header("location", "/?auth_notice=expired"),
@@ -387,7 +387,7 @@ export function handleCallback(cfg: AuthConfig, request: Request): Response {
         ], b"");
     }
     const fc = flowClaims!;
-    if (fc.field("e").integerOr(0) <= sys.time() || !Crypto.equal(utf8(fc.field("s").text()), utf8(state))) {
+    if (fc.e <= sys.time() || !Crypto.equal(utf8(fc.s), utf8(state))) {
         return Response(Http.STATUS_SEE_OTHER, [
             Header("location", "/?auth_notice=mismatch"),
             clearFlow, Header("cache-control", "no-store")
@@ -417,7 +417,7 @@ export function handleCallback(cfg: AuthConfig, request: Request): Response {
         }
         const user = verifyGithubAccessToken(cfg, access);
         const sessionTok = signSession(cfg, user.githubId, user.login, user.name, user.avatarUrl, sys.time());
-        const target = safeNext(fc.field("to").text());
+        const target = safeNext(fc.to);
         return Response(Http.STATUS_SEE_OTHER, [
             Header("location", target),
             clearFlow,

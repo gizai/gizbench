@@ -743,3 +743,43 @@ test("DeepSeek-V4.1-Flash separates practical full-cap runs from Restricted prof
         cleanupDb(dbPath);
     }
 });
+
+test("Gzip response compression, RenderCache 304 ETag, version invalidation, and automatic CORS OPTIONS preflight", () => {
+    const { ctx, dbPath } = freshContext("gzip-cache");
+    try {
+
+        // 1. Identity vs gzip transfer size on homepage.
+        const rawRes = WebHttp.handleRequest(ctx, Request("GET", "/", [], b""));
+        expect(rawRes.status).toBe(200);
+        const gzRes = WebHttp.handleRequest(ctx, Request("GET", "/", [Header("accept-encoding", "gzip")], b""));
+        expect(gzRes.status).toBe(200);
+        expect(Http.header(gzRes.headers, "content-encoding") ?? "").toBe("gzip");
+        expect((Http.header(gzRes.headers, "vary") ?? "").toLowerCase().includes("accept-encoding")).toBe(true);
+        // Gzipped homepage must shrink by >80% (e.g. ~500 KB -> ~50 KB).
+        expect(gzRes.body.length * 5 < rawRes.body.length).toBe(true);
+
+        // 2. RenderCache hit returns 304 Not Modified on matching ETag and invalidates when dataVersion bumps.
+        const etag = Http.header(gzRes.headers, "etag") ?? "";
+        expect(etag !== "").toBe(true);
+        const notMod = WebHttp.handleRequest(ctx, Request("GET", "/", [
+            Header("accept-encoding", "gzip"),
+            Header("if-none-match", etag)
+        ], b""));
+        expect(notMod.status).toBe(304);
+
+        const verBefore = ctx.dataVersion.load();
+        const flagRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs/cur-vl-dsv41-4xb200-c256/flag", [
+            Header("content-type", "application/json")
+        ], utf8(JSON.stringify({ reason: "other", detail: "cache invalidation check" }))));
+        expect(flagRes.status).toBe(200);
+        expect(ctx.dataVersion.load() > verBefore).toBe(true);
+
+        // 3. Automatic 204 CORS OPTIONS preflight via Server.withCors.
+        const opt = WebHttp.handleRequest(ctx, Request("OPTIONS", "/api/v1/runs", [], b""));
+        expect(opt.status).toBe(204);
+        expect(Http.header(opt.headers, "access-control-allow-origin") ?? "").toBe("*");
+        expect(Http.header(opt.headers, "access-control-max-age") ?? "").toBe("86400");
+    } finally {
+        cleanupDb(dbPath);
+    }
+});

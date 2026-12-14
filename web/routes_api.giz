@@ -1,0 +1,290 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Declarative REST API route group (`/api/v1/*`) built on @giz/app/server middleware and typed extractors.
+import * as Http from "gizlang/http";
+import {Request, Response} from "gizlang/http";
+import * as Server from "@giz/app/server";
+import * as JsonMod from "gizlang/json";
+import {workloads, tracks, conditionSpecs, canonicalEngineKind} from "./schema.giz";
+import * as Store from "./store.giz";
+import * as Query from "./query.giz";
+import * as Auth from "./auth.giz";
+import * as Attest from "./attest.giz";
+import * as Input from "./input.giz";
+import {
+    AppContext, AppRoute, MAX_BODY_BYTES, RENDER_CACHE_SECONDS,
+    getSnapshot, bumpDataVersion, errJson, noStoreJson, cacheableJson,
+    clientHash, throttle, requireAdminApi
+} from "./context.giz";
+
+type GithubTokenBody = { github_token: string; };
+type FlagBody = { reason: string; detail: string; };
+type ModerateBody = { action: string; note: string; };
+type MetaModelWire = { slug: string; name: string; family: string; architecture: string; params_total_m: i64; params_active_m: i64; hf_repo: string; };
+type MetaEngineWire = { slug: string; name: string; engine_kind: string; base_engine: string; license: string; runtime_stack: string; backends: string; os_list: string; install_cmd: string; };
+type MetaWorkloadWire = { id: string; label: string; summary: string; };
+type MetaTrackWire = { id: string; label: string; short_label: string; summary: string; };
+type MetaConditionWire = { id: string; label: string; summary: string; restricts_parity: bool; };
+type MetaWire = {
+    total_runs: i64; verified_runs: i64; exact_runs: i64; community_runs: i64;
+    models: Vec<MetaModelWire>; engines: Vec<MetaEngineWire>;
+    workloads: Vec<MetaWorkloadWire>; tracks: Vec<MetaTrackWire>; conditions: Vec<MetaConditionWire>;
+};
+type ReceiptItemWire = { workload: string; id: string; status: string; updated: bool; auto_flagged: bool; url: string; };
+
+function handleAttestedSubmission(ctx: AppContext, request: Request, defaultSource: string): Response {
+    const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+    const admin = Auth.isAdmin(ctx.auth, request, user);
+    if (!throttle(ctx, request, "sub", 60, 300)) {
+        return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many submissions. Try again later.");
+    }
+    if (user === undefined && !admin) {
+        return errJson(Http.STATUS_UNAUTHORIZED, "GitHub authentication is required to submit benchmarks. Run `gizbench login` or sign in with GitHub on bench.gizstack.com.");
+    }
+    if (request.body.length > MAX_BODY_BYTES) {
+        return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Payload too large.");
+    }
+    const parsed = JsonMod.parse(string(request.body)).maybe();
+    if (parsed === undefined || !parsed!.isObject()) {
+        return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON.");
+    }
+    const root = parsed!;
+    const batch = root.field("runs").list();
+    const items = batch.length > 0 ? batch : [root];
+    if (items.length > 24) {
+        return errJson(Http.STATUS_BAD_REQUEST, "Too many workloads in one submission batch (max 24).");
+    }
+
+    const now = sys.time();
+    const isAdminBearerOnly = Auth.isAdminBearer(ctx.auth, request) && user === undefined;
+    let attested = false;
+    let exactOverride: i64 = -1;
+    let resolvedSource = defaultSource;
+
+    if (!isAdminBearerOnly) {
+        let telems: Vec<Attest.RunTelemetry> = [];
+        for (const it of items) { telems.push(Input.telemetryFromJson(root, it)); }
+        try {
+            const verified = Attest.verifyAndConsume(
+                ctx.db, ctx.auth.secret, root.field("attestation"), telems,
+                user !== undefined ? user!.sub : "admin", now, ctx.auth.allowFastAttest
+            );
+            attested = true;
+            exactOverride = verified.exactPass;
+            resolvedSource = (verified.clientTool === "gizstack-monitor" || verified.clientTool === "gizinfer-monitor") ? "monitor" : "cli";
+        } catch (why) {
+            return errJson(why.includes("replay") ? Http.STATUS_CONFLICT : Http.STATUS_BAD_REQUEST, why);
+        }
+    }
+
+    let resultsWire: Vec<ReceiptItemWire> = [];
+    let firstRes: Option<Store.SubmitResult> = undefined;
+    for (const it of items) {
+        try {
+            const input = Input.submitInputFromJson(root, it, resolvedSource, isAdminBearerOnly, user, attested, exactOverride);
+            const res = Store.submit(ctx.db, input, now, isAdminBearerOnly);
+            if (firstRes === undefined) { firstRes = res; }
+            resultsWire.push({
+                workload: res.run.workload, id: res.run.id, status: res.run.status,
+                updated: res.updated, auto_flagged: res.autoFlagged,
+                url: `${ctx.auth.origin}/runs/${res.run.id}`
+            });
+        } catch (why) {
+            return errJson(Http.STATUS_BAD_REQUEST, why);
+        }
+    }
+    bumpDataVersion(ctx);
+    const first = firstRes!;
+    return noStoreJson({
+        ok: true,
+        id: first.run.id,
+        status: first.run.status,
+        updated: first.updated,
+        attested,
+        auto_flagged: first.autoFlagged,
+        total_reports: first.totalRuns,
+        url: `${ctx.auth.origin}/runs/${first.run.id}`,
+        results: resultsWire
+    }, first.updated ? Http.STATUS_OK : Http.STATUS_CREATED);
+}
+
+function cachedApiReads(cache: Server.RenderCache<AppContext>): Vec<AppRoute> {
+    return cache.routes(Server.withGzip<AppContext>([
+        Server.get<AppContext>("/summary", (ctx, _r, _p) => cacheableJson(Query.inferenceSummaryWire(ctx.db))),
+        Server.get<AppContext>("/runs", (ctx, request, _p) => {
+            const snap = getSnapshot(ctx);
+            const q = Server.queryOf(request);
+            const f = Input.filterFromQuery(q, ctx.db);
+            const limit = Math.maxI64(1, Math.minI64(500, Input.parseI64Or(q.get("limit"), 200)));
+            const rows = Query.filterRuns(snap, f);
+            const sliced = rows.length > limit ? rows.slice(0, limit) : rows;
+            return cacheableJson({ total: rows.length, count: sliced.length, runs: sliced.map(Query.runWire) });
+        }),
+        Server.get<AppContext>("/meta", (ctx, _r, _p) => {
+            const meta = Query.catalogMeta(getSnapshot(ctx));
+            const out: MetaWire = {
+                total_runs: meta.totalRuns, verified_runs: meta.verifiedRuns,
+                exact_runs: meta.exactRuns, community_runs: meta.communityRuns,
+                models: meta.models.map((m): MetaModelWire => ({
+                    slug: m.slug, name: m.name, family: m.family, architecture: m.architecture,
+                    params_total_m: m.paramsTotalM, params_active_m: m.paramsActiveM, hf_repo: m.hfRepo
+                })),
+                engines: meta.engines.map((e): MetaEngineWire => ({
+                    slug: e.slug, name: e.name, engine_kind: canonicalEngineKind(e.engineKind),
+                    base_engine: e.baseEngine, license: e.license, runtime_stack: e.runtimeStack,
+                    backends: e.backends, os_list: e.osList, install_cmd: e.installCmd
+                })),
+                workloads: workloads().map((w): MetaWorkloadWire => ({ id: w.id, label: w.label, summary: w.summary })),
+                tracks: tracks().map((t): MetaTrackWire => ({ id: t.id, label: t.label, short_label: t.shortLabel, summary: t.summary })),
+                conditions: conditionSpecs().map((c): MetaConditionWire => ({ id: c.id, label: c.label, summary: c.summary, restricts_parity: c.restrictsParity }))
+            };
+            return cacheableJson(out);
+        }),
+        Server.get<AppContext>("/advisor", (ctx, request, _p) => {
+            const snap = getSnapshot(ctx);
+            const q = Server.queryOf(request);
+            const rawModel = q.get("model").trim();
+            const model = rawModel === "all" ? "" : rawModel;
+            const rawUc = q.get("use_case").trim().toLowerCase();
+            const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
+            const rawTr = q.get("track").trim().toLowerCase();
+            const advTrack = rawTr === "all" ? "all" : (rawTr === "comparable" || rawTr === "suite" ? rawTr : "standard");
+            const cards = Query.advise(
+                snap, model, q.get("gpu").trim(), Input.parseI64Or(q.get("vram"), 0),
+                q.get("os").trim(), q.get("backend").trim(), useCase, advTrack
+            );
+            return cacheableJson({ count: cards.length, recommendations: cards.map(Query.advisorCardWire) });
+        })
+    ]), RENDER_CACHE_SECONDS, ["catalog"]);
+}
+
+function authAndSubmissionApi(): Vec<AppRoute> {
+    return Server.withGzip<AppContext>([
+        Server.get<AppContext>("/auth/me", (ctx, request, _p) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            if (user === undefined) { return noStoreJson({ authenticated: false }); }
+            const u = user!;
+            return noStoreJson({ authenticated: true, login: u.login, name: u.name, avatar_url: u.avatarUrl, admin: u.admin });
+        }),
+        Server.post<AppContext>("/auth/cli/start", (ctx, request, _p) => {
+            if (!throttle(ctx, request, "chl", 120, 600)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many login attempts."); }
+            try {
+                const s = Auth.startCliAuth(ctx.db, ctx.auth, sys.time());
+                return noStoreJson({ device_code: s.deviceCode, user_code: s.userCode, verify_url: s.verifyUrl, expires_in: s.expiresInSec });
+            } catch (why) { return errJson(Http.STATUS_INTERNAL_ERROR, why); }
+        }),
+        Server.get<AppContext>("/auth/cli/poll", (ctx, request, _p) => {
+            const p = Auth.pollCliAuth(ctx.db, Server.queryOf(request).get("code"), sys.time());
+            return noStoreJson({ status: p.status, token: p.token, login: p.login, name: p.name, avatar_url: p.avatarUrl });
+        }),
+        Server.post<AppContext>("/auth/github-token", (ctx, request, _p) => {
+            if (!throttle(ctx, request, "chl", 120, 600)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many login attempts."); }
+            let body: GithubTokenBody;
+            try { body = Server.jsonBody<GithubTokenBody>(request, MAX_BODY_BYTES); } catch (errResp: Response) { return errResp; }
+            try {
+                const ghUser = Auth.verifyGithubAccessToken(ctx.auth, body.github_token.trim());
+                const issued = Auth.issueApiToken(ctx.db, ghUser, "CLI (GitHub token)", sys.time());
+                return noStoreJson({ ok: true, token: issued.token, login: ghUser.login, name: ghUser.name, avatar_url: ghUser.avatarUrl });
+            } catch (why) { return errJson(Http.STATUS_UNAUTHORIZED, why); }
+        }),
+        Server.post<AppContext>("/auth/revoke", (ctx, request, _p) => {
+            return noStoreJson({ ok: Auth.revokeRawToken(ctx.db, Http.bearer(request)) });
+        }),
+        Server.post<AppContext>("/challenge", (ctx, request, _p) => {
+            if (!throttle(ctx, request, "chl", 120, 600)) {
+                return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many challenge requests. Try again shortly.");
+            }
+            try { return noStoreJson(Attest.challengeWire(Attest.issueChallenge(ctx.auth.secret, sys.time()))); }
+            catch (why) { return errJson(Http.STATUS_INTERNAL_ERROR, why); }
+        }),
+        Server.post<AppContext>("/ingest/monitor", (ctx, request, _p) => handleAttestedSubmission(ctx, request, "monitor")),
+        Server.post<AppContext>("/runs", (ctx, request, _p) => handleAttestedSubmission(ctx, request, "cli")),
+        Server.get<AppContext>("/runs/{id}", (ctx, request, params) => {
+            const runId = params.get("id");
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const admin = Auth.isAdmin(ctx.auth, request, user);
+            const snap = getSnapshot(ctx);
+            for (const r of snap.runs) {
+                if (r.id === runId && (r.status !== "removed" || admin)) {
+                    return noStoreJson(Query.runWire(Query.hydrate(snap, r)));
+                }
+            }
+            return errJson(Http.STATUS_NOT_FOUND, "Benchmark run not found.");
+        })
+    ]);
+}
+
+function adminApiRoutes(): Vec<AppRoute> {
+    return Server.withGzip<AppContext>(requireAdminApi([
+        Server.get<AppContext>("/admin/catalog", (ctx, request, _p) => {
+            const q = Server.queryOf(request);
+            const includeAll = q.get("all") === "1" || q.get("all") === "true";
+            try { return noStoreJson(Store.exportCatalogWire(ctx.db, includeAll)); }
+            catch (why) { return errJson(Http.STATUS_INTERNAL_ERROR, why); }
+        }),
+        Server.post<AppContext>("/admin/catalog", (ctx, request, _p) => {
+            if (request.body.length > 1048576) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Catalog payload too large (max 1 MiB)."); }
+            const parsed = JsonMod.parse(string(request.body)).maybe();
+            if (parsed === undefined || !parsed!.isObject()) { return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON object."); }
+            try {
+                const r = Store.applyCatalog(ctx.db, parsed!, sys.time());
+                bumpDataVersion(ctx);
+                return noStoreJson({
+                    ok: true, models: r.models, engines: r.engines, hardware: r.hardware,
+                    runs_created: r.runsCreated, runs_updated: r.runsUpdated, runs_removed: r.runsRemoved
+                });
+            } catch (why) { return errJson(Http.STATUS_BAD_REQUEST, why); }
+        }),
+        Server.post<AppContext>("/runs/{id}/moderate", (ctx, request, params) => {
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const moderator = user !== undefined ? `@${user!.login}` : "bearer-admin";
+            let body: ModerateBody;
+            try { body = Server.jsonBody<ModerateBody>(request, MAX_BODY_BYTES); } catch (errResp: Response) { return errResp; }
+            try {
+                const updated = Store.moderateRun(ctx.db, params.get("id"), body.action, body.note, moderator, sys.time());
+                bumpDataVersion(ctx);
+                return noStoreJson({ ok: true, id: updated.id, status: updated.status, moderation_note: updated.moderationNote });
+            } catch (why) { return errJson(Http.STATUS_BAD_REQUEST, why); }
+        }),
+        Server.post<AppContext>("/ingest", (ctx, request, _p) => {
+            if (request.body.length > 262144) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Payload too large."); }
+            const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+            const parsed = JsonMod.parse(string(request.body)).maybe();
+            if (parsed === undefined) { return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON."); }
+            const batch = parsed!.field("runs").list();
+            const list = batch.length > 0 ? batch : [parsed!];
+            let ids: Vec<string> = [];
+            for (const item of list) {
+                try {
+                    const input = Input.submitInputFromJson(parsed!, item, "internal", true, user, true, -1);
+                    ids.push(Store.submit(ctx.db, input, sys.time(), true).run.id);
+                } catch (why) { return errJson(Http.STATUS_BAD_REQUEST, why); }
+            }
+            bumpDataVersion(ctx);
+            return noStoreJson({ ok: true, ingested: ids.length, ids }, Http.STATUS_CREATED);
+        })
+    ]));
+}
+
+export function apiRoutes(cache: Server.RenderCache<AppContext>): Vec<AppRoute> {
+    const sameOriginApi = Server.protectOrigin<AppContext>([
+        Server.post<AppContext>("/runs/{id}/flag", (ctx, request, params) => {
+            if (!throttle(ctx, request, "flg", 30, 150)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many reports. Try again later."); }
+            let body: FlagBody;
+            try { body = Server.jsonBody<FlagBody>(request, MAX_BODY_BYTES); } catch (errResp: Response) { return errResp; }
+            try {
+                const res = Store.flagRun(ctx.db, params.get("id"), body.reason, body.detail, clientHash(request), sys.time());
+                bumpDataVersion(ctx);
+                return noStoreJson({ ok: true, flag_count: res.flagCount, status: res.status });
+            } catch (why) { return errJson(Http.STATUS_BAD_REQUEST, why); }
+        })
+    ]);
+    return Server.withCors<AppContext>(
+        Server.group<AppContext>(
+            "/api/v1",
+            cachedApiReads(cache).concat(authAndSubmissionApi()).concat(sameOriginApi).concat(adminApiRoutes())
+        ),
+        "*", "GET, POST, OPTIONS", "content-type, authorization"
+    );
+}

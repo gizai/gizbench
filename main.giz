@@ -168,6 +168,7 @@ function cmdServe(args: Vec<string>): void {
     const defaultOrigin = originArg !== "" ? originArg : `http://${listen === "0.0.0.0" ? "127.0.0.1" : listen}:${port}`;
     const authCfg = Auth.loadConfig(defaultOrigin);
     const ctx = WebHttp.createContext(db, authCfg);
+    Task.pause();
     void(Task.spawn((): void => {
         while (true) {
             void(Auth.refreshRepoStars(authCfg.githubApiUrl, "gizai/gizbench"));

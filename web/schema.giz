@@ -212,7 +212,7 @@ export type BenchFlag = {
     created: i64;
 };
 
-/** Consumed single-use anti-tamper challenge IDs (prevents replaying attested benchmark payloads). */
+/** Consumed single-use challenge IDs (prevents replaying attested benchmark payloads). */
 @Table("bench_challenges")
 export type BenchChallenge = {
     @Key

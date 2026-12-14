@@ -4,7 +4,7 @@
 // Single shared HTTP/HTTPS client helper for GizBench CLI modules (auth, discovery, runner, report).
 // Eliminates duplicated Tls.openUrl / Incoming.restUpTo boilerplate and surfaces read errors explicitly.
 import * as Http from "gizlang/http";
-import {Header, Request, Incoming} from "gizlang/http";
+import {Header} from "gizlang/http";
 import * as Tls from "gizlang/tls";
 import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
@@ -25,7 +25,7 @@ export function trimTrailingSlash(url: string): string {
     return out;
 }
 
-/** Performs an HTTP/HTTPS request to `fullUrl` and reads up to `maxBytes` of response body.
+/** Performs an HTTP/HTTPS request to `fullUrl` via standard `Tls.fetchUrl` and reads up to `maxBytes`.
  * Throws a descriptive string on URL parse, connection, TLS, or body read failure. */
 export function requestUrl(
     method: string,
@@ -34,25 +34,15 @@ export function requestUrl(
     body: bytes = b"",
     maxBytes: i64 = 524288
 ): HttpReply throws string {
-    const u = Http.url(fullUrl);
-    if (u === undefined) { throw `Invalid URL: ${fullUrl}`; }
     let hs = headers;
     if (Http.header(hs, "user-agent") === undefined) {
         hs = [...hs, Header("user-agent", USER_AGENT)];
     }
-    let incoming: Incoming;
     try {
-        incoming = Tls.openUrl(u!, Request(method, u!.target, hs, body));
+        const res = Tls.fetchUrl(method, fullUrl, hs, body, maxBytes);
+        return { status: res.status, headers: res.headers, body: res.body };
     } catch (e) {
         throw `Could not reach ${fullUrl}: ${e.message}`;
-    }
-    try {
-        const data = incoming.restUpTo(maxBytes);
-        return { status: incoming.status, headers: incoming.headers, body: data };
-    } catch (e) {
-        throw `Failed reading response from ${fullUrl}: ${e.message}`;
-    } finally {
-        incoming.dispose();
     }
 }
 

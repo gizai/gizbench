@@ -3,6 +3,7 @@
 
 // Comparative benchmark analytics: Hardware × Engine pivot matrix, Interactivity vs Throughput
 // Pareto frontier chart, same-hardware peer lookups, and Engine Advisor ranking.
+import * as Task from "gizlang/task";
 import {
     BenchEngine, BenchHardware, BenchRun,
     workloadLabel, isComparableTrack, isStandardRankTrack, trackShortLabel,
@@ -240,7 +241,10 @@ export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: strin
     let restrictedTotal: i64 = 0;
     let restrictedHidden: i64 = 0;
 
+    let nMat: i64 = 0;
     for (const v of rows) {
+        nMat += 1;
+        if ((nMat & 31) === 0) { Task.pause(); }
         if (v.run.status === "flagged") { continue; }
         const val = metricValue(v.run, metricKind);
         if (val <= 0) { continue; }
@@ -429,7 +433,10 @@ export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: 
     let maxSolo = 0.0;
     let minAgg = 1.0e12;
     let maxAgg = 0.0;
+    let nPar: i64 = 0;
     for (const v of rows) {
+        nPar += 1;
+        if ((nPar & 31) === 0) { Task.pause(); }
         if (v.run.status === "flagged") { continue; }
         if (v.run.decodeSoloX10 <= 0 || v.run.decodeAggX10 <= 0) { continue; }
         const isStd = isStandardRankTrack(v.run.track);
