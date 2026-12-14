@@ -5,8 +5,8 @@
 // engine descriptions, controlled same-hardware Lab H2H runs, and high-trust cited benchmarks.
 // Note: static seed entries always carry `attested: false`; live `Attested` badges are reserved
 // strictly for challenge-verified CLI and /monitor submissions.
-import {BenchModel, BenchEngine, BenchHardware, BenchRun, ENGINE_BENCH} from "./schema.giz";
-import {engineSpecs} from "./engines.giz";
+import {BenchModel, BenchEngine, BenchHardware, BenchRun, ENGINE_BENCH, inferConditions, inferTrack} from "./schema.giz";
+import {engineSpecs, matchEngineSpec} from "./engines.giz";
 import {curatedModels, curatedHardware, curatedRuns} from "./curated.giz";
 
 const SEED_TS: i64 = 1796860800000; // 2026-12-10T00:00:00Z
@@ -63,6 +63,7 @@ export function seedEngines(): Vec<BenchEngine> {
         website: spec.website, runtimeStack: spec.runtimeStack,
         backends: spec.backends, osList: spec.osList,
         pros: spec.pros, cons: spec.cons, installCmd: spec.installCmd,
+        engineKind: spec.engineKind, baseEngine: spec.baseEngine,
         created: SEED_TS, updated: SEED_TS
     }));
 }
@@ -135,10 +136,16 @@ function runEx(
     decodeSoloX10: i64, decodeAggX10: i64, prefillX10: i64, ttftMs: i64,
     vramUsedMib: i64, ramUsedMib: i64, command: string, notes: string,
     submitter: string, sourceKind: string, sourceLabel: string, sourceUrl: string, measuredDay: string,
-    suiteVersion: string, watts: i64, tokPerWX10: i64, exactPass: i64, ts: i64
+    suiteVersion: string, watts: i64, tokPerWX10: i64, exactPass: i64, ts: i64,
+    explicitTrack: string = "", explicitConditions: string = ""
 ): BenchRun {
+    const spec = matchEngineSpec(engineSlug);
+    const engKind = spec !== undefined ? spec!.engineKind : "core";
+    const conditions = inferConditions(explicitConditions, engKind, suiteVersion, command, kvFormat);
+    const track = inferTrack(explicitTrack, engKind, suiteVersion, conditions, command);
     return {
         id, modelSlug, engineSlug, hardwareSlug, engineVersion, quant, kvFormat, draftMethod, workload, suiteVersion,
+        track, conditions,
         promptTokens, cachedTokens, outputTokens, contextLen, slots,
         decodeSoloX10, decodeAggX10, prefillX10, ttftMs, watts, tokPerWX10, exactPass, vramUsedMib, ramUsedMib,
         command, notes, submitter, submitterId: "", submitterAvatar: "",
@@ -154,14 +161,15 @@ function run(
     promptTokens: i64, cachedTokens: i64, outputTokens: i64, contextLen: i64, slots: i64,
     decodeSoloX10: i64, decodeAggX10: i64, prefillX10: i64, ttftMs: i64,
     vramUsedMib: i64, ramUsedMib: i64, command: string, notes: string,
-    submitter: string, sourceKind: string, sourceLabel: string, sourceUrl: string, measuredDay: string
+    submitter: string, sourceKind: string, sourceLabel: string, sourceUrl: string, measuredDay: string,
+    explicitTrack: string = "", explicitConditions: string = ""
 ): BenchRun {
     return runEx(
         id, modelSlug, engineSlug, hardwareSlug, engineVersion, quant, kvFormat, draftMethod, workload,
         promptTokens, cachedTokens, outputTokens, contextLen, slots,
         decodeSoloX10, decodeAggX10, prefillX10, ttftMs, vramUsedMib, ramUsedMib,
         command, notes, submitter, sourceKind, sourceLabel, sourceUrl, measuredDay,
-        "", 0, 0, 0, SEED_TS
+        "", 0, 0, 0, SEED_TS, explicitTrack, explicitConditions
     );
 }
 
@@ -393,19 +401,19 @@ export function seedRuns(): Vec<BenchRun> {
             3405, 3405, 5201, 45, 15462, 20480,
             "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 32 --kv 8",
             "20.8 GB MoE on 16 GB VRAM via LFU expert cache (124–134/257 experts in VRAM) + pinned RAM. Bit-exact.",
-            "", "internal", "Vendor Run", q4InfUrl, "2026-12-09", "", 0, 0, 1, SEED_TS),
+            "", "internal", "Vendor Run", q4InfUrl, "2026-12-09", "", 0, 0, 1, SEED_TS, "serving", "ram-offload"),
         runEx("seed-gi-q4-4070tis-c32", q4, "gizstack", r4070tis, "0.1.0-preview",
             "NVFP4", "Q8", "DFlash 2", "parallel-32x-jsonl", 256, 0, 512, 44100, 32,
             524, 16773, 0, 65, 15462, 20480,
             "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 32 --kv 4",
             "32x concurrent tiered serving on 16 GB consumer GPU (1,677.3 tok/s bench, 196 W NVML).",
-            "", "internal", "Vendor Run", q4InfUrl, "2026-12-09", "", 196, 86, 1, SEED_TS),
+            "", "internal", "Vendor Run", q4InfUrl, "2026-12-09", "", 196, 86, 1, SEED_TS, "serving", "ram-offload"),
         run("seed-gi-q4-4070tis-c16", q4, "gizstack", r4070tis, "0.1.0-preview",
             "NVFP4", "Q8", "DFlash 2", "parallel-16x", 256, 0, 512, 94000, 16,
             629, 10060, 0, 55, 15462, 20480,
             "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000 --slots 16 --kv 8",
             "16x concurrent tiered serving on 16 GB RTX 4070 Ti SUPER (62.9 tok/s/stream, 94K KV).",
-            "", "internal", "Vendor Run", q4InfUrl, "2026-12-09"),
+            "", "internal", "Vendor Run", q4InfUrl, "2026-12-09", "serving", "ram-offload"),
 
         // ---- AMD Radeon 8060S Strix Halo (RDNA 3.5 UMA, gfx1151) — Qwen4-35B-A3B ----
         runEx("seed-gi-q4-strix-solo", q4, "gizstack", strix, "0.1.0-preview",
@@ -433,7 +441,7 @@ export function seedRuns(): Vec<BenchRun> {
             1145, 1145, 14473, 708, 5530, 15050,
             "giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000",
             "20.8 GB MoE on 8 GB laptop GPU with LFU expert cache + DFlash 2 (114.5 tok/s; AR 58.6 tok/s; 1K prefill 1,447.3 tok/s).",
-            "", "internal", "Vendor Run", q4InfUrl, "2026-12-09"),
+            "", "internal", "Vendor Run", q4InfUrl, "2026-12-09", "serving", "ram-offload"),
 
         // ---- RTX 5090 (32 GB) — Qwen3.8-27B Dense ----
         run("seed-gi-q38-5090-solo-code", "qwen3.8-27b", "gizstack", r5090, "0.1.0-preview",
@@ -556,13 +564,13 @@ export function seedRuns(): Vec<BenchRun> {
             1718, 1718, 33189, 39, 29594, 122880,
             "giz serve deepseek-ai/DeepSeek-V4.1-Flash --port 8000",
             "Full 40-layer 552B MoE on 1x RTX 5090 (28.9 GiB VRAM + 120 GB pinned DDR5): 48.0 tok/s AR, 171.8 eff tok/s w/ DSpark n=5, 3,318.9 tok/s PP=128.",
-            "", "internal", "Vendor Run", q4InfUrl, "2026-12-10"),
+            "", "internal", "Vendor Run", q4InfUrl, "2026-12-10", "serving", "ram-offload"),
         run("seed-gi-dsv41-5090-c32", "deepseek-v4.1-flash", "gizstack", r5090, "0.1.0-preview (4d7c96f36)",
             "NV4+Q2", "BF16", "none", "parallel-32x", 128, 0, 256, 16384, 32,
             384, 12286, 33189, 39, 29594, 122880,
             "giz serve deepseek-ai/DeepSeek-V4.1-Flash --port 8000 --slots 32",
             "32x concurrent 552B MoE on 1x RTX 5090 via single-pass PCIe Gen5 pack_mma (26.05 ms/step, 1,228.6 tok/s).",
-            "", "internal", "Vendor Run", q4InfUrl, "2026-12-10")
+            "", "internal", "Vendor Run", q4InfUrl, "2026-12-10", "serving", "ram-offload")
     ];
     for (const r of curatedRuns()) { out.push(r); }
     return out;

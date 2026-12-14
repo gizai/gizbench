@@ -79,9 +79,38 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         const rsRuns = Query.filterRuns(snap, {
             q: "", model: "", engine: "rustingstrata", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
-            allVersions: false, scope: "", sort: "solo", view: "runs"
+            allVersions: false, scope: "", track: "", engineKind: "", sort: "solo", view: "runs"
         });
         expect(rsRuns.length >= 25).toBe(true);
+
+        // Engine lineage taxonomy: FlashSpec is separated as a vLLM overlay; Strata/PolyStrata are llama.cpp forks.
+        expect(snap.engines.get("flashspec")!.engineKind).toBe("overlay");
+        expect(snap.engines.get("flashspec")!.baseEngine).toBe("vllm");
+        expect(snap.engines.get("strata")!.engineKind).toBe("fork");
+        expect(snap.engines.get("strata")!.baseEngine).toBe("llama.cpp");
+        expect(snap.engines.get("vllm")!.engineKind).toBe("core");
+        expect(Store.canonicalEngineSlug("FlashSpec")).toBe("flashspec");
+
+        // FlashSpec runs are separated into flashspec (track=custom) while unmodified vLLM+b12x runs stay Standard Serving under vllm.
+        const fsRuns = Query.filterRuns(snap, {
+            q: "", model: "qwen3.8-flash-next", engine: "flashspec", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
+            os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
+            allVersions: false, scope: "", track: "", engineKind: "", sort: "agg", view: "table"
+        });
+        expect(fsRuns.length).toBe(4);
+        for (const v of fsRuns) {
+            expect(v.run.track).toBe("custom");
+            expect(v.run.conditions.includes("overlay")).toBe(true);
+            expect(v.run.conditions.includes("text-only")).toBe(true);
+            expect(v.run.conditions.includes("private-suite")).toBe(true);
+        }
+        const vlStdRuns = Query.filterRuns(snap, {
+            q: "", model: "qwen3.8-flash-next", engine: "vllm", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
+            os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
+            allVersions: false, scope: "", track: "comparable", engineKind: "core", sort: "agg", view: "table"
+        });
+        expect(vlStdRuns.length >= 10).toBe(true);
+        expect(vlStdRuns[0].run.decodeAggX10).toBe(9434); // Stock vLLM V2 + b12x C8 (unpolluted by FlashSpec 2701 or 16K text-only 1345)
 
         // Referential integrity, modern-only curation, clickable source URLs, and zero duplicate curated slots.
         let seenCurated = new Set<string>();
@@ -100,13 +129,13 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
             }
         }
 
-        // Matrix only awards `Best` where >=2 engines competed, and sorts multi-engine rows first.
+        // Matrix only awards `Best` where >=2 comparable engines compete, and sorts multi-engine rows first.
         const q4Rows = Query.filterRuns(snap, {
             q: "", model: "qwen4-35b-a3b", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
-            allVersions: false, scope: "", sort: "solo", view: "matrix"
+            allVersions: false, scope: "", track: "", engineKind: "", sort: "solo", view: "matrix"
         });
-        const mat = Query.buildMatrix(q4Rows, "solo");
+        const mat = Query.buildMatrix(q4Rows, "solo", "", snap);
         expect(mat.rows.length > 0 && mat.rows[0].populatedCount >= 2).toBe(true);
         for (const mr of mat.rows) {
             if (mr.populatedCount < 2) {
@@ -114,19 +143,57 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
             }
         }
 
-        // Advisor withholds `Recommended` on All models and anchors single-model cards cleanly to one GPU.
+        // Advisor defaults to Standard Serving (excluding FlashSpec overlay unless track=all), withholds Recommended on All models.
         const allAdv = Query.advise(snap, "", "", 0, "", "", "balanced");
         for (const c of allAdv) { expect(c.recommended).toBe(false); }
         const q4Adv = Query.advise(snap, "qwen4-35b-a3b", "", 0, "", "", "solo");
         expect(q4Adv.length >= 2 && q4Adv[0].recommended).toBe(true);
+        const q38AdvStd = Query.advise(snap, "qwen3.8-flash-next", "", 0, "", "", "batched", "comparable");
+        for (const c of q38AdvStd) { expect(c.engine.slug !== "flashspec").toBe(true); }
+        const q38AdvAll = Query.advise(snap, "qwen3.8-flash-next", "", 0, "", "", "batched", "all");
+        expect(q38AdvAll.some(c => c.engine.slug === "flashspec")).toBe(true);
+
+        // Qwen3.8-Flash-Next fair Matrix (All Tracks): FlashSpec (2,701 Specialized) NEVER steals green Best from Standard Serving;
+        // vLLM cell reflects unmodified Standard Serving (943.4), and Pareto chart builds cleanly with frontier points.
+        const q38AggRows = Query.filterRuns(snap, {
+            q: "", model: "qwen3.8-flash-next", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
+            os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
+            allVersions: false, scope: "", track: "", engineKind: "", sort: "agg", view: "matrix"
+        });
+        const q38AggMat = Query.buildMatrix(q38AggRows, "agg", "", snap);
+        let proRowIdx: i64 = -1;
+        for (const i of range(0, q38AggMat.rows.length)) {
+            if (q38AggMat.rows[i].hw.slug === "nvidia-rtx-pro-6000-blackwell-server-edition-1x-96g-linux-cuda") { proRowIdx = i; break; }
+        }
+        expect(proRowIdx >= 0).toBe(true);
+        for (const i of range(0, q38AggMat.engines.length)) {
+            const es = q38AggMat.engines[i].slug;
+            const cell = q38AggMat.rows[proRowIdx].cells[i];
+            if (es === "flashspec") {
+                expect(cell.hasRun).toBe(true);
+                expect(cell.aggX10).toBe(27010);
+                expect(cell.track).toBe("custom");
+                expect(cell.isBest).toBe(false);
+            }
+            if (es === "vllm") {
+                expect(cell.hasRun).toBe(true);
+                expect(cell.aggX10).toBe(9434);
+                expect(cell.track).toBe("serving");
+                expect(cell.isBest).toBe(true);
+            }
+        }
+        const q38Pareto = Query.buildPareto(q38AggRows, "", snap);
+        expect(q38Pareto.points.length >= 10).toBe(true);
+        expect(q38Pareto.frontierPoints.length >= 2).toBe(true);
+        expect(q38Pareto.frontierPath.startsWith("M")).toBe(true);
 
         // Qwen3.8-Flash-Next same-hardware multi-engine H2H matrix (1x RTX PRO 6000 & 1x RTX 5090).
         const q38Rows = Query.filterRuns(snap, {
             q: "", model: "qwen3.8-flash-next", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
-            allVersions: false, scope: "", sort: "solo", view: "matrix"
+            allVersions: false, scope: "", track: "", engineKind: "", sort: "solo", view: "matrix"
         });
-        const q38Mat = Query.buildMatrix(q38Rows, "solo");
+        const q38Mat = Query.buildMatrix(q38Rows, "solo", "", snap);
         expect(q38Mat.rows.length >= 2).toBe(true);
         expect(q38Mat.rows[0].populatedCount >= 4).toBe(true);
         expect(q38Mat.rows[1].populatedCount >= 4).toBe(true);
@@ -393,11 +460,13 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
     try {
         // Every page renders via GizApp Server.shell with kernel script attached automatically.
         const pages = [
-            "/", "/?view=matrix", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology",
+            "/", "/?view=matrix", "/?view=pareto", "/?view=matrix&model=qwen3.8-flash-next", "/?view=pareto&model=qwen3.8-flash-next",
+            "/?track=comparable&model=qwen3.8-flash-next", "/advisor?model=qwen4-35b-a3b", "/advisor?model=qwen3.8-flash-next", "/submit", "/methodology",
             "/models", "/engines", "/gpus", "/users",
-            "/models/qwen4-35b-a3b", "/models/qwen4-35b-a3b?view=matrix", "/models/qwen3.8-flash-next", "/models/qwen3.8-flash-next?view=matrix", "/models/qwen3.6-35b-a3b", "/models/qwen3.6-35b-a3b?view=matrix",
-            "/engines/llama.cpp", "/engines/exllamav2", "/engines/exllamav3", "/engines/tensorfold", "/engines/rustingstrata",
-            "/gpus/nvidia-geforce-rtx-5090", "/gpus/nvidia-geforce-rtx-5090?sort=solo&quant=NVFP4"
+            "/models/qwen4-35b-a3b", "/models/qwen4-35b-a3b?view=matrix", "/models/qwen3.8-flash-next", "/models/qwen3.8-flash-next?view=matrix", "/models/qwen3.8-flash-next?view=pareto", "/models/qwen3.6-35b-a3b", "/models/qwen3.6-35b-a3b?view=matrix",
+            "/engines/llama.cpp", "/engines/flashspec", "/engines/exllamav2", "/engines/exllamav3", "/engines/tensorfold", "/engines/rustingstrata",
+            "/gpus/nvidia-geforce-rtx-5090", "/gpus/nvidia-geforce-rtx-5090?sort=solo&quant=NVFP4",
+            "/runs/cur-fs-q38fn-pro6000-c64"
         ];
         for (const p of pages) {
             const r = WebHttp.handleRequest(ctx, Request("GET", p, [], b""));
@@ -407,6 +476,33 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
             expect(html.includes(ctx.shell.kernel.path)).toBe(true);
             expect(html.includes("/assets/logo-light.svg")).toBe(true);
         }
+
+        // FlashSpec detail page discloses specialized conditions and shows same-hardware peer comparison.
+        const fsDetail = string(WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-fs-q38fn-pro6000-c64", [], b"")).body);
+        expect(fsDetail.includes("Runtime Overlay")).toBe(true);
+        expect(fsDetail.includes("Private Suite")).toBe(true);
+        expect(fsDetail.includes("Same-Hardware Engine Peers")).toBe(true);
+        expect(fsDetail.includes("vLLM overlay")).toBe(true);
+
+        // Pareto page renders SVG frontier chart and legend.
+        const paretoHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=pareto&model=qwen3.8-flash-next", [], b"")).body);
+        expect(paretoHtml.includes("b-pareto-svg")).toBe(true);
+        expect(paretoHtml.includes("Pareto Frontier Points")).toBe(true);
+
+        // Symmetric flag disclosure: --no-vision automatically tags text-only on any engine.
+        const noVisRun = Store.submit(ctx.db, {
+            modelName: "Qwen3.8-Flash-Next", modelHfRepo: "", engineName: "GizStack", engineVersion: "test-1",
+            quant: "NVFP4", kvFormat: "Q8", draftMethod: "MTP", os: "Linux", osVersion: "", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA RTX PRO 6000 Blackwell Server Edition", gpuArch: "sm_120",
+            gpuCount: 1, vramPerGpuMib: 97887, cpuModel: "", hostRamMib: 0, topology: "",
+            workload: "solo-code", suiteVersion: "suite-v1", promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 65536, slots: 1, decodeSolo: 255.0, decodeAgg: 255.0, prefillTps: 0.0, ttftMs: 50,
+            watts: 300, tokPerW: 0.8, exactPass: 1, vramUsedMib: 90000, ramUsedMib: 0,
+            command: "giz serve model --no-vision --kv 8", notes: "test", submitter: "@test", submitterId: "github:55",
+            submitterAvatar: "", sourceKind: "cli", sourceLabel: "", sourceUrl: "", attested: true, measuredDay: "2026-12-14", verified: true
+        }, sys.time(), true);
+        expect(noVisRun.run.track).toBe("suite");
+        expect(noVisRun.run.conditions.includes("text-only")).toBe(true);
 
         // Entity pages carry their own facts and keep their filters on their own path.
         const eng = string(WebHttp.handleRequest(ctx, Request("GET", "/engines/llama.cpp", [], b"")).body);

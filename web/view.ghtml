@@ -9,10 +9,17 @@ import * as Http from "gizlang/http";
 import * as Text from "gizlang/text";
 import * as Layout from "./layout.ghtml";
 import {User} from "./auth.giz";
-import {BenchEngine, BenchRun, BenchFlag, BenchApiToken, workloads, workloadLabel, flagReasons, sourceLabel, statusLabel, exactLabel, methodLabel} from "./schema.giz";
 import {
-    RunView, Filter, CatalogMeta, AdvisorCard, HardwareMatrix, MatrixCell, EntityPage, EntityRow, EntityStats, Facet,
-    fmtTpsX10, fmtTpsShort, fmtTokPerW, fmtVram, fmtMib, fmtParams, gpuShortLabel, gpuSlug, userHandle,
+    BenchEngine, BenchRun, BenchFlag, BenchApiToken,
+    workloads, workloadLabel, tracks, trackLabel, trackShortLabel, isComparableTrack,
+    conditionSpecs, parseConditions, conditionLabel, conditionSummary,
+    engineKindLabel, engineLineageShort,
+    flagReasons, sourceLabel, statusLabel, exactLabel, methodLabel
+} from "./schema.giz";
+import {
+    RunView, Filter, CatalogMeta, AdvisorCard, HardwareMatrix, MatrixCell, ParetoChart, ParetoPoint,
+    EntityPage, EntityRow, EntityStats, Facet,
+    fmtTpsX10, fmtTpsShort, fmtTokPerW, fmtVram, fmtMib, fmtParams, fmtCtxShort, gpuShortLabel, gpuSlug, userHandle,
     entityHref, kindPath, kindLabel, engineNamesSummary, otherOpenAiEngineNames
 } from "./query.giz";
 
@@ -63,9 +70,42 @@ function modelHref(v: RunView): string { return entityHref("model", v.model.slug
 function engineHref(v: RunView): string { return entityHref("engine", v.engine.slug); }
 function gpuHref(v: RunView): string { return entityHref("gpu", gpuSlug(v.hw.gpuModel)); }
 
-function filterHref(x: Ex, sort: string, view: string, scope: string = "__keep"): string {
+function trackBadgeClass(track: string): string {
+    if (track === "suite") { return "b-pill b-track-suite"; }
+    if (track === "custom") { return "b-pill b-track-custom"; }
+    if (track === "kernel") { return "b-pill b-track-kernel"; }
+    return "b-pill b-track-serving";
+}
+
+function conditionTooltip(raw: string): string {
+    const cs = parseConditions(raw);
+    if (cs.length === 0) { return ""; }
+    return cs.map(c => `${conditionLabel(c)}: ${conditionSummary(c)}`).join(" | ");
+}
+
+function conditionLabelsShort(raw: string, maxItems: i64): Vec<string> {
+    const cs = parseConditions(raw);
+    let out: Vec<string> = [];
+    for (const i of range(0, cs.length)) {
+        if (i >= maxItems) { break; }
+        out.push(conditionLabel(cs[i]));
+    }
+    return out;
+}
+
+function conditionOverflow(raw: string, maxItems: i64): i64 {
+    const n = parseConditions(raw).length;
+    return n > maxItems ? n - maxItems : 0;
+}
+
+function diamondPoints(cx: i64, cy: i64, r: i64): string {
+    return `${cx},${cy - r} ${cx + r},${cy} ${cx},${cy + r} ${cx - r},${cy}`;
+}
+
+function filterHref(x: Ex, sort: string, view: string, scope: string = "__keep", track: string = "__keep"): string {
     const f = x.f;
     const sc = scope === "__keep" ? f.scope : scope;
+    const tr = track === "__keep" ? f.track : track;
     let parts: Vec<string> = [];
     if (f.q !== "") { parts.push(`q=${Http.encode(f.q)}`); }
     if (f.model !== "" && x.lock !== "model") { parts.push(`model=${Http.encode(f.model)}`); }
@@ -79,16 +119,18 @@ function filterHref(x: Ex, sort: string, view: string, scope: string = "__keep")
     if (f.quant !== "") { parts.push(`quant=${Http.encode(f.quant)}`); }
     if (f.workload !== "") { parts.push(`workload=${Http.encode(f.workload)}`); }
     if (f.source !== "") { parts.push(`source=${Http.encode(f.source)}`); }
+    if (f.engineKind !== "") { parts.push(`engine_kind=${Http.encode(f.engineKind)}`); }
     if (f.verifiedOnly) { parts.push("verified=1"); }
     if (f.exactOnly) { parts.push("exact=1"); }
     if (f.allVersions) { parts.push("versions=all"); }
     if (sc !== "") { parts.push(`scope=${Http.encode(sc)}`); }
+    if (tr !== "") { parts.push(`track=${Http.encode(tr)}`); }
     if (sort !== "" && sort !== "agg") { parts.push(`sort=${Http.encode(sort)}`); }
-    if (view === "matrix") { parts.push("view=matrix"); }
+    if (view === "matrix" || view === "pareto") { parts.push(`view=${view}`); }
     return parts.length === 0 ? x.base : `${x.base}?${parts.join("&")}`;
 }
 
-/** The current list narrowed by one attribute (quant, workload, OS, backend, source, or exact-pass). */
+/** The current list narrowed by one attribute (quant, workload, OS, backend, source, track, or exact-pass). */
 function patchFilter(x: Ex, key: string, val: string): string {
     let nf: Filter = { ...x.f };
     if (key === "os") { nf.os = val; }
@@ -96,12 +138,15 @@ function patchFilter(x: Ex, key: string, val: string): string {
     else if (key === "quant") { nf.quant = val; }
     else if (key === "workload") { nf.workload = val; }
     else if (key === "source") { nf.source = val; }
+    else if (key === "track") { nf.track = val; }
     else if (key === "exact") { nf.exactOnly = val === "1"; }
     return filterHref({ f: nf, base: x.base, lock: x.lock }, nf.sort, nf.view);
 }
 
 function resetHref(x: Ex): string {
-    return x.f.view === "matrix" ? `${x.base}?view=matrix` : x.base;
+    if (x.f.view === "matrix") { return `${x.base}?view=matrix`; }
+    if (x.f.view === "pareto") { return `${x.base}?view=pareto`; }
+    return x.base;
 }
 
 function revsHref(r: RunView): string {
@@ -113,7 +158,7 @@ function hasActiveFilters(x: Ex): bool {
     return f.q !== "" || (f.model !== "" && x.lock !== "model") || (f.engine !== "" && x.lock !== "engine")
         || (f.gpu !== "" && x.lock !== "gpu") || f.gpuCountMin > 1 || f.vramMinGb > 0 || f.vramMaxGb > 0
         || f.os !== "" || f.backend !== "" || f.quant !== "" || f.workload !== "" || f.source !== ""
-        || f.verifiedOnly || f.exactOnly || f.allVersions || f.scope !== "";
+        || f.verifiedOnly || f.exactOnly || f.allVersions || f.scope !== "" || f.track !== "" || f.engineKind !== "";
 }
 
 function useCaseOptions(): Vec<{ id: string; label: string; }> {
@@ -232,22 +277,31 @@ function indexLede(kind: string): string {
     </div>
 </template>
 
-<!-- Shared: the run explorer (filters, runs table, Hardware × Engine matrix) -->
-<template fn="explorer(meta: CatalogMeta, x: Ex, rows: Vec<RunView>, matrix: HardwareMatrix)">
+<!-- Shared: the run explorer (filters, runs table, Hardware × Engine matrix, Pareto Frontier) -->
+<template fn="explorer(meta: CatalogMeta, x: Ex, rows: Vec<RunView>, matrix: HardwareMatrix, pareto: ParetoChart)">
     <template const={f = x.f}/>
     <template const={maxAgg = maxMetric(rows, "agg")}/>
     <template const={maxSolo = maxMetric(rows, "solo")}/>
     <template const={isMatrix = f.view === "matrix"}/>
+    <template const={isPareto = f.view === "pareto"}/>
     <div class="b-toolbar">
         <div class="b-toolbar-left">
             <div class="b-seg" role="tablist" aria-label="View mode">
-                <a class={!isMatrix ? "active" : ""} href={filterHref(x, f.sort, "table")} data-keep-scroll="" role="tab">Runs Table</a>
+                <a class={!isMatrix && !isPareto ? "active" : ""} href={filterHref(x, f.sort, "table")} data-keep-scroll="" role="tab">Runs Table</a>
                 <a class={isMatrix ? "active" : ""} href={filterHref(x, f.sort, "matrix")} data-keep-scroll="" role="tab">Hardware × Engine Matrix</a>
+                <a class={isPareto ? "active" : ""} href={filterHref(x, f.sort, "pareto")} data-keep-scroll="" role="tab">Pareto Frontier</a>
             </div>
             <div class="b-seg" role="group" aria-label="Concurrency scope">
                 <a class={f.scope === "" ? "active" : ""} href={filterHref(x, f.sort, f.view, "")} data-keep-scroll="">All</a>
                 <a class={f.scope === "solo" ? "active" : ""} href={filterHref(x, f.sort, f.view, "solo")} data-keep-scroll="">Solo (1×)</a>
                 <a class={f.scope === "batched" ? "active" : ""} href={filterHref(x, f.sort, f.view, "batched")} data-keep-scroll="">Batched (4×+)</a>
+            </div>
+            <div class="b-seg" role="group" aria-label="Comparability track">
+                <a class={f.track === "" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "")} data-keep-scroll="" title="All benchmark tracks (Standardized, HTTP Serving, In-Process, and Specialized)">All Tracks</a>
+                <a class={f.track === "comparable" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "comparable")} data-keep-scroll="" title="Full HTTP serving only (suite-v1 + unmodified HTTP serving; excludes in-process benches and specialized overlays/patches)">Standard Serving</a>
+                <a class={f.track === "suite" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "suite")} data-keep-scroll="" title="Open-source gizbench suite-v1 over HTTP SSE with dynamic correctness gates">suite-v1</a>
+                <a class={f.track === "kernel" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "kernel")} data-keep-scroll="" title="Engine-native in-process CLI microbenchmarks (no HTTP server)">In-Process</a>
+                <a class={f.track === "custom" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "custom")} data-keep-scroll="" title="Runtime overlays, custom kernel patches, stripped-modality, or restricted-profile runs">Specialized</a>
             </div>
         </div>
         <div class="muted small">
@@ -257,6 +311,7 @@ function indexLede(kind: string): string {
 
     <div if={x.lock === ""} class="b-presets" aria-label="Quick views">
         <span class="b-sort-label">Quick views:</span>
+        <a class={f.model === "qwen3.8-flash-next" && isMatrix ? "active" : ""} href="/?view=matrix&model=qwen3.8-flash-next" data-keep-scroll="">RTX PRO 6000 (Qwen3.8-FN)</a>
         <a class={f.model === "qwen4-35b-a3b" && f.gpu === "nvidia-geforce-rtx-5090" ? "active" : ""} href="/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&sort=solo" data-keep-scroll="">RTX 5090 H2H</a>
         <a class={f.scope === "solo" && f.vramMaxGb === 24 ? "active" : ""} href="/?scope=solo&vram_max=24&sort=solo" data-keep-scroll="">Consumer ≤24 GB (1×)</a>
         <a class={f.os === "macOS" ? "active" : ""} href="/?os=macOS&sort=solo" data-keep-scroll="">Apple Silicon</a>
@@ -266,13 +321,14 @@ function indexLede(kind: string): string {
     </div>
 
     <form method="get" action={x.base} class="card b-filters" data-keep-scroll="" aria-label="Filter benchmarks">
-        <input if={isMatrix} type="hidden" name="view" value="matrix"/>
+        <input if={isMatrix || isPareto} type="hidden" name="view" value={f.view}/>
         <input if={f.scope !== ""} type="hidden" name="scope" value={f.scope}/>
+        <input if={f.track !== ""} type="hidden" name="track" value={f.track}/>
         <div class="b-filter-grid">
         <div class="b-filter-row">
-            <input type="search" name="q" value={f.q} placeholder="Search model, GPU, engine, quant, version, @user, source…" aria-label="Search benchmarks"/>
+            <input type="search" name="q" value={f.q} placeholder="Search model, GPU, engine, quant, condition, @user, source…" aria-label="Search benchmarks"/>
             <select if={x.lock !== "model"} name="model" aria-label="Filter by model" data-send="">
-                <option value={isMatrix ? "all" : ""} selected={f.model === ""}>All models</option>
+                <option value={isMatrix || isPareto ? "all" : ""} selected={f.model === ""}>All models</option>
                 <option each={m of meta.models} value={m.slug} selected={m.slug === f.model}>{m.name}</option>
             </select>
             <select if={x.lock !== "engine"} name="engine" aria-label="Filter by engine" data-send="">
@@ -315,6 +371,12 @@ function indexLede(kind: string): string {
                 <option value="monitor" selected={f.source === "monitor"}>/monitor</option>
                 <option value="curated" selected={f.source === "curated"}>Cited External</option>
             </select>
+            <select if={x.lock !== "engine"} name="engine_kind" aria-label="Engine category" data-send="">
+                <option value="" selected={f.engineKind === ""}>All engine types</option>
+                <option value="core" selected={f.engineKind === "core"}>Core engines only</option>
+                <option value="overlay" selected={f.engineKind === "overlay"}>Runtime overlays</option>
+                <option value="fork" selected={f.engineKind === "fork"}>Engine forks</option>
+            </select>
         </div>
         </div>
         <div class="b-filter-foot">
@@ -351,15 +413,24 @@ function indexLede(kind: string): string {
     <div class="b-results-wrap" data-k="results">
         <section if={rows.length === 0} class="card b-empty">
             <h3>No matching benchmark runs</h3>
-            <p class="hint">Try loosening a filter, unchecking Verified/Exact-pass only, or benchmark your machine with the official CLI.</p>
+            <p class="hint">Try loosening a filter, switching comparability track to All Tracks, or benchmarking your machine with the official CLI.</p>
             <p><a class="btn" href={x.base} data-keep-scroll="">Clear filters</a> <a class="btn pri" href="/submit">Submit via Official Tool</a></p>
         </section>
 
         <!-- Hardware × Engine pivot matrix -->
         <section if={rows.length > 0 && isMatrix} class="card">
             <div class="b-matrix-bar">
-                <span if={f.model !== ""}>Comparing <strong>{modelNameForSlug(meta, f.model)}</strong> · Multi-engine hardware rows sorted first · <code>Best</code> shown only where ≥2 engines compete</span>
-                <span if={f.model === ""}>Showing <strong>all models</strong> (model name shown in each cell) · Pick one model for strict apples-to-apples comparisons</span>
+                <div class="b-matrix-bar-text">
+                    <span if={f.model !== ""}>Comparing <strong>{modelNameForSlug(meta, f.model)}</strong></span>
+                    <span if={f.model === ""}>Showing <strong>all models</strong> · Pick one model for strict apples-to-apples comparisons</span>
+                    <span if={f.track === "" && matrix.hasNonStandard}>{" · "}Green <code>Best</code> ranks Standard Serving only (Specialized / In-Process cells disclosed separately)</span>
+                    <span if={f.track === "comparable"}>{" · "}Standard Serving only (<code>suite-v1</code> + unmodified HTTP serving)</span>
+                    <span if={f.track !== "" && f.track !== "comparable"}>{" · "}Track: <strong>{trackLabel(f.track)}</strong></span>
+                </div>
+                <div class="b-matrix-bar-actions">
+                    <a if={f.track === "" && matrix.hasNonStandard} class="b-chip b-chip-link" href={filterHref(x, f.sort, "matrix", "__keep", "comparable")} data-keep-scroll="">Standard Serving only →</a>
+                    <a if={f.track !== ""} class="b-chip b-chip-link" href={filterHref(x, f.sort, "matrix", "__keep", "")} data-keep-scroll="">Show all tracks</a>
+                </div>
             </div>
             <div class="b-scroll-hint">Swipe horizontally to compare engines →</div>
             <div class="scrollx">
@@ -367,8 +438,9 @@ function indexLede(kind: string): string {
                     <thead>
                         <tr>
                             <th>Hardware Profile</th>
-                            <th each={eng of matrix.engines}>
+                            <th each={eng, idx of matrix.engines}>
                                 <a class="b-th-link" href={entityHref("engine", eng.slug)}>{eng.name}</a>
+                                <div if={matrix.engineLineages[idx] !== ""} class="b-th-sub">{matrix.engineLineages[idx]}</div>
                             </th>
                         </tr>
                     </thead>
@@ -386,17 +458,21 @@ function indexLede(kind: string): string {
                                 </div>
                             </td>
                             <td each={cell of mr.cells}>
-                                <a if={cell.hasRun} href={"/runs/" + cell.runId} class={cell.isBest ? "b-mcell b-mcell-best" : "b-mcell"}>
+                                <a if={cell.hasRun} href={"/runs/" + cell.runId} title={conditionTooltip(cell.conditions)} class={cell.isBest ? "b-mcell b-mcell-best" : (!isComparableTrack(cell.track) ? "b-mcell b-mcell-nonstd" : "b-mcell")}>
                                     <div class="b-mcell-top">
                                         <span class="b-mcell-val">{cellPrimaryValue(cell, matrix.metricKind)}</span>
                                         <span if={cell.isBest} class="b-pill b-verified">Best</span>
+                                        <span if={!cell.isBest && !isComparableTrack(cell.track)} class={trackBadgeClass(cell.track)}>{trackShortLabel(cell.track)}</span>
                                     </div>
                                     <div if={f.model === "" && cell.modelName !== ""} class="b-mcell-model">{cell.modelName}</div>
                                     <div class="b-mcell-sub">
-                                        {workloadLabel(cell.workload) + " · " + cell.quant}
+                                        {workloadLabel(cell.workload) + " · " + cell.quant + (cell.contextLen > 0 ? " · " + fmtCtxShort(cell.contextLen) : "")}
                                         {matrix.metricKind === "newest" && cell.measuredDay !== "" ? " · " + cell.measuredDay : (cell.tokPerWX10 > 0 ? " · " + fmtTokPerW(cell.tokPerWX10) : "")}
                                     </div>
-                                    <div if={cell.pct > 0 && mr.populatedCount >= 2} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(cell.pct) + "%"}></span></div>
+                                    <div if={!isComparableTrack(cell.track) && cell.conditions !== ""} class="b-mcell-conds">
+                                        {conditionLabelsShort(cell.conditions, 2).join(" · ") + (conditionOverflow(cell.conditions, 2) > 0 ? " +" + string(conditionOverflow(cell.conditions, 2)) : "")}
+                                    </div>
+                                    <div if={cell.pct > 0 && mr.populatedCount >= 2 && isComparableTrack(cell.track)} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(cell.pct) + "%"}></span></div>
                                 </a>
                                 <div if={!cell.hasRun} class="b-mcell-empty">—</div>
                             </td>
@@ -406,8 +482,94 @@ function indexLede(kind: string): string {
             </div>
         </section>
 
+        <!-- Interactivity vs Throughput Pareto Frontier (?view=pareto) -->
+        <section if={rows.length > 0 && isPareto} class="card">
+            <div class="b-matrix-bar">
+                <div class="b-matrix-bar-text">
+                    <span if={f.model !== ""}><strong>{modelNameForSlug(meta, f.model)}</strong> · Interactivity (Per-User tok/s) vs Total Throughput (Aggregate tok/s{pareto.logY ? ", log scale" : ""})</span>
+                    <span if={f.model === ""}><strong>All models</strong> · Pick a single model and GPU for strict Pareto comparisons</span>
+                    <span>{" · "}Solid dot = Standard Serving · Hollow diamond = In-Process / Specialized · Dashed line = Standard Pareto Frontier</span>
+                </div>
+                <div class="b-matrix-bar-actions">
+                    <a if={f.track === ""} class="b-chip b-chip-link" href={filterHref(x, f.sort, "pareto", "__keep", "comparable")} data-keep-scroll="">Standard Serving only →</a>
+                    <a if={f.track !== ""} class="b-chip b-chip-link" href={filterHref(x, f.sort, "pareto", "__keep", "")} data-keep-scroll="">Show all tracks</a>
+                </div>
+            </div>
+            <div if={pareto.points.length === 0} class="card-in b-empty">
+                <h3>No decode throughput points for this filter</h3>
+                <p class="hint">Pareto Frontier plots runs with both per-user (solo) and aggregate decode speeds. Try clearing a prefill-only workload filter.</p>
+            </div>
+            <div if={pareto.points.length > 0} class="card-in">
+                <div class="scrollx b-pareto-wrap">
+                    <svg class="b-pareto-svg" viewBox={"0 0 " + string(pareto.width) + " " + string(pareto.height)} role="img" aria-label="Interactivity vs Throughput Pareto Frontier chart">
+                        <!-- Grid lines & Y-axis ticks -->
+                        <g each={yt of pareto.yTicks}>
+                            <line class="b-p-grid" x1={string(pareto.padLeft)} y1={string(yt.pos)} x2={string(pareto.width - pareto.padRight)} y2={string(yt.pos)}/>
+                            <text class="b-p-tick" x={string(pareto.padLeft - 8)} y={string(yt.pos + 4)} text-anchor="end">{yt.label}</text>
+                        </g>
+                        <!-- Vertical grid lines & X-axis ticks -->
+                        <g each={xt of pareto.xTicks}>
+                            <line class="b-p-grid" x1={string(xt.pos)} y1={string(pareto.padTop)} x2={string(xt.pos)} y2={string(pareto.height - pareto.padBottom)}/>
+                            <text class="b-p-tick" x={string(xt.pos)} y={string(pareto.height - pareto.padBottom + 16)} text-anchor="middle">{xt.label}</text>
+                        </g>
+                        <!-- Axes -->
+                        <line class="b-p-axis" x1={string(pareto.padLeft)} y1={string(pareto.padTop)} x2={string(pareto.padLeft)} y2={string(pareto.height - pareto.padBottom)}/>
+                        <line class="b-p-axis" x1={string(pareto.padLeft)} y1={string(pareto.height - pareto.padBottom)} x2={string(pareto.width - pareto.padRight)} y2={string(pareto.height - pareto.padBottom)}/>
+                        <text class="b-p-label" x={string((pareto.padLeft + pareto.width - pareto.padRight) / 2)} y={string(pareto.height - 6)} text-anchor="middle">Interactivity · Per-User Decode (tok/s)</text>
+                        <text class="b-p-label" x="15" y={string((pareto.padTop + pareto.height - pareto.padBottom) / 2)} text-anchor="middle" transform={"rotate(-90 15 " + string((pareto.padTop + pareto.height - pareto.padBottom) / 2) + ")"}>{"Total Throughput (tok/s" + (pareto.logY ? ", log" : "") + ")"}</text>
+                        <!-- Standard Pareto Frontier polyline -->
+                        <path if={pareto.frontierPath !== ""} class="b-p-frontier" d={pareto.frontierPath} fill="none"/>
+                        <!-- Interactive data points -->
+                        <a each={pt of pareto.points} href={"/runs/" + pt.runId} class="b-p-dot">
+                            <title>{pt.tooltip}</title>
+                            <circle if={pt.isStandard && pt.isFrontier} cx={string(pt.cx)} cy={string(pt.cy)} r="10" fill="none" stroke={pt.color} stroke-width="1.5" stroke-opacity="0.45"/>
+                            <circle if={pt.isStandard} cx={string(pt.cx)} cy={string(pt.cy)} r={pt.isFrontier ? "6.5" : "5"} fill={pt.color} stroke="var(--surface)" stroke-width="1.5"/>
+                            <polygon if={!pt.isStandard} points={diamondPoints(pt.cx, pt.cy, 6)} fill="var(--surface)" stroke={pt.color} stroke-width="2.2"/>
+                        </a>
+                    </svg>
+                </div>
+
+                <div class="b-pareto-legend" aria-label="Engine color legend">
+                    <a each={lg of pareto.legend} class="b-pleg-item" href={entityHref("engine", lg.engineSlug)}>
+                        <span class="b-pleg-swatch" style={"--swatch:" + lg.color}></span>
+                        <strong>{lg.engineName}</strong>
+                        <span if={lg.lineage !== ""} class="muted small">{"(" + lg.lineage + ")"}</span>
+                        <span class="muted small mono">{fmtTpsShort(lg.bestSoloX10) + " / " + fmtTpsShort(lg.bestAggX10)}</span>
+                    </a>
+                </div>
+
+                <div if={pareto.frontierPoints.length > 0} class="b-pareto-table-wrap">
+                    <h4 class="b-sub-h4">Pareto Frontier Points ({string(pareto.frontierPoints.length)})</h4>
+                    <div class="scrollx">
+                        <table class="b-table b-table-plain">
+                            <thead>
+                                <tr>
+                                    <th>Engine</th>
+                                    <th>Hardware</th>
+                                    <th>Workload &amp; Config</th>
+                                    <th class="num">Per-User (tok/s)</th>
+                                    <th class="num">Aggregate (tok/s)</th>
+                                    <th>Track</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr each={fp of pareto.frontierPoints}>
+                                    <td><a class="b-cell-link b-eng-name" href={entityHref("engine", fp.engineSlug)}>{fp.engineName}</a></td>
+                                    <td class="small">{fp.hwLabel}</td>
+                                    <td class="small mono"><a class="b-cell-link" href={"/runs/" + fp.runId}>{fp.workloadLabel + " (C=" + string(fp.slots) + ") · " + fp.quant + (fp.contextLen > 0 ? " · " + fmtCtxShort(fp.contextLen) : "")}</a></td>
+                                    <td class="num mono"><strong><a class="b-metric-link" href={"/runs/" + fp.runId}>{fmtTpsShort(fp.soloX10)}</a></strong></td>
+                                    <td class="num mono"><strong><a class="b-metric-link" href={"/runs/" + fp.runId}>{fmtTpsShort(fp.aggX10)}</a></strong></td>
+                                    <td><span class={trackBadgeClass(fp.track)}>{trackShortLabel(fp.track)}</span></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <!-- Fixed-column runs table (zero jitter) -->
-        <section if={rows.length > 0 && !isMatrix} class="card">
+        <section if={rows.length > 0 && !isMatrix && !isPareto} class="card">
             <div class="b-scroll-hint b-scroll-hint-tbl">Scroll horizontally to view all columns →</div>
             <div class="scrollx">
                 <table class="b-table">
@@ -442,10 +604,18 @@ function indexLede(kind: string): string {
                                     <span if={r.run.kvFormat !== "" && r.run.kvFormat !== "auto"} class="b-chip">{"KV " + r.run.kvFormat}</span>
                                     <span if={r.run.draftMethod !== "" && r.run.draftMethod !== "none" && r.run.draftMethod !== "auto"} class="b-chip">{r.run.draftMethod}</span>
                                     <a if={r.run.exactPass > 0} class="b-pill b-exact b-pill-link" href={patchFilter(x, "exact", "1")} data-keep-scroll="" title="Filter exact-pass runs">Exact</a>
+                                    <a if={!isComparableTrack(r.run.track)} class={trackBadgeClass(r.run.track) + " b-pill-link"} href={patchFilter(x, "track", r.run.track)} data-keep-scroll="" title={conditionTooltip(r.run.conditions)}>{trackShortLabel(r.run.track)}</a>
+                                </div>
+                                <div if={r.run.conditions !== ""} class="b-subline" title={conditionTooltip(r.run.conditions)}>
+                                    <span each={cl of conditionLabelsShort(r.run.conditions, 3)} class="b-cond-chip">{cl}</span>
+                                    <span if={conditionOverflow(r.run.conditions, 3) > 0} class="b-cond-chip">{"+" + string(conditionOverflow(r.run.conditions, 3))}</span>
                                 </div>
                             </td>
                             <td class="c-engine">
                                 <a href={engineHref(r)} class="b-eng-name b-cell-link">{r.engine.name}</a>
+                                <div if={r.engine.engineKind === "overlay" || r.engine.engineKind === "fork"} class="b-subline">
+                                    <span class="b-lineage-tag">{engineLineageShort(r.engine.engineKind, r.engine.baseEngine)}</span>
+                                </div>
                                 <div class="b-subline mono">
                                     <span class="b-ver-txt" title={r.run.engineVersion}>{r.run.engineVersion !== "" ? r.run.engineVersion : "—"}</span>
                                     <a if={r.olderVersions > 0} class="b-chip b-chip-link" href={revsHref(r)} title="Show all versions for this config">{"+" + string(r.olderVersions) + " rev"}</a>
@@ -507,7 +677,7 @@ function indexLede(kind: string): string {
 </template>
 
 <!-- Leaderboard (/) -->
-<template fn="leaderboardBody(meta: CatalogMeta, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix, notice: string)">
+<template fn="leaderboardBody(meta: CatalogMeta, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix, pareto: ParetoChart, notice: string)">
     <div class="bench-hub">
         <div if={notice !== ""} class="callout" role="status"><p>{notice}</p></div>
 
@@ -516,7 +686,7 @@ function indexLede(kind: string): string {
                 <div>
                     <p class="b-eyebrow">Open Local LLM Benchmark Platform · Attested, Lab &amp; Cited</p>
                     <h1>Cross-Engine LLM Inference Leaderboard</h1>
-                    <p class="b-lede">GizBench compares LLM engines on the same GPUs: tokens per second, prompt reading (prefill) and time to the first token, each with where it came from. Find your GPU below, or run <code>gizbench run</code> to add yours.</p>
+                    <p class="b-lede">GizBench compares LLM engines on the same GPUs across Standardized Serving, In-Process Benches, and Specialized Overlays — with full disclosure of context, quantization, drafting, and provenance. Run <code>gizbench run</code> to add yours.</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn pri" href="/advisor">Engine Advisor</a>
@@ -533,7 +703,7 @@ function indexLede(kind: string): string {
             </div>
         </section>
 
-        {explorer(meta, { f, base: "/", lock: "" }, rows, matrix)}
+        {explorer(meta, { f, base: "/", lock: "" }, rows, matrix, pareto)}
 
         <section class="b-foot-strip card">
             <div class="card-in">
@@ -548,8 +718,8 @@ function indexLede(kind: string): string {
     </div>
 </template>
 
-<template fn="leaderboardPage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix, notice: string)" export>
-    {Layout.chrome("leaderboard", user, isAdmin, leaderboardBody(meta, f, rows, matrix, notice))}
+<template fn="leaderboardPage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix, pareto: ParetoChart, notice: string)" export>
+    {Layout.chrome("leaderboard", user, isAdmin, leaderboardBody(meta, f, rows, matrix, pareto, notice))}
 </template>
 
 <!-- Entity page (/models/<slug>, /engines/<slug>, /gpus/<slug>, /users/<login>) -->
@@ -565,7 +735,7 @@ function indexLede(kind: string): string {
     </div>
 </template>
 
-<template fn="entityBody(meta: CatalogMeta, e: EntityPage, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix)">
+<template fn="entityBody(meta: CatalogMeta, e: EntityPage, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix, pareto: ParetoChart)">
     <template const={s = e.stats}/>
     <template const={eng = e.engine}/>
     <div class="bench-hub">
@@ -588,7 +758,7 @@ function indexLede(kind: string): string {
                         </div>
                     </div>
                     <div class="b-hero-actions">
-                        <a each={l of e.links} class="btn" href={l.href} target="_blank" rel="noopener">{l.label + " ↗"}</a>
+                        <a each={l of e.links} class="btn" href={l.href} target={l.href.startsWith("http") ? "_blank" : ""} rel={l.href.startsWith("http") ? "noopener" : ""}>{l.label + (l.href.startsWith("http") ? " ↗" : "")}</a>
                         <a if={e.kind === "model"} class="btn pri" href={"/advisor?model=" + Http.encode(e.key)}>Compare Engines</a>
                         <a if={e.kind === "gpu"} class="btn pri" href={"/advisor?model=all&gpu=" + Http.encode(e.key)}>Best Engine for This GPU</a>
                     </div>
@@ -627,12 +797,12 @@ function indexLede(kind: string): string {
             </div>
         </section>
 
-        {explorer(meta, { f, base: entityHref(e.kind, e.key), lock: e.kind }, rows, matrix)}
+        {explorer(meta, { f, base: entityHref(e.kind, e.key), lock: e.kind }, rows, matrix, pareto)}
     </div>
 </template>
 
-<template fn="entityPage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, e: EntityPage, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix)" export>
-    {Layout.chrome(kindPath(e.kind), user, isAdmin, entityBody(meta, e, f, rows, matrix))}
+<template fn="entityPage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, e: EntityPage, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix, pareto: ParetoChart)" export>
+    {Layout.chrome(kindPath(e.kind), user, isAdmin, entityBody(meta, e, f, rows, matrix, pareto))}
 </template>
 
 <!-- Entity index (/models, /engines, /gpus, /users) -->
@@ -696,14 +866,14 @@ function indexLede(kind: string): string {
 </template>
 
 <!-- Engine Advisor (/advisor) -->
-<template fn="advisorBody(meta: CatalogMeta, modelSlug: string, gpu: string, vramBudget: i64, os: string, backend: string, useCase: string, cards: Vec<AdvisorCard>)">
+<template fn="advisorBody(meta: CatalogMeta, modelSlug: string, gpu: string, vramBudget: i64, os: string, backend: string, useCase: string, advTrack: string, cards: Vec<AdvisorCard>)">
     <div class="bench-hub">
         <section class="b-hero">
             <div class="b-hero-top">
                 <div>
                     <p class="b-eyebrow">Hardware &amp; Engine Advisor</p>
                     <h1>Find the Best Inference Engine for Your Hardware</h1>
-                    <p class="b-lede">Pick a target model, GPU or VRAM budget, OS, and workload priority. Each engine card is anchored to one consistent hardware profile — never mixing metrics across different GPUs.</p>
+                    <p class="b-lede">Pick a target model, GPU or VRAM budget, OS, and workload priority. By default Advisor compares full Standard Serving engines anchored to one consistent hardware profile — excluding restricted research overlays and in-process benches unless enabled.</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn" href="/engines">All Engines</a>
@@ -736,6 +906,11 @@ function indexLede(kind: string): string {
                 <select name="use_case" aria-label="Select workload priority" data-send="">
                     <option each={uc of useCaseOptions()} value={uc.id} selected={uc.id === useCase}>{uc.label}</option>
                 </select>
+                <select name="track" aria-label="Select comparability track" data-send="">
+                    <option value="comparable" selected={advTrack === "comparable"}>Standard Serving</option>
+                    <option value="suite" selected={advTrack === "suite"}>suite-v1 Only</option>
+                    <option value="all" selected={advTrack === "all"}>Include In-Process &amp; Specialized</option>
+                </select>
                 <button class="btn pri" type="submit">Compare</button>
             </div>
         </form>
@@ -746,7 +921,7 @@ function indexLede(kind: string): string {
 
         <section if={cards.length === 0} class="card b-empty">
             <h3>No runs match this exact combination yet</h3>
-            <p class="hint">Try a broader VRAM budget or clearing the GPU/OS filter, or submit an attested benchmark from your machine.</p>
+            <p class="hint">Try a broader VRAM budget, switching Comparability to Include In-Process &amp; Specialized, or submitting an attested benchmark from your machine.</p>
             <p><a class="btn" href="/advisor?model=qwen4-35b-a3b" data-keep-scroll="">Compare Qwen4-35B-A3B</a> <a class="btn pri" href="/submit">Submit via Tool</a></p>
         </section>
 
@@ -758,15 +933,22 @@ function indexLede(kind: string): string {
                             <div class="b-adv-title-row">
                                 <span class={c.recommended ? "b-rank b-rank-1" : "b-rank"}>{"#" + string(c.rank)}</span>
                                 <h3><a class="b-cell-link" href={entityHref("engine", c.engine.slug)}>{c.engine.name}</a></h3>
+                                <span if={c.lineage !== ""} class="b-lineage-tag">{c.lineage}</span>
                                 <span if={c.recommended} class="b-pill b-verified">Recommended</span>
+                                <span if={!isComparableTrack(c.bestTrack)} class={trackBadgeClass(c.bestTrack)}>{trackShortLabel(c.bestTrack)}</span>
                                 <span class="b-pill b-src-internal">{plural(c.totalCount, "run")}</span>
                             </div>
                             <p class="muted small">{c.engine.runtimeStack !== "" ? c.engine.runtimeStack : c.engine.license}</p>
                         </div>
                         <div class="b-adv-meta-right">
-                            <span class="b-chip">{c.bestQuant}</span>
+                            <span class="b-chip">{c.bestQuant + (c.bestContextLen > 0 ? " · " + fmtCtxShort(c.bestContextLen) : "")}</span>
                             <a class="muted small b-sub-link" href={entityHref("gpu", c.bestGpu)}>{c.bestHwLabel}</a>
                         </div>
+                    </div>
+
+                    <div if={c.bestConditions !== ""} class="b-subline b-adv-conds" title={conditionTooltip(c.bestConditions)}>
+                        <span each={cl of conditionLabelsShort(c.bestConditions, 4)} class="b-cond-chip">{cl}</span>
+                        <span if={conditionOverflow(c.bestConditions, 4) > 0} class="b-cond-chip">{"+" + string(conditionOverflow(c.bestConditions, 4))}</span>
                     </div>
 
                     <div class="b-adv-bars">
@@ -807,8 +989,8 @@ function indexLede(kind: string): string {
     </div>
 </template>
 
-<template fn="advisorPage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, modelSlug: string, gpu: string, vramBudget: i64, os: string, backend: string, useCase: string, cards: Vec<AdvisorCard>)" export>
-    {Layout.chrome("advisor", user, isAdmin, advisorBody(meta, modelSlug, gpu, vramBudget, os, backend, useCase, cards))}
+<template fn="advisorPage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, modelSlug: string, gpu: string, vramBudget: i64, os: string, backend: string, useCase: string, advTrack: string, cards: Vec<AdvisorCard>)" export>
+    {Layout.chrome("advisor", user, isAdmin, advisorBody(meta, modelSlug, gpu, vramBudget, os, backend, useCase, advTrack, cards))}
 </template>
 
 <!-- Methodology & API (/methodology) -->
@@ -856,11 +1038,54 @@ function indexLede(kind: string): string {
 
         <section class="card b-section">
             <div class="card-in">
+                <h3>Comparability Tracks &amp; Engine Taxonomy</h3>
+                <p class="hint">Inspired by MLPerf Inference divisions, GizBench separates measurement methodologies and engine lineage symmetrically across every vendor — including first-party GizStack runs:</p>
+                <div class="scrollx">
+                    <table class="b-table b-table-plain">
+                        <thead><tr><th>Track</th><th>Filter Value</th><th>Definition</th></tr></thead>
+                        <tbody>
+                            <tr each={tr of tracks()}>
+                                <td><span class={trackBadgeClass(tr.id)}>{tr.label}</span></td>
+                                <td class="mono small"><a class="b-cell-link" href={"/?track=" + tr.id}>{"track=" + tr.id}</a></td>
+                                <td>{tr.summary}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <ul class="b-guide-list b-top-gap">
+                    <li><strong>Engine lineage (<code>Core</code> / <code>Overlay</code> / <code>Fork</code>):</strong> runtime overlays (such as <a href="/engines/flashspec">FlashSpec</a> on <a href="/engines/vllm">vLLM</a>) and forks (such as <a href="/engines/strata">Strata</a> and <a href="/engines/polystrata">PolyStrata</a> on <a href="/engines/llama.cpp">llama.cpp</a>) are tracked as distinct engines with clickable lineage so they never distort their upstream engine's baseline numbers.</li>
+                    <li><strong>Fair Matrix <code>Best</code> rule:</strong> in All Tracks mode, green <code>Best</code> is awarded strictly to the leading Standard Serving (<code>suite-v1</code> or full HTTP <code>serving</code>) cell when ≥2 standard engines compete. Specialized and In-Process cells remain visible with explicit badges and condition chips.</li>
+                    <li><strong>Pareto Frontier:</strong> the <a href="/?view=pareto">Pareto Frontier view</a> plots interactivity (per-user tok/s) against system throughput (aggregate tok/s), highlighting non-dominated Standard Serving points.</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="card b-section">
+            <div class="card-in">
+                <h3>Structured Condition Disclosures</h3>
+                <p class="hint">Every run transparently discloses serving restrictions, offload modes, and non-standard patches — auto-detected from launch flags as well as curated metadata:</p>
+                <div class="scrollx">
+                    <table class="b-table b-table-plain">
+                        <thead><tr><th>Tag</th><th>ID</th><th>Meaning</th></tr></thead>
+                        <tbody>
+                            <tr each={cs of conditionSpecs()}>
+                                <td><span class="b-cond-chip">{cs.label}</span></td>
+                                <td class="mono small">{cs.id}</td>
+                                <td>{cs.summary}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <section class="card b-section">
+            <div class="card-in">
                 <h3>Curation Policy</h3>
                 <ul class="b-guide-list">
                     <li><strong>Current models:</strong> curated defaults focus on 2025–2026 architectures (MoE, GQA/MLA, modern dense).</li>
                     <li><strong>Primary sources only:</strong> citations accept official engine benchmark docs/blogs or structured multi-metric benchmark repositories with exact commands and permalinks — never bug reports or estimated midpoints.</li>
-                    <li><strong>Apples-to-apples views:</strong> the Hardware × Engine matrix defaults to one model and awards <code>Best</code> only where ≥2 engines compete; Engine Advisor anchors every card to one hardware profile.</li>
+                    <li><strong>Apples-to-apples views:</strong> the Hardware × Engine Matrix and Pareto Frontier default to one model; Engine Advisor defaults to Standard Serving and anchors every card to one hardware profile.</li>
                 </ul>
             </div>
         </section>
@@ -893,9 +1118,9 @@ function indexLede(kind: string): string {
                             <tr><th>Method</th><th>Endpoint</th><th>Description</th></tr>
                         </thead>
                         <tbody>
-                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/runs" data-hard="">/api/v1/runs</a></td><td>Filtered, sorted runs (<code>model</code>, <code>engine</code>, <code>gpu</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>, …). Keys are the slugs in entity page URLs.</td></tr>
-                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/meta" data-hard="">/api/v1/meta</a></td><td>Catalog metadata: models, engines, run counts, and workload definitions.</td></tr>
-                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/advisor?model=qwen4-35b-a3b" data-hard="">/api/v1/advisor</a></td><td>Ranked Engine Advisor recommendations with pros/cons and launch commands.</td></tr>
+                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/runs" data-hard="">/api/v1/runs</a></td><td>Filtered, sorted runs (<code>model</code>, <code>engine</code>, <code>engine_kind</code>, <code>gpu</code>, <code>track=comparable|suite|serving|kernel|custom</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>, …).</td></tr>
+                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/meta" data-hard="">/api/v1/meta</a></td><td>Catalog metadata: models, engines (with <code>engine_kind</code> &amp; <code>base_engine</code>), tracks, condition definitions, and workloads.</td></tr>
+                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/advisor?model=qwen4-35b-a3b" data-hard="">/api/v1/advisor</a></td><td>Ranked Engine Advisor recommendations (<code>track=comparable|suite|all</code>) with pros/cons and launch commands.</td></tr>
                             <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/summary" data-hard="">/api/v1/summary</a></td><td>Best result per hardware, model, and engine.</td></tr>
                             <tr><td class="mono">POST</td><td class="mono">/api/v1/challenge</td><td>Issue a fresh single-use HMAC-signed challenge for official-tool attestation.</td></tr>
                             <tr><td class="mono">POST</td><td class="mono">/api/v1/runs</td><td>Submit an attested CLI batch (GitHub <code>Bearer gb_*</code> token + live challenge proof).</td></tr>
@@ -1114,9 +1339,11 @@ function indexLede(kind: string): string {
 </template>
 
 <!-- Run Detail Page (/runs/{id}) -->
-<template fn="detailBody(v: RunView, flags: Vec<BenchFlag>, banner: string, bannerKind: string, isAdmin: bool)">
+<template fn="detailBody(v: RunView, parentEngineName: string, peers: Vec<RunView>, flags: Vec<BenchFlag>, banner: string, bannerKind: string, isAdmin: bool)">
     <template const={r = v.run}/>
     <template const={login = userHandle(r)}/>
+    <template const={condList = parseConditions(r.conditions)}/>
+    <template const={lineage = engineLineageShort(v.engine.engineKind, parentEngineName)}/>
     <div class="bench-hub">
         <nav class="b-crumbs" aria-label="Breadcrumb">
             <a href="/">Leaderboard</a>{" / "}
@@ -1133,6 +1360,8 @@ function indexLede(kind: string): string {
                     <div>
                         <div class="b-badges">
                             <span class={provenanceBadgeClass(r)}>{provenanceBadgeLabel(r)}</span>
+                            <a class={trackBadgeClass(r.track) + " b-pill-link"} href={"/?track=" + Http.encode(r.track)}>{trackLabel(r.track)}</a>
+                            <a if={lineage !== "" && v.engine.baseEngine !== ""} class="b-lineage-tag b-chip-link" href={entityHref("engine", v.engine.baseEngine)}>{lineage}</a>
                             <span if={r.sourceKind === "curated" && r.sourceLabel !== "" && r.sourceLabel !== "Cited"} class="b-chip">{r.sourceLabel}</span>
                             <span if={r.exactPass > 0} class="b-pill b-exact">Exact Pass</span>
                             <span if={r.exactPass < 0} class="b-pill b-removed">Gate Failed</span>
@@ -1146,8 +1375,17 @@ function indexLede(kind: string): string {
                     </div>
                     <div class="b-hero-actions">
                         <a class="btn pri" href={"/advisor?model=" + Http.encode(v.model.slug) + "&gpu=" + Http.encode(gpuSlug(v.hw.gpuModel))}>Compare Engines</a>
+                        <a class="btn" href={"/?view=pareto&model=" + Http.encode(v.model.slug) + "&gpu=" + Http.encode(gpuSlug(v.hw.gpuModel))}>Pareto Chart</a>
                         <a class="btn" href={revsHref(v)}>Version History</a>
                     </div>
+                </div>
+
+                <div if={!isComparableTrack(r.track) || condList.length > 0} class={!isComparableTrack(r.track) ? "callout warn b-cond-callout" : "callout b-cond-callout"} role="note">
+                    <p><strong>{"Comparability & Serving Conditions (" + trackLabel(r.track) + "):"}</strong></p>
+                    <ul if={condList.length > 0} class="b-cond-list">
+                        <li each={cid of condList}><span class="b-cond-chip">{conditionLabel(cid)}</span>{" — " + conditionSummary(cid)}</li>
+                    </ul>
+                    <p if={condList.length === 0} class="small muted">See methodology and command below for exact measurement conditions.</p>
                 </div>
 
                 <div class="b-detail-kpis">
@@ -1184,10 +1422,10 @@ function indexLede(kind: string): string {
                     <h3>Model, Engine &amp; Provenance</h3>
                     <dl class="b-dl">
                         <div><dt>Model</dt><dd><a class="b-cell-link" href={modelHref(v)}>{v.model.name}</a><span if={v.model.paramsTotalM > 0}>{" · " + fmtParams(v.model.paramsTotalM, v.model.paramsActiveM)}</span></dd></div>
-                        <div><dt>Engine &amp; Version</dt><dd><a class="b-cell-link" href={engineHref(v)}>{v.engine.name}</a><span if={r.engineVersion !== ""}>{" · " + r.engineVersion}</span></dd></div>
+                        <div><dt>Engine &amp; Version</dt><dd><a class="b-cell-link" href={engineHref(v)}>{v.engine.name}</a><span if={r.engineVersion !== ""}>{" · " + r.engineVersion}</span><span if={lineage !== ""}>{" (" + lineage + ")"}</span></dd></div>
                         <div><dt>Quant / KV / Draft</dt><dd><a class="b-cell-link" href={"/?quant=" + Http.encode(r.quant)}>{r.quant}</a>{" · KV " + r.kvFormat + " · " + r.draftMethod}</dd></div>
                         <div><dt>Workload &amp; Slots</dt><dd><a class="b-cell-link" href={"/?workload=" + Http.encode(r.workload)}>{workloadLabel(r.workload)}</a>{" (C=" + string(r.slots) + ")"}</dd></div>
-                        <div><dt>Method / Exactness</dt><dd>{methodLabel(r.suiteVersion) + " · " + exactLabel(r.exactPass)}</dd></div>
+                        <div><dt>Track &amp; Method</dt><dd>{trackLabel(r.track) + " · " + methodLabel(r.suiteVersion) + " · " + exactLabel(r.exactPass)}</dd></div>
                         <div><dt>Tokens (Prompt / Cached / Out)</dt><dd class="mono small">{formatTokensTriple(r.promptTokens, r.cachedTokens, r.outputTokens)}</dd></div>
                         <div><dt>Context Length</dt><dd class="mono small">{r.contextLen > 0 ? Text.grouped(r.contextLen) + " tokens" : "—"}</dd></div>
                         <div>
@@ -1215,6 +1453,50 @@ function indexLede(kind: string): string {
                 <div if={r.command !== ""} class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{r.command}</code></pre></div>
                 <p if={r.notes !== ""} class="b-notes">{r.notes}</p>
                 <p if={r.moderationNote !== ""} class="muted small"><strong>Moderation note:</strong> {r.moderationNote}</p>
+            </div>
+        </section>
+
+        <section if={peers.length >= 2} class="card b-section">
+            <div class="card-in">
+                <div class="b-peer-head">
+                    <div>
+                        <h3>{"Same-Hardware Engine Peers — " + v.model.name + " on " + gpuShortLabel(v.hw)}</h3>
+                        <p class="hint">Best competing run per engine and comparability track on the exact same GPU profile.</p>
+                    </div>
+                    <a class="btn sm" href={"/?view=matrix&model=" + Http.encode(v.model.slug) + "&gpu=" + Http.encode(gpuSlug(v.hw.gpuModel))}>Open Matrix →</a>
+                </div>
+                <div class="scrollx">
+                    <table class="b-table b-table-plain">
+                        <thead>
+                            <tr>
+                                <th>Engine</th>
+                                <th>Track &amp; Conditions</th>
+                                <th>Config</th>
+                                <th class="num">Solo tok/s</th>
+                                <th class="num">Aggregate</th>
+                                <th class="num">Prefill</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr each={pr of peers} class={pr.run.id === r.id ? "b-row-current" : ""}>
+                                <td>
+                                    <a class="b-cell-link b-eng-name" href={engineHref(pr)}>{pr.engine.name}</a>
+                                    <span if={pr.run.id === r.id} class="b-chip">This run</span>
+                                </td>
+                                <td>
+                                    <span class={trackBadgeClass(pr.run.track)}>{trackShortLabel(pr.run.track)}</span>
+                                    <span if={pr.run.conditions !== ""} class="muted small">{" · " + conditionLabelsShort(pr.run.conditions, 3).join(", ")}</span>
+                                </td>
+                                <td class="small mono">
+                                    <a class="b-cell-link" href={runHref(pr.run)}>{workloadLabel(pr.run.workload) + " (C=" + string(pr.run.slots) + ") · " + pr.run.quant + (pr.run.contextLen > 0 ? " · " + fmtCtxShort(pr.run.contextLen) : "")}</a>
+                                </td>
+                                <td class="num mono"><a class="b-metric-link" href={runHref(pr.run)}>{fmtTpsShort(pr.run.decodeSoloX10)}</a></td>
+                                <td class="num mono"><strong><a class="b-metric-link" href={runHref(pr.run)}>{fmtTpsShort(pr.run.decodeAggX10)}</a></strong></td>
+                                <td class="num mono">{pr.run.prefillX10 > 0 ? fmtTpsShort(pr.run.prefillX10) : "—"}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </section>
 
@@ -1267,8 +1549,8 @@ function indexLede(kind: string): string {
     </div>
 </template>
 
-<template fn="detailPage(user: Option<User>, isAdmin: bool, v: RunView, flags: Vec<BenchFlag>, banner: string, bannerKind: string)" export>
-    {Layout.chrome("leaderboard", user, isAdmin, detailBody(v, flags, banner, bannerKind, isAdmin))}
+<template fn="detailPage(user: Option<User>, isAdmin: bool, v: RunView, parentEngineName: string, peers: Vec<RunView>, flags: Vec<BenchFlag>, banner: string, bannerKind: string)" export>
+    {Layout.chrome("leaderboard", user, isAdmin, detailBody(v, parentEngineName, peers, flags, banner, bannerKind, isAdmin))}
 </template>
 
 <!-- Admin Moderation Queue + Curated Internet Source Ingest (/moderate) -->

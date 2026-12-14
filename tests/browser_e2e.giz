@@ -23,7 +23,7 @@ const HOST = "gizbench.localhost";
 
 function verifyDesktop(b: mut Browser): void throws string {
     // 1. Verify every core route loads cleanly with zero horizontal overflow + GizBench brand logo loaded.
-    for (const path of ["/", "/?view=matrix", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology", "/models", "/engines/llama.cpp", "/gpus/nvidia-geforce-rtx-5090"]) {
+    for (const path of ["/", "/?view=matrix", "/?view=pareto", "/?view=matrix&model=qwen3.8-flash-next", "/?view=pareto&model=qwen3.8-flash-next", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology", "/models", "/engines/llama.cpp", "/engines/flashspec", "/runs/cur-fs-q38fn-pro6000-c64", "/gpus/nvidia-geforce-rtx-5090"]) {
         b.goto(`http://${HOST}${path}`);
         b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
         b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
@@ -163,14 +163,15 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string): Ve
     const routes = [
         { path: "/", slug: "home" },
         { path: "/?view=matrix", slug: "matrix" },
+        { path: "/?view=pareto&model=qwen3.8-flash-next", slug: "pareto" },
         { path: "/advisor?model=qwen4-35b-a3b", slug: "advisor" },
         { path: "/submit", slug: "submit" },
         { path: "/methodology", slug: "methodology" },
         { path: "/models", slug: "models" },
         { path: "/models/qwen4-35b-a3b", slug: "model" },
-        { path: "/engines/llama.cpp", slug: "engine" },
+        { path: "/engines/flashspec", slug: "engine" },
         { path: "/gpus/nvidia-geforce-rtx-5090", slug: "gpu" },
-        { path: "/runs/seed-gi-q4-5090-3597-c32-jsonl", slug: "detail" }
+        { path: "/runs/cur-fs-q38fn-pro6000-c64", slug: "detail" }
     ];
     let issues: Vec<string> = [];
     for (const rt of routes) {

@@ -21,6 +21,10 @@ export type EngineSpec = {
     pros: string;
     cons: string;
     installCmd: string;
+    /** "core" (standalone), "overlay" (runtime layer on baseEngine), or "fork" (downstream fork of baseEngine). */
+    engineKind: string;
+    /** Parent engine slug for "overlay" / "fork" entries (empty for "core"). */
+    baseEngine: string;
 };
 
 export function engineSpecs(): Vec<EngineSpec> {
@@ -34,7 +38,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA,ROCm/HIP,Metal,CPU", osList: "Linux,Windows,macOS",
             pros: "Single static CLI with zero Python or CUDA toolkit setup and built-in /monitor + OpenAI/Anthropic/MCP API\nNative NVFP4, OCP MXFP4, Q2, DFlash 2 + Wide-64 lossless speculative decoding, and high-concurrency batching\nAutomatic LFU VRAM + pinned RAM expert tiering for 8–16 GB GPUs",
             cons: "Inference runtime plugins (@giz/llm) are closed-source free binaries (compiler, CLI, and GizHW are Apache-2.0)\nSmaller third-party model catalog than llama.cpp or vLLM\nIntel Arc and Vulkan backends are not supported yet",
-            installCmd: "npm install -g @gizai/cli && giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000"
+            installCmd: "npm install -g @gizai/cli && giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000",
+            engineKind: "core", baseEngine: ""
         },
         {
             slug: "basalt", name: "Basalt",
@@ -45,7 +50,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA", osList: "Linux",
             pros: "Strong single-stream NVFP4 + DFlash 2 decode on Blackwell RTX 50-series GPUs\nFast long-context prefill and compact INT8 KV cache on 16–32 GB cards\nSupports multi-GPU peer sharding and elastic KV pools",
             cons: "Requires Python 3.12 virtualenv and CUDA 13 runtime libraries\nNVIDIA Linux only — no AMD ROCm/HIP, macOS Metal, or Windows support\nSmaller ecosystem and narrower model coverage than llama.cpp or vLLM",
-            installCmd: "basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --ple-io ram --max-running 64"
+            installCmd: "basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --ple-io ram --max-running 64",
+            engineKind: "core", baseEngine: ""
         },
         {
             slug: "llama.cpp", name: "llama.cpp",
@@ -56,7 +62,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA,ROCm/HIP,Metal,Vulkan,CPU", osList: "Linux,Windows,macOS",
             pros: "Widest model, GGUF quantization, OS, and GPU/CPU backend coverage (including Vulkan and Intel)\nFully open-source MIT C++ codebase with a massive community ecosystem\nSimple single-user local setup and flexible partial layer/CPU offload",
             cons: "Lower high-concurrency batched serving throughput than dedicated GPU serving engines\nSlower long-context prefill on large sparse MoE models\nSpeculative decoding pipelines (MTP/DFlash) are still maturing across architectures",
-            installCmd: "llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M -ngl 99 -fa on -np 32 -c 65536"
+            installCmd: "llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M -ngl 99 -fa on -np 32 -c 65536",
+            engineKind: "core", baseEngine: ""
         },
         {
             slug: "vllm", name: "vLLM",
@@ -67,7 +74,20 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA,ROCm/HIP,CPU", osList: "Linux",
             pros: "Industry-standard open-source datacenter serving with PagedAttention, LoRA, and multi-node TP/EP\nBroad model catalog with immediate day-0 recipes for major releases\nMature OpenAI-compatible serving metrics, prefix caching, and Kubernetes operators",
             cons: "Heavy Python + PyTorch + CUDA dependency stack and slower cold startup\nHigh VRAM footprint for default FP8/BF16 recipes on consumer GPUs\nLinux-focused; not aimed at native macOS Metal or Windows desktop installs",
-            installCmd: "vllm serve Qwen/Qwen4-35B-A3B --tensor-parallel-size 2 --enable-prefix-caching"
+            installCmd: "vllm serve Qwen/Qwen4-35B-A3B --tensor-parallel-size 2 --enable-prefix-caching",
+            engineKind: "core", baseEngine: ""
+        },
+        {
+            slug: "flashspec", name: "FlashSpec",
+            aliases: ["flashspec-qwen", "flashspec-ai"], modelHints: [],
+            license: "Apache-2.0",
+            website: "https://github.com/FlashSpec-AI/flashspec-qwen-38fn",
+            runtimeStack: "vLLM SM120 runtime overlay + custom CUDA/Triton kernels + FP8 DFlash 2",
+            backends: "CUDA", osList: "Linux",
+            pros: "Delivers 2–3× higher batched throughput than stock vLLM on Blackwell SM120 GPUs via custom NVFP4 MoE, GDN lazy-commit SSM, and bucket-fill CUDA extensions\nCausal shifted-logit Adaptive Verification (dcut_v4) keeps rejection sampling lossless against the target distribution\nNon-invasive PYTHONPATH sitecustomize overlay requires no permanent edits to the upstream vLLM venv",
+            cons: "Blackwell SM120 Linux only and tightly pinned to specific vLLM commits and model releases (e.g. Qwen3.8-Flash-Next)\nPeak unified profile disables vision (--language-model-only), disables prefix caching, caps context at 16K, and uses an external FP8 DFlash 2 drafter; the 262K agent-prefix-cache profile caps concurrency at 16 and disables custom kernel rounds\nPublished benchmark numbers come from an unpublished internal suite (bench-v2 dev) without published tool-eval or AIME accuracy scores",
+            installCmd: "./scripts/serve.sh unified",
+            engineKind: "overlay", baseEngine: "vllm"
         },
         {
             slug: "sglang", name: "SGLang",
@@ -78,7 +98,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA,ROCm/HIP", osList: "Linux",
             pros: "Strong RadixAttention prefix caching and fast structured-output constrained decoding\nHigh datacenter throughput on Hopper/Blackwell and AMD CDNA GPUs\nActive open-source community with EAGLE, MTP, and DFlash speculative decoding",
             cons: "Heavy Python + PyTorch runtime and more complex setup on consumer GPUs\nLinux datacenter focus — no native macOS Metal or Windows support\nFrequent upstream kernel changes can require version pinning per GPU family",
-            installCmd: "python -m sglang.launch_server --model-path Qwen/Qwen4-35B-A3B --port 8000"
+            installCmd: "python -m sglang.launch_server --model-path Qwen/Qwen4-35B-A3B --port 8000",
+            engineKind: "core", baseEngine: ""
         },
         {
             slug: "polystrata", name: "PolyStrata",
@@ -89,7 +110,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA", osList: "Linux,Windows",
             pros: "Runs 176B-class sparse MoE models with host-RAM expert offload and 1M context on single 32 GB consumer GPUs\nOne-click Windows and Linux setup with OpenAI and Anthropic compatible local APIs",
             cons: "NVIDIA CUDA only — no AMD ROCm/HIP or macOS Metal support\nSingle-user local focus rather than high-concurrency multi-tenant serving",
-            installCmd: "polystrata serve Qwen3.8-Flash-Next-UD-Q5_K_XL.gguf"
+            installCmd: "polystrata serve Qwen3.8-Flash-Next-UD-Q5_K_XL.gguf",
+            engineKind: "fork", baseEngine: "llama.cpp"
         },
         {
             slug: "rustingstrata", name: "RustingStrata",
@@ -100,7 +122,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA,Vulkan,ROCm/HIP,CPU", osList: "Linux,Windows",
             pros: "Pure-Rust GGUF binary with zero Python or C++/ggml build step; compiles CUDA/HIP kernels at runtime plus Vulkan 1.3 (including AMD RDNA and Intel Arc)\nOverlapping CPU+GPU hybrid MoE execution with adaptive VRAM expert caching, MTP speculative decoding, and OpenAI/Anthropic compatible server API\nRuns 35B–180B+ MoE models at long contexts (up to 512K) on 8–12 GB consumer GPUs and Strix Halo unified memory with low RAM footprint",
             cons: "Source-available RustingStrata License 1.0 (free for personal, research, and commercial apps/APIs; prohibits reselling RustingStrata itself as an inference engine)\nNo macOS Metal backend; ROCm/HIP (single-GPU RDNA wave32) and Intel Arc Vulkan backends are experimental\nFocused on GGUF MoE offloading rather than FP4/FP8 multi-GPU datacenter high-concurrency serving",
-            installCmd: "curl -fsSL https://raw.githubusercontent.com/RustingStudio/RustingStrata/main/install.sh | sh && rustingstrata serve --model Qwen4-35B-A3B-UD-Q4_K_M.gguf --gpu --ctx 16384"
+            installCmd: "curl -fsSL https://raw.githubusercontent.com/RustingStudio/RustingStrata/main/install.sh | sh && rustingstrata serve --model Qwen4-35B-A3B-UD-Q4_K_M.gguf --gpu --ctx 16384",
+            engineKind: "core", baseEngine: ""
         },
         {
             slug: "strata", name: "Strata",
@@ -111,7 +134,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA,Metal", osList: "Linux,macOS",
             pros: "Experimental Wide-64 drafting and aggressive IQ2/IQ3/IQ4 quantization for tight VRAM\nActive Apple Silicon Metal and consumer CUDA optimizations",
             cons: "Experimental fork with rapid breaking changes across releases\nAggressive low-bit / drafting modes can trade bit-exactness for peak speed\nSmaller test coverage and lower long-context prefill speed",
-            installCmd: "strata-server --model Qwen4-35B-A3B-IQ4.gguf --draft-conf 0.35"
+            installCmd: "strata-server --model Qwen4-35B-A3B-IQ4.gguf --draft-conf 0.35",
+            engineKind: "fork", baseEngine: "llama.cpp"
         },
         {
             slug: "seppia", name: "seppia",
@@ -122,7 +146,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA", osList: "Linux,Windows",
             pros: "Zero-Python C++20/CUDA single binary with native DFlash 2, MTP, and DSpark speculative decoding\nFits 1M native context on a single 24 GiB GPU via 2-bit SealKV and host-RAM PLE n-gram streaming\nStrong single-stream decode and prefill throughput on RTX 3090/4090 24 GiB cards",
             cons: "NVIDIA CUDA only (sm_86 / sm_89 / sm_120) — no AMD ROCm/HIP or Apple Silicon Metal support\nCurrently focused on Qwen4-35B-A3B and Inkling-2-Mini in early beta\nSource-available BUSL-1.1 license requires commercial licensing above $1M revenue/funding or hosted APIs",
-            installCmd: "curl -fsSL https://raw.githubusercontent.com/sfumato-ai/seppia/main/install.sh | sh"
+            installCmd: "curl -fsSL https://raw.githubusercontent.com/sfumato-ai/seppia/main/install.sh | sh",
+            engineKind: "core", baseEngine: ""
         },
         {
             slug: "mlx", name: "MLX",
@@ -133,7 +158,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "Metal", osList: "macOS",
             pros: "First-class Apple Silicon unified memory integration and optimized Metal kernels\nLarge Hugging Face mlx-community quantized weight ecosystem\nClean Python API for local serving, fine-tuning, and MTP drafting on Mac",
             cons: "macOS Apple Silicon only — no NVIDIA CUDA, AMD ROCm, Linux, or Windows support\nRequires Python environment for mlx-lm serving\nLower multi-user batching throughput than dedicated GPU server engines",
-            installCmd: "mlx_lm.server --model unsloth/Qwen4-35B-A3B-MLX-4bit --port 8000"
+            installCmd: "mlx_lm.server --model unsloth/Qwen4-35B-A3B-MLX-4bit --port 8000",
+            engineKind: "core", baseEngine: ""
         },
         {
             slug: "ollama", name: "Ollama",
@@ -144,7 +170,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA,ROCm/HIP,Metal,Vulkan,CPU", osList: "Linux,Windows,macOS",
             pros: "Effortless one-command model downloads and cross-platform desktop UX\nBroad ecosystem tool integrations out of the box",
             cons: "Inherits underlying llama.cpp concurrent batching and prefill limits\nBackground daemon hides low-level KV cache and speculative tuning flags",
-            installCmd: "ollama run qwen3:32b"
+            installCmd: "ollama run qwen3:32b",
+            engineKind: "core", baseEngine: ""
         },
         {
             slug: "exllamav3", name: "ExLlamaV3",
@@ -155,7 +182,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA", osList: "Linux,Windows",
             pros: "QTIP trellis EXL3 quantization (2–6 bpw) with fast single-stream decode and MTP drafting on Blackwell/Ada GPUs\nFast checkpoint loading (~1–1.5 min) and flexible bits-per-weight sizing",
             cons: "NVIDIA CUDA only and requires Python + PyTorch (TabbyAPI server)\nLower prefill speed and unstable under high-concurrency long-context serving compared to vLLM/SGLang",
-            installCmd: "tabbyapi --model-name turboderp/Qwen3.8-Flash-Next-exl3"
+            installCmd: "tabbyapi --model-name turboderp/Qwen3.8-Flash-Next-exl3",
+            engineKind: "core", baseEngine: ""
         },
         {
             slug: "exllamav2", name: "ExLlamaV2",
@@ -166,7 +194,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA", osList: "Linux,Windows",
             pros: "Flexible bits-per-weight EXL2 quantization for squeezing dense models into 12–24 GB VRAM\nFast single-user decode on Ampere and Ada NVIDIA GPUs",
             cons: "NVIDIA CUDA only and requires Python + PyTorch\nLimited high-concurrency serving and newer Blackwell FP4 MoE support",
-            installCmd: "tabbyapi --model-name exl2-model"
+            installCmd: "tabbyapi --model-name exl2-model",
+            engineKind: "core", baseEngine: ""
         },
         {
             slug: "tensorfold", name: "TensorFold",
@@ -177,7 +206,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA,Metal,Vulkan", osList: "Linux,macOS",
             pros: "Fast single-stream NVFP4 + MTP decode and low TTFT on 96 GB Blackwell workstation GPUs\nCompact Zig native runtime with FP8 KV cache and vision/video support",
             cons: "Small concurrency ceiling on large MoE models (up to 3 parallel 262K windows on 96 GB)\nNewer ecosystem with smaller model catalog and community tooling than llama.cpp or vLLM",
-            installCmd: "tensorfold-native serve nvidia/Qwen3.8-Flash-Next-FP4-Local --kv fp8 --drafts 1"
+            installCmd: "tensorfold-native serve nvidia/Qwen3.8-Flash-Next-FP4-Local --kv fp8 --drafts 1",
+            engineKind: "core", baseEngine: ""
         },
         {
             slug: "infernix", name: "Infernix",
@@ -188,7 +218,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA", osList: "Linux",
             pros: "Native FP8 + RAM n-gram offload with built-in MTP and YaRN long-context prefill on a single RTX 5090\nOpen-source Apache-2.0 C++/CUDA implementation tuned for large Qwen MoE models",
             cons: "Focused on single-GPU NVIDIA RTX 5090 Linux setups and Qwen architectures\nLarge host RAM footprint (~130–140 GiB) for FP8 weights and BF16 n-gram tables",
-            installCmd: "infernix serve Qwen3.8-Flash-Next-FP8-Infernix --kv int8"
+            installCmd: "infernix serve Qwen3.8-Flash-Next-FP8-Infernix --kv int8",
+            engineKind: "core", baseEngine: ""
         },
         {
             slug: "tensorrt-llm", name: "TensorRT-LLM",
@@ -199,7 +230,8 @@ export function engineSpecs(): Vec<EngineSpec> {
             backends: "CUDA", osList: "Linux",
             pros: "Peak datacenter throughput on Hopper/Blackwell with native FP4/FP8 kernels and inflight batching\nOfficial NVIDIA recipes for DeepSeek-R1, gpt-oss-120b, and multi-GPU TP/EP clusters",
             cons: "Heavy container stack and GPU-architecture-specific tuning\nNVIDIA Linux datacenter focus — not designed for desktop or Apple Silicon",
-            installCmd: "trtllm-serve openai/gpt-oss-120b --tp_size 8"
+            installCmd: "trtllm-serve openai/gpt-oss-120b --tp_size 8",
+            engineKind: "core", baseEngine: ""
         }
     ];
 }

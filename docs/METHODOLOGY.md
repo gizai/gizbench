@@ -17,14 +17,20 @@ Every CLI run is tagged with `suite_version: "suite-v1"` and uses `temperature =
 | `parallel-64x` / `128x` / `256x` / `Nx` (`--suite swarm`) | 2–1,024 | 3-axis polyglot coding pool (16 languages × 16 systems modules × 4 variants = 1,024 unique prompts), auto-scaling to server slots or `--concs` | Sustained avg & live peak `tok/s`, active GPU lanes, exact token sum, TTFT p50/p95/max |
 | `prefill-2k` / `prefill-16k` / `prefill-40k` | 1 | Long-context haystack containing dynamic or canonical needle | Cold prefill (`tok/s`), warm prefix-cache `TTFT (ms)` |
 
-A first-party Lab row states its method in `suite_version`, and the run page shows it:
+A first-party Lab row states its method in `suite_version`, and every run in GizBench carries an explicit **comparability track** (`track`) and **condition disclosures** (`conditions`):
 
-- `suite-v1`: this CLI over the engine's HTTP endpoint, as above.
-- `engine-bench`: the engine's own bench program inside its process, with no HTTP server. It measures the kernels and
-  the scheduler without the serving path, and the row's command is the bench command. It is not a `suite-v1` number.
-- empty: the source's own method (cited reports, and Lab rows from before `suite-v1`).
+- **`suite` (Standardized `suite-v1`)**: measured via this CLI or `/monitor` over the engine's HTTP OpenAI SSE endpoint with public prompts, dynamic correctness gates, and live telemetry.
+- **`serving` (HTTP Serving)**: full HTTP serving benchmark on an unmodified core engine with standard serving capabilities and reproducible public methodology.
+- **`kernel` (In-Process Bench)**: engine-native CLI microbenchmark (`llm-bench`, `llama-bench`, `basalt-bench`, `rustingstrata bench`, `trtllm-bench`, `mlx_lm.generate`) executed inside the engine process without an HTTP/SSE server.
+- **`custom` (Specialized / Patched)**: runtime overlay (such as FlashSpec over vLLM), non-upstream source/kernel patch, stripped-modality profile (`--language-model-only` / `--no-vision`), disabled prefix caching, short-context cap (`<=16K` on a long-context model), or unpublished benchmark prompt set.
 
-Compare rows of one method.
+### Engine Lineage & Matrix Fairness
+
+- **Engine taxonomy (`core` / `overlay` / `fork`)**: runtime overlays (`FlashSpec` on `vLLM`) and downstream forks (`Strata`, `PolyStrata` on `llama.cpp`) are tracked as separate engines with clickable parent lineage so they never overwrite or misrepresent their upstream core engine's results.
+- **Structured condition tags**: objective disclosures (`overlay`, `custom-patch`, `in-process`, `text-only`, `no-prefix-cache`, `short-ctx`, `private-suite`, `ext-drafter`, `fp8-kv-uncal`, `low-bit-kv`, `ram-offload`) are derived symmetrically from launch flags and curated metadata across every engine — including first-party GizStack runs.
+- **Matrix `Best` rule**: in All Tracks mode, green `Best` is awarded strictly to the leading Standard Serving (`suite` or `serving`) cell when ≥2 standard engines compete on the same hardware profile. Specialized and In-Process cells remain visible with explicit track badges and condition chips without stealing `Best` from standard serving.
+- **Pareto Frontier (`?view=pareto`)**: plots interactivity (per-user tok/s) against system throughput (aggregate tok/s) with a dashed Standard Serving Pareto Frontier curve and distinct markers for Standard Serving vs In-Process / Specialized runs.
+- **Engine Advisor (`/advisor`)**: defaults to Standard Serving (`track=comparable`) so restricted overlays and in-process microbenchmarks are excluded from default production recommendations unless explicitly enabled.
 
 ## 2. Dynamic Correctness Gates & 4-Layer Live Challenge Checks
 

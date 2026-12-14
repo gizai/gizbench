@@ -519,6 +519,8 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 .b-presets {
   display: flex;
@@ -541,11 +543,36 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 .b-presets a:hover { border-color: var(--accent-border); color: var(--accent); text-decoration: none; }
 .b-presets a.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
 .b-matrix-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
   padding: 10px 14px;
   font-size: 12.5px;
   color: var(--ink-2);
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
+}
+.b-matrix-bar-text { min-width: 0; flex: 1 1 320px; }
+.b-matrix-bar-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.b-th-sub {
+  margin-top: 2px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.b-mcell-nonstd {
+  border-style: dashed;
+  background: var(--surface);
+}
+.b-mcell-conds {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--warn);
+  font-weight: 600;
+  line-height: 1.3;
 }
 .b-mcell-model {
   font-size: 11px;
@@ -555,12 +582,17 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 }
 .b-seg {
   display: inline-flex;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 3px;
   gap: 2px;
 }
+.b-seg::-webkit-scrollbar { display: none; }
 .b-seg a {
   padding: 6px 12px;
   border-radius: 4px;
@@ -568,6 +600,8 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   font-weight: 600;
   color: var(--ink-2);
   text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .b-seg a:hover { color: var(--ink); text-decoration: none; }
 .b-seg a.active {
@@ -585,10 +619,10 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   margin-bottom: 8px;
 }
 .b-filter-row-2 {
-  grid-template-columns: repeat(7, minmax(110px, 1fr));
+  grid-template-columns: repeat(4, minmax(120px, 1fr));
 }
 .b-advisor-row {
-  grid-template-columns: repeat(6, minmax(110px, 1fr)) auto;
+  grid-template-columns: repeat(4, minmax(120px, 1fr));
   margin-bottom: 0;
 }
 .b-filters input[type="search"],
@@ -937,6 +971,94 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 .b-src-monitor { background: var(--cyan-bg); color: var(--cyan); }
 .b-src-curated { background: var(--violet-bg); color: var(--violet); }
 .b-src-community { background: var(--surface-2); color: var(--ink-2); }
+.b-track-suite { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); }
+.b-track-serving { background: var(--good-bg); color: var(--good); border: 1px solid var(--good-border); }
+.b-track-kernel { background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--border-strong); }
+.b-track-custom { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-border); }
+.b-lineage-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.b-cond-chip {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.b-cond-callout { margin-bottom: 16px; }
+.b-cond-list { margin: 8px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--ink-2); }
+.b-cond-list li { margin-bottom: 5px; }
+.b-adv-conds { margin: -6px 0 12px; }
+.b-top-gap { margin-top: 14px; }
+.b-sub-h4 { margin: 16px 0 8px; font-size: 13px; font-weight: 700; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.04em; }
+.b-peer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.b-row-current { background: var(--accent-soft); }
+
+/* ---- Pareto Frontier Chart ---- */
+.b-pareto-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.b-pareto-svg {
+  display: block;
+  width: 100%;
+  max-width: 960px;
+  min-width: 520px;
+  height: auto;
+  margin: 0 auto;
+}
+@media (max-width: 768px) {
+  .b-pareto-svg { margin: 0; }
+}
+.b-p-grid { stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 4; }
+.b-p-axis { stroke: var(--border-strong); stroke-width: 1.5; }
+.b-p-tick { fill: var(--muted); font-size: 11px; font-family: var(--font-mono); }
+.b-p-label { fill: var(--ink-2); font-size: 12px; font-weight: 600; }
+.b-p-frontier { stroke: var(--good); stroke-width: 2; stroke-dasharray: 6 4; opacity: 0.8; }
+.b-p-dot { cursor: pointer; }
+.b-p-dot:hover circle, .b-p-dot:hover polygon { stroke: var(--ink); stroke-width: 2.5; }
+.b-pareto-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.b-pleg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 12px;
+  text-decoration: none;
+}
+.b-pleg-item:hover { border-color: var(--accent-border); text-decoration: none; }
+.b-pleg-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--swatch, var(--accent));
+  flex-shrink: 0;
+}
+.b-pareto-table-wrap { margin-top: 14px; }
 
 /* ---- Advisor Cards ---- */
 .b-advisor-grid {
@@ -1425,8 +1547,8 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   .b-kpi { padding: 8px 9px; }
   .b-kpi strong { font-size: 17px; }
   .b-kpi span { font-size: 11px; }
-  .b-seg { width: 100%; }
-  .b-seg a { flex: 1; text-align: center; padding: 6px 8px; font-size: 12.5px; }
+  .b-seg { width: 100%; flex-wrap: wrap; overflow-x: visible; }
+  .b-seg a { flex: 1 1 auto; text-align: center; padding: 6px 8px; font-size: 12px; white-space: nowrap; }
   .b-dl > div { flex-direction: column; gap: 2px; }
   .b-dl dd { text-align: left; }
 }

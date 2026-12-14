@@ -14,7 +14,8 @@ import * as Security from "gizlang/security";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     BenchChallenge, BenchApiToken, BenchCliAuth, BenchMeta,
-    MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, validFlagReason, validSourceKind, validStatus
+    MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, validFlagReason, validSourceKind, validStatus,
+    canonicalEngineKind, inferConditions, inferTrack
 } from "./schema.giz";
 import {seedModels, seedEngines, seedHardware, seedRuns} from "./seed.giz";
 import {engineSpecs, matchEngineSpec} from "./engines.giz";
@@ -40,6 +41,8 @@ export type SubmitInput = {
     topology: string;
     workload: string;
     suiteVersion: string;
+    track?: string;
+    conditions?: string;
     promptTokens: i64;
     cachedTokens: i64;
     outputTokens: i64;
@@ -325,10 +328,24 @@ function validFloat(v: f64, maxVal: f64): bool {
  * Re-running the same configuration on the same engine version updates in place; a different engine version creates a separate row. */
 export function configSlotHash(
     submitterKey: string, engineSlug: string, engineVersion: string, modelSlug: string,
-    hardwareSlug: string, quant: string, kvFormat: string, draftMethod: string, workload: string, slots: i64
+    hardwareSlug: string, quant: string, kvFormat: string, draftMethod: string, workload: string, slots: i64,
+    track: string = ""
 ): string {
-    const raw = `slot:v2|${submitterKey.toLowerCase()}|${engineSlug}|${engineVersion.trim().toLowerCase()}|${modelSlug}|${hardwareSlug}|${quant.trim().toLowerCase()}|${kvFormat.trim().toLowerCase()}|${draftMethod.trim().toLowerCase()}|${workload.trim().toLowerCase()}|${slots}`;
+    const t = track.trim().toLowerCase();
+    const raw = t !== "" && t !== "suite" && t !== "serving"
+        ? `slot:v3|${submitterKey.toLowerCase()}|${engineSlug}|${engineVersion.trim().toLowerCase()}|${modelSlug}|${hardwareSlug}|${quant.trim().toLowerCase()}|${kvFormat.trim().toLowerCase()}|${draftMethod.trim().toLowerCase()}|${workload.trim().toLowerCase()}|${slots}|${t}`
+        : `slot:v2|${submitterKey.toLowerCase()}|${engineSlug}|${engineVersion.trim().toLowerCase()}|${modelSlug}|${hardwareSlug}|${quant.trim().toLowerCase()}|${kvFormat.trim().toLowerCase()}|${draftMethod.trim().toLowerCase()}|${workload.trim().toLowerCase()}|${slots}`;
     return Security.digest(utf8(raw)).byteSlice(0, 32);
+}
+
+function engineKindFor(db: Data.Db, engineSlug: string): string {
+    const spec = matchEngineSpec(engineSlug);
+    if (spec !== undefined && spec!.slug === engineSlug) { return spec!.engineKind; }
+    try {
+        const cur = db.from<BenchEngine>().filter((it) => it.slug === engineSlug).first();
+        if (cur !== undefined && cur!.engineKind !== "") { return canonicalEngineKind(cur!.engineKind); }
+    } catch { /* fall back to core when engine table lookup is unavailable */ }
+    return "core";
 }
 
 /** DB-first bootstrap: seeds the built-in catalog once per SEED_VERSION without clobbering live DB edits on later restarts. */
@@ -342,9 +359,15 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
             db.insertAll<BenchModel>(models, Query.Existing.keep());
             db.insertAll<BenchEngine>(engines, Query.Existing.keep());
             db.insertAll<BenchHardware>(hardware, Query.Existing.keep());
-            // Migrate legacy gizinfer engine slug to gizstack (brand unification).
+            // Migrate legacy gizinfer engine slug to gizstack (brand unification) and retire pre-separation FlashSpec-under-vLLM IDs.
             void(db.from<BenchRun>().filter((it) => it.engineSlug === "gizinfer").update(() => ({ engineSlug: "gizstack" })));
             void(db.from<BenchEngine>().filter((it) => it.slug === "gizinfer").remove());
+            for (const oldFsId of [
+                "cur-vl-q38fn-pro6000-flashspec-c1", "cur-vl-q38fn-pro6000-flashspec-c16",
+                "cur-vl-q38fn-pro6000-flashspec-c32", "cur-vl-q38fn-pro6000-flashspec-c64"
+            ]) {
+                void(db.from<BenchRun>().filter((it) => it.id === oldFsId).remove());
+            }
             for (const m of models) {
                 const cur = db.from<BenchModel>().filter((it) => it.slug === m.slug).first();
                 if (cur !== undefined && (cur!.name !== m.name || cur!.architecture !== m.architecture
@@ -374,7 +397,8 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
             for (const e of engines) {
                 const cur = db.from<BenchEngine>().filter((it) => it.slug === e.slug).first();
                 if (cur !== undefined && (cur!.name !== e.name || cur!.backends !== e.backends || cur!.osList !== e.osList || cur!.website !== e.website
-                    || cur!.runtimeStack !== e.runtimeStack || cur!.pros !== e.pros || cur!.cons !== e.cons || cur!.installCmd !== e.installCmd)) {
+                    || cur!.runtimeStack !== e.runtimeStack || cur!.pros !== e.pros || cur!.cons !== e.cons || cur!.installCmd !== e.installCmd
+                    || cur!.engineKind !== e.engineKind || cur!.baseEngine !== e.baseEngine)) {
                     db.from<BenchEngine>().filter((it) => it.slug === e.slug).update(() => ({
                         name: e.name,
                         backends: e.backends,
@@ -383,7 +407,9 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
                         runtimeStack: e.runtimeStack,
                         pros: e.pros,
                         cons: e.cons,
-                        installCmd: e.installCmd
+                        installCmd: e.installCmd,
+                        engineKind: e.engineKind,
+                        baseEngine: e.baseEngine
                     }));
                 }
             }
@@ -397,8 +423,9 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
                 const cur = held.get(s.id);
                 if (cur === undefined) { rows.push(s); continue; }
                 const c = cur!;
-                // Never overwrite a row that an admin explicitly updated via the live DB catalog API.
-                if (c.dedupHash.startsWith("catalog:")) { continue; }
+                // Preserve explicit live DB catalog overrides once they already carry track metadata;
+                // backfill older pre-track catalog rows from seed taxonomy cleanly.
+                if (c.dedupHash.startsWith("catalog:") && c.track !== "") { continue; }
                 rows.push({
                     ...s,
                     status: c.status,
@@ -410,6 +437,19 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
             }
             if (rows.length > 0) {
                 db.insertAll<BenchRun>(rows, Query.Existing.replace());
+            }
+            // Backfill engineKind on any custom DB engines and track/conditions on live attested/community rows.
+            for (const e of db.from<BenchEngine>().rows()) {
+                if (e.engineKind === "") {
+                    db.from<BenchEngine>().filter((it) => it.slug === e.slug).update(() => ({ engineKind: "core" }));
+                }
+            }
+            for (const r of db.from<BenchRun>().rows()) {
+                if (r.track !== "") { continue; }
+                const ek = engineKindFor(db, r.engineSlug);
+                const conds = inferConditions(r.conditions, ek, r.suiteVersion, r.command, r.kvFormat);
+                const tr = inferTrack("", ek, r.suiteVersion, conds, r.command);
+                db.from<BenchRun>().filter((it) => it.id === r.id).update(() => ({ track: tr, conditions: conds }));
             }
             db.insertAll<BenchMeta>([{ key: "seed_version", value: SEED_VERSION, updated: sys.time() }], Query.Existing.replace());
         }
@@ -499,7 +539,7 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
         db.insertAll<BenchEngine>([{
             slug: engineSlug, name: engineName, license: "Unknown", website: "",
             runtimeStack: "Imported engine", backends: backend, osList: os,
-            pros: "", cons: "", installCmd: "", created: ts, updated: ts
+            pros: "", cons: "", installCmd: "", engineKind: "core", baseEngine: "", created: ts, updated: ts
         }], Query.Existing.keep());
         db.insertAll<BenchHardware>([{
             slug: hwSlug, os, osVersion: cleanText(r.field("os_version").text(), 48), backend,
@@ -507,9 +547,12 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
             cpuModel: cleanText(r.field("cpu_model").text(), 80), hostRamMib: r.field("host_ram_mib").integerOr(0),
             topology: cleanText(r.field("topology").text(), 120), created: ts, updated: ts
         }], Query.Existing.keep());
+        const impEk = engineKindFor(db, engineSlug);
+        const impConds = inferConditions(cleanText(r.field("conditions").text(), 200), impEk, suiteVersion, command, kvFormat);
+        const impTrack = inferTrack(cleanText(r.field("track").text(), 24), impEk, suiteVersion, impConds, command);
         db.insert<BenchRun>({
             id, modelSlug, engineSlug, hardwareSlug: hwSlug, engineVersion, quant, kvFormat, draftMethod,
-            workload, suiteVersion,
+            workload, suiteVersion, track: impTrack, conditions: impConds,
             promptTokens: r.field("prompt_tokens").integerOr(0),
             cachedTokens: r.field("cached_tokens").integerOr(0),
             outputTokens: r.field("output_tokens").integerOr(0),
@@ -696,9 +739,13 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         autoFlagged = true;
     }
 
+    const engKind = engineKindFor(db, engineSlug);
+    const conditions = inferConditions(cleanText(raw.conditions ?? "", 200), engKind, suiteVersion, command, kvFormat);
+    const track = inferTrack(cleanText(raw.track ?? "", 24), engKind, suiteVersion, conditions, command);
+
     const slotHash = configSlotHash(
         submitterKey, engineSlug, engineVersion, modelSlug, hwSlug,
-        quant, kvFormat, draftMethod, workload, raw.slots
+        quant, kvFormat, draftMethod, workload, raw.slots, track
     );
 
     // Ensure dimension records exist first.
@@ -711,7 +758,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         db.insertAll<BenchEngine>([{
             slug: engineSlug, name: engineName, license: "Unknown", website: "",
             runtimeStack: "Submitted engine", backends: backend, osList: os,
-            pros: "", cons: "", installCmd: "", created: now, updated: now
+            pros: "", cons: "", installCmd: "", engineKind: "core", baseEngine: "", created: now, updated: now
         }], Query.Existing.keep());
         db.insertAll<BenchHardware>([{
             slug: hwSlug, os, osVersion: cleanText(raw.osVersion, 48), backend, gpuVendor: vendor,
@@ -737,6 +784,8 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         try {
             db.from<BenchRun>().filter((it) => it.id === prev.id).update(() => ({
                 suiteVersion,
+                track,
+                conditions,
                 promptTokens: raw.promptTokens,
                 cachedTokens: raw.cachedTokens,
                 outputTokens: raw.outputTokens,
@@ -774,7 +823,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
     const id = `run-${Data.newKey()}`;
     const rec: BenchRun = {
         id, modelSlug, engineSlug, hardwareSlug: hwSlug, engineVersion, quant, kvFormat, draftMethod,
-        workload, suiteVersion, promptTokens: raw.promptTokens, cachedTokens: raw.cachedTokens,
+        workload, suiteVersion, track, conditions, promptTokens: raw.promptTokens, cachedTokens: raw.cachedTokens,
         outputTokens: raw.outputTokens, contextLen: raw.contextLen, slots: raw.slots,
         decodeSoloX10: soloX10, decodeAggX10: aggX10, prefillX10, ttftMs: raw.ttftMs,
         watts: raw.watts, tokPerWX10, exactPass,
@@ -924,6 +973,8 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64): CatalogSyncResul
                 pros: prosRaw.byteLength > 1200 ? prosRaw.byteSlice(0, 1200) : prosRaw,
                 cons: consRaw.byteLength > 1200 ? consRaw.byteSlice(0, 1200) : consRaw,
                 installCmd: cleanCommand(item.get("install_cmd") !== undefined ? item.field("install_cmd").text() : (cur !== undefined ? cur!.installCmd : ""), 300),
+                engineKind: item.get("engine_kind") !== undefined ? canonicalEngineKind(item.field("engine_kind").text()) : (cur !== undefined && cur!.engineKind !== "" ? cur!.engineKind : "core"),
+                baseEngine: pickStr(item, "base_engine", cur !== undefined ? cur!.baseEngine : "", 72),
                 created: cur !== undefined ? cur!.created : now,
                 updated: now
             };
@@ -1038,6 +1089,7 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64): CatalogSyncResul
             db.insertAll<BenchEngine>([{
                 slug: engineSlug, name: rawEngine, license: "Unknown", website: "",
                 runtimeStack: "", backends: "CUDA", osList: "Linux", pros: "", cons: "", installCmd: "",
+                engineKind: "core", baseEngine: "",
                 created: now, updated: now
             }], Query.Existing.keep());
             db.insertAll<BenchHardware>([{
@@ -1054,6 +1106,16 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64): CatalogSyncResul
             const statusRaw = cleanText(item.field("status").text(), 24);
             const resolvedStatus = validStatus(statusRaw) ? statusRaw : (cur !== undefined ? cur!.status : "verified");
             const day = cleanText(item.field("measured_day").text(), 16);
+            const catCmd = cleanCommand(item.field("command").text(), 400);
+            const catEk = engineKindFor(db, engineSlug);
+            const catConds = inferConditions(
+                item.get("conditions") !== undefined ? cleanText(item.field("conditions").text(), 200) : (cur !== undefined ? cur!.conditions : ""),
+                catEk, suiteVersion, catCmd, kvFormat
+            );
+            const catTrack = inferTrack(
+                item.get("track") !== undefined ? cleanText(item.field("track").text(), 24) : (cur !== undefined ? cur!.track : ""),
+                catEk, suiteVersion, catConds, catCmd
+            );
             const rec: BenchRun = {
                 id,
                 modelSlug,
@@ -1065,6 +1127,8 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64): CatalogSyncResul
                 draftMethod,
                 workload,
                 suiteVersion,
+                track: catTrack,
+                conditions: catConds,
                 promptTokens: Math.maxI64(0, item.field("prompt_tokens").integerOr(0)),
                 cachedTokens: Math.maxI64(0, item.field("cached_tokens").integerOr(0)),
                 outputTokens: Math.maxI64(0, item.field("output_tokens").integerOr(0)),
@@ -1079,7 +1143,7 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64): CatalogSyncResul
                 exactPass: item.field("exact_pass").integerOr(0),
                 vramUsedMib: Math.maxI64(0, item.field("vram_used_mib").integerOr(0)),
                 ramUsedMib: Math.maxI64(0, item.field("ram_used_mib").integerOr(0)),
-                command: cleanCommand(item.field("command").text(), 400),
+                command: catCmd,
                 notes: cleanText(item.field("notes").text(), 600),
                 submitter: cleanText(item.field("submitter").text(), 60),
                 submitterId: "",
@@ -1158,11 +1222,12 @@ export function exportCatalogJson(db: Data.Db, includeAllRuns: bool = false): Js
             ]
         ));
         const engines = db.from<BenchEngine>().rows().map(e => Json.object(
-            ["slug", "name", "license", "website", "runtime_stack", "backends", "os_list", "pros", "cons", "install_cmd"],
+            ["slug", "name", "license", "website", "runtime_stack", "backends", "os_list", "pros", "cons", "install_cmd", "engine_kind", "base_engine"],
             [
                 Json.string(e.slug), Json.string(e.name), Json.string(e.license), Json.string(e.website),
                 Json.string(e.runtimeStack), Json.string(e.backends), Json.string(e.osList),
-                Json.string(e.pros), Json.string(e.cons), Json.string(e.installCmd)
+                Json.string(e.pros), Json.string(e.cons), Json.string(e.installCmd),
+                Json.string(e.engineKind), Json.string(e.baseEngine)
             ]
         ));
         const hardware = db.from<BenchHardware>().rows().map(h => Json.object(
@@ -1181,7 +1246,7 @@ export function exportCatalogJson(db: Data.Db, includeAllRuns: bool = false): Js
             runs.push(Json.object(
                 [
                     "id", "model_slug", "engine_slug", "hardware_slug", "engine_version", "quant", "kv_format", "draft_method",
-                    "workload", "suite_version", "prompt_tokens", "cached_tokens", "output_tokens", "context_len", "slots",
+                    "workload", "suite_version", "track", "conditions", "prompt_tokens", "cached_tokens", "output_tokens", "context_len", "slots",
                     "decode_solo_tps", "decode_agg_tps", "prefill_tps", "ttft_ms", "watts", "tok_per_w", "exact_pass",
                     "vram_used_mib", "ram_used_mib", "command", "notes", "submitter", "source_kind", "source_label", "source_url",
                     "status", "measured_day"
@@ -1189,7 +1254,7 @@ export function exportCatalogJson(db: Data.Db, includeAllRuns: bool = false): Js
                 [
                     Json.string(r.id), Json.string(r.modelSlug), Json.string(r.engineSlug), Json.string(r.hardwareSlug),
                     Json.string(r.engineVersion), Json.string(r.quant), Json.string(r.kvFormat), Json.string(r.draftMethod),
-                    Json.string(r.workload), Json.string(r.suiteVersion),
+                    Json.string(r.workload), Json.string(r.suiteVersion), Json.string(r.track), Json.string(r.conditions),
                     Json.number(f64(r.promptTokens)), Json.number(f64(r.cachedTokens)), Json.number(f64(r.outputTokens)),
                     Json.number(f64(r.contextLen)), Json.number(f64(r.slots)),
                     Json.number(f64(r.decodeSoloX10) / 10.0), Json.number(f64(r.decodeAggX10) / 10.0), Json.number(f64(r.prefillX10) / 10.0),

@@ -7,7 +7,7 @@ import {Table, Key, Index, Column} from "@giz/model/model";
 export const VERSION = "0.2.0";
 export const USER_AGENT = "gizbench/0.2.0";
 export const MAX_SLOTS: i64 = 1024;
-export const SEED_VERSION = "2026-12-14-vllm-pro6000-1";
+export const SEED_VERSION = "2026-12-14-top-tier-arch-1";
 
 export function trimTrailingSlash(url: string): string {
     let out = url.trim();
@@ -55,6 +55,12 @@ export type BenchEngine = {
     cons: string;
     @Column("install_cmd")
     installCmd: string;
+    /** Engine taxonomy: "core" (standalone), "overlay" (runtime layer on base engine), or "fork" (downstream fork). */
+    @Column("engine_kind")
+    engineKind: string;
+    /** Parent engine slug for "overlay" or "fork" engines (empty for "core"). */
+    @Column("base_engine")
+    baseEngine: string;
     created: i64;
     updated: i64;
 };
@@ -118,6 +124,11 @@ export type BenchRun = {
     workload: string;
     @Column("suite_version")
     suiteVersion: string;
+    /** Comparability track: "suite" (gizbench suite-v1 HTTP), "serving" (standard HTTP serving), "kernel" (in-process CLI bench), or "custom" (overlay/patched/restricted). */
+    @Index("track")
+    track: string;
+    /** Comma-separated canonical serving/measurement condition tags (e.g. "overlay,text-only,no-prefix-cache,short-ctx,private-suite"). */
+    conditions: string;
     @Column("prompt_tokens")
     promptTokens: i64;
     @Column("cached_tokens")
@@ -371,4 +382,170 @@ export function exactLabel(exactPass: i64): string {
     if (exactPass > 0) { return "Exact Pass"; }
     if (exactPass < 0) { return "Gate Failed"; }
     return "Not Checked";
+}
+
+export function validEngineKind(k: string): bool {
+    return k === "core" || k === "overlay" || k === "fork";
+}
+
+export function canonicalEngineKind(k: string): string {
+    const lo = k.trim().toLowerCase();
+    return validEngineKind(lo) ? lo : "core";
+}
+
+export function engineKindLabel(k: string): string {
+    if (k === "overlay") { return "Runtime Overlay"; }
+    if (k === "fork") { return "Engine Fork"; }
+    return "Core Engine";
+}
+
+export function engineLineageShort(kind: string, baseName: string): string {
+    if (kind === "overlay") { return baseName !== "" ? `${baseName} overlay` : "Overlay"; }
+    if (kind === "fork") { return baseName !== "" ? `${baseName} fork` : "Fork"; }
+    return "";
+}
+
+/** Canonical comparability track metadata (MLPerf-style separation of standardized, serving, in-process, and specialized runs). */
+export type TrackInfo = { id: string; label: string; shortLabel: string; summary: string; };
+
+export function tracks(): Vec<TrackInfo> {
+    return [
+        {
+            id: "suite", label: "Standardized (suite-v1)", shortLabel: "suite-v1",
+            summary: "Measured via open-source gizbench suite-v1 over HTTP SSE with identical public prompts, dynamic correctness gates, and live telemetry."
+        },
+        {
+            id: "serving", label: "HTTP Serving", shortLabel: "Serving",
+            summary: "Full HTTP serving run on an unmodified core engine with standard serving capabilities and reproducible public methodology."
+        },
+        {
+            id: "kernel", label: "In-Process Bench", shortLabel: "In-Process",
+            summary: "Engine-native CLI microbenchmark (llm-bench, llama-bench, basalt-bench, rustingstrata bench, trtllm-bench) without an HTTP/SSE server."
+        },
+        {
+            id: "custom", label: "Specialized / Patched", shortLabel: "Specialized",
+            summary: "Runtime overlay, non-upstream kernel patch, restricted serving profile, or unpublished prompt suite (see disclosed condition tags)."
+        }
+    ];
+}
+
+export function validTrack(t: string): bool {
+    return t === "suite" || t === "serving" || t === "kernel" || t === "custom";
+}
+
+export function isComparableTrack(t: string): bool {
+    return t === "suite" || t === "serving";
+}
+
+export function trackLabel(t: string): string {
+    for (const tr of tracks()) { if (tr.id === t) { return tr.label; } }
+    return "HTTP Serving";
+}
+
+export function trackShortLabel(t: string): string {
+    for (const tr of tracks()) { if (tr.id === t) { return tr.shortLabel; } }
+    return "Serving";
+}
+
+/** Canonical structured serving & measurement condition disclosures. */
+export type ConditionInfo = { id: string; label: string; summary: string; restrictsParity: bool; };
+
+export function conditionSpecs(): Vec<ConditionInfo> {
+    return [
+        { id: "overlay", label: "Runtime Overlay", summary: "Custom CUDA/Triton/scheduler runtime layered over a base inference engine.", restrictsParity: true },
+        { id: "custom-patch", label: "Custom Patch", summary: "Non-upstream source-level kernel, draft-head, or scheduler patch applied to the engine.", restrictsParity: true },
+        { id: "in-process", label: "In-Process", summary: "Executed inside the engine's own CLI bench binary with no HTTP/SSE serving path.", restrictsParity: true },
+        { id: "text-only", label: "Text-Only", summary: "Vision/multimodal encoder disabled (--language-model-only / --no-vision).", restrictsParity: true },
+        { id: "no-prefix-cache", label: "No Prefix Cache", summary: "Prefix caching explicitly disabled to unlock specialized decode graphs or kernels.", restrictsParity: true },
+        { id: "short-ctx", label: "Short Ctx", summary: "Context window capped at <=16K tokens on a long-context (128K-262K+) model.", restrictsParity: true },
+        { id: "private-suite", label: "Private Suite", summary: "Benchmark prompt set is not publicly published for independent verification.", restrictsParity: true },
+        { id: "ext-drafter", label: "Ext Drafter", summary: "Loads a separate external draft model (e.g. DFlash 2 k=7) instead of built-in MTP or AR.", restrictsParity: false },
+        { id: "fp8-kv-uncal", label: "Uncal. FP8 KV", summary: "Uses FP8 KV cache on a checkpoint without calibrated KV scale factors.", restrictsParity: false },
+        { id: "low-bit-kv", label: "2-Bit KV", summary: "Uses 2-bit quantized KV cache (e.g. Q2-RHT or SealKV-2) to maximize context length.", restrictsParity: false },
+        { id: "ram-offload", label: "RAM Offload", summary: "Streams MoE experts or n-gram/PLE tables from host RAM or NVMe.", restrictsParity: false }
+    ];
+}
+
+export function conditionInfo(id: string): Option<ConditionInfo> {
+    const lo = id.trim().toLowerCase();
+    for (const c of conditionSpecs()) { if (c.id === lo) { return c; } }
+    return undefined;
+}
+
+export function conditionLabel(id: string): string {
+    const c = conditionInfo(id);
+    return c !== undefined ? c!.label : id;
+}
+
+export function conditionSummary(id: string): string {
+    const c = conditionInfo(id);
+    return c !== undefined ? c!.summary : id;
+}
+
+/** Parses and canonicalizes comma-separated condition slugs in stable declaration order. */
+export function parseConditions(raw: string): Vec<string> {
+    if (raw.trim() === "") { return []; }
+    let present = new Set<string>();
+    for (const part of raw.split(",")) {
+        const lo = part.trim().toLowerCase();
+        if (lo !== "" && conditionInfo(lo) !== undefined) { present.add(lo); }
+    }
+    let out: Vec<string> = [];
+    for (const spec of conditionSpecs()) {
+        if (present.has(spec.id)) { out.push(spec.id); }
+    }
+    return out;
+}
+
+export function normalizeConditions(raw: string): string {
+    return parseConditions(raw).join(",");
+}
+
+export function isInProcessCommand(command: string): bool {
+    const lo = command.trim().toLowerCase();
+    if (lo === "") { return false; }
+    return lo.startsWith("llm-bench ") || lo.startsWith("llama-bench ") || lo.startsWith("llama-batched-bench ")
+        || lo.startsWith("basalt-bench ") || lo.startsWith("trtllm-bench ") || lo.startsWith("mlx_lm.generate ")
+        || lo.includes("rustingstrata bench ") || lo.includes("rustingstrata generate ");
+}
+
+/** Symmetrically derives objective condition disclosures from explicit tags, engine kind, and launch flags. */
+export function inferConditions(
+    explicit: string, engineKind: string, suiteVersion: string, command: string, kvFormat: string
+): string {
+    let tags = new Set<string>();
+    for (const t of parseConditions(explicit)) { tags.add(t); }
+    const cmdLo = command.trim().toLowerCase();
+    const kvLo = kvFormat.trim().toLowerCase();
+    if (engineKind === "overlay") { tags.add("overlay"); }
+    if (suiteVersion === ENGINE_BENCH || isInProcessCommand(command)) { tags.add("in-process"); }
+    if (cmdLo.includes("--no-vision") || cmdLo.includes("--language-model-only")) { tags.add("text-only"); }
+    if (cmdLo.includes("--no-enable-prefix-caching")) { tags.add("no-prefix-cache"); }
+    if (kvLo.includes("q2") || kvLo.includes("seal")) { tags.add("low-bit-kv"); }
+    if (cmdLo.includes("--n-cpu-moe") || cmdLo.includes("--cpu-moe") || cmdLo.includes("--ple-offload")
+        || cmdLo.includes("--ple-io ram") || cmdLo.includes("strata_ds_gpu_experts")) {
+        tags.add("ram-offload");
+    }
+    let out: Vec<string> = [];
+    for (const spec of conditionSpecs()) {
+        if (tags.has(spec.id)) { out.push(spec.id); }
+    }
+    return out.join(",");
+}
+
+/** Symmetrically resolves a run's canonical comparability track ("suite", "serving", "kernel", or "custom"). */
+export function inferTrack(
+    explicit: string, engineKind: string, suiteVersion: string, conditions: string, command: string
+): string {
+    const lo = explicit.trim().toLowerCase();
+    if (validTrack(lo)) { return lo; }
+    const conds = parseConditions(conditions);
+    if (engineKind === "overlay" || conds.includes("overlay") || conds.includes("custom-patch") || conds.includes("private-suite")) {
+        return "custom";
+    }
+    if (suiteVersion === "suite-v1") { return "suite"; }
+    if (suiteVersion === ENGINE_BENCH || conds.includes("in-process") || isInProcessCommand(command)) {
+        return "kernel";
+    }
+    return "serving";
 }

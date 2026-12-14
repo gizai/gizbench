@@ -16,7 +16,7 @@ import {Json} from "gizlang/json";
 import * as Security from "gizlang/security";
 import * as Text from "gizlang/text";
 import * as Data from "@giz/model/data";
-import {BenchRun, workloads, defaultWorkloadForSlots} from "./schema.giz";
+import {BenchRun, workloads, tracks, conditionSpecs, defaultWorkloadForSlots, canonicalEngineKind} from "./schema.giz";
 import * as Store from "./store.giz";
 import * as Query from "./query.giz";
 import * as Auth from "./auth.giz";
@@ -259,10 +259,15 @@ function filterFromQuery(q: Http.Params, db: Data.Db): Query.Filter {
     const viewRaw = q.get("view").trim().toLowerCase();
     const verRaw = q.get("versions").trim().toLowerCase();
     const scopeRaw = q.get("scope").trim().toLowerCase();
+    const trackRaw = q.get("track").trim().toLowerCase();
+    const ekRaw = q.get("engine_kind").trim().toLowerCase();
     const rawModel = q.get("model").trim();
     const model = rawModel === "all" ? "" : rawModel;
     const rawEngine = q.get("engine").trim();
     const engine = rawEngine === "" ? "" : Store.canonicalEngineSlug(rawEngine, db);
+    const track = (trackRaw === "comparable" || trackRaw === "suite" || trackRaw === "serving" || trackRaw === "kernel" || trackRaw === "custom") ? trackRaw : "";
+    const engineKind = (ekRaw === "core" || ekRaw === "overlay" || ekRaw === "fork") ? ekRaw : "";
+    const view = viewRaw === "matrix" ? "matrix" : (viewRaw === "pareto" ? "pareto" : "table");
     return {
         q: q.get("q").trim(),
         model,
@@ -281,8 +286,10 @@ function filterFromQuery(q: Http.Params, db: Data.Db): Query.Filter {
         exactOnly: q.get("exact") === "1" || q.get("exact") === "true",
         allVersions: verRaw === "all" || verRaw === "1" || verRaw === "true",
         scope: scopeRaw === "solo" || scopeRaw === "batched" ? scopeRaw : "",
+        track,
+        engineKind,
         sort: q.get("sort").trim().toLowerCase(),
-        view: viewRaw === "matrix" ? "matrix" : "table"
+        view
     };
 }
 
@@ -363,6 +370,8 @@ function submitInputFromJson(
         topology: pickText("topology"),
         workload,
         suiteVersion: pickText("suite_version"),
+        track: pickText("track"),
+        conditions: pickText("conditions"),
         promptTokens: pickInt("prompt_tokens", 0),
         cachedTokens: pickInt("cached_tokens", 0),
         outputTokens: pickInt("output_tokens", 0),
@@ -448,7 +457,9 @@ function handleRunWeb(ctx: AppContext, request: Request, path: string, user: Opt
     else if (q.get("flag_err") !== "") { banner = flagErrorMessage(q.get("flag_err").trim()); bannerKind = "warning"; }
     else if (q.get("moderated") !== "") { banner = moderationNoticeMessage(q.get("moderated").trim()); }
     const flags = admin ? Query.flagsOf(ctx.db, v.run.id) : [];
-    return ssrPage(ctx, request, `${v.model.name} · ${v.engine.name} · GizBench`, View.detailPage(user, admin, v, flags, banner, bannerKind).markup);
+    const peers = Query.peerRuns(snap, v);
+    const parentName = Query.engineBaseName(snap, v.engine);
+    return ssrPage(ctx, request, `${v.model.name} · ${v.engine.name} · GizBench`, View.detailPage(user, admin, v, parentName, peers, flags, banner, bannerKind).markup);
 }
 
 function handleApiRunsPath(ctx: AppContext, request: Request, runId: string, op: string, user: Option<User>, admin: bool): Response {
@@ -722,19 +733,28 @@ function handleApi(ctx: AppContext, request: Request, path: string, user: Option
                 Json.number(f64(m.paramsTotalM)), Json.number(f64(m.paramsActiveM)), Json.string(m.hfRepo)]
         ));
         const enginesJson = meta.engines.map(e => Json.object(
-            ["slug", "name", "license", "runtime_stack", "backends", "os_list", "install_cmd"],
-            [Json.string(e.slug), Json.string(e.name), Json.string(e.license), Json.string(e.runtimeStack),
+            ["slug", "name", "engine_kind", "base_engine", "license", "runtime_stack", "backends", "os_list", "install_cmd"],
+            [Json.string(e.slug), Json.string(e.name), Json.string(canonicalEngineKind(e.engineKind)), Json.string(e.baseEngine), Json.string(e.license), Json.string(e.runtimeStack),
                 Json.string(e.backends), Json.string(e.osList), Json.string(e.installCmd)]
         ));
         const wlJson = workloads().map(w => Json.object(
             ["id", "label", "summary"],
             [Json.string(w.id), Json.string(w.label), Json.string(w.summary)]
         ));
+        const trackJson = tracks().map(t => Json.object(
+            ["id", "label", "short_label", "summary"],
+            [Json.string(t.id), Json.string(t.label), Json.string(t.shortLabel), Json.string(t.summary)]
+        ));
+        const condJson = conditionSpecs().map(c => Json.object(
+            ["id", "label", "summary", "restricts_parity"],
+            [Json.string(c.id), Json.string(c.label), Json.string(c.summary), Json.boolean(c.restrictsParity)]
+        ));
         return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
-            ["total_runs", "verified_runs", "exact_runs", "community_runs", "models", "engines", "workloads"],
+            ["total_runs", "verified_runs", "exact_runs", "community_runs", "models", "engines", "workloads", "tracks", "conditions"],
             [
                 Json.number(f64(meta.totalRuns)), Json.number(f64(meta.verifiedRuns)), Json.number(f64(meta.exactRuns)),
-                Json.number(f64(meta.communityRuns)), Json.array(modelsJson), Json.array(enginesJson), Json.array(wlJson)
+                Json.number(f64(meta.communityRuns)), Json.array(modelsJson), Json.array(enginesJson), Json.array(wlJson),
+                Json.array(trackJson), Json.array(condJson)
             ]
         )));
     }
@@ -745,10 +765,13 @@ function handleApi(ctx: AppContext, request: Request, path: string, user: Option
         const q = Http.query(request).valueOr(Http.Params([], []));
         const rawModel = q.get("model").trim();
         const model = rawModel === "all" ? "" : rawModel;
-        const useCase = q.get("use_case").trim().toLowerCase();
+        const rawUc = q.get("use_case").trim().toLowerCase();
+        const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
+        const rawTr = q.get("track").trim().toLowerCase();
+        const advTrack = rawTr === "all" ? "all" : (rawTr === "suite" ? "suite" : "comparable");
         const cards = Query.advise(
             snap, model, q.get("gpu").trim(), parseI64Or(q.get("vram"), 0),
-            q.get("os").trim(), q.get("backend").trim(), useCase
+            q.get("os").trim(), q.get("backend").trim(), useCase, advTrack
         );
         return corsJson(Http.STATUS_OK, JsonMod.encode(Json.object(
             ["count", "recommendations"],
@@ -939,8 +962,10 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         const backend = q.get("backend").trim();
         const rawUc = q.get("use_case").trim().toLowerCase();
         const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
-        const cards = Query.advise(snap, model, gpu, vram, os, backend, useCase);
-        return ssrPage(ctx, request, "Engine Advisor · GizBench", View.advisorPage(user, admin, meta, model, gpu, vram, os, backend, useCase, cards).markup);
+        const rawTr = q.get("track").trim().toLowerCase();
+        const advTrack = rawTr === "all" ? "all" : (rawTr === "suite" ? "suite" : "comparable");
+        const cards = Query.advise(snap, model, gpu, vram, os, backend, useCase, advTrack);
+        return ssrPage(ctx, request, "Engine Advisor · GizBench", View.advisorPage(user, admin, meta, model, gpu, vram, os, backend, useCase, advTrack, cards).markup);
     }
 
     if (path === "/methodology") {
@@ -1013,6 +1038,8 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
                 topology: "",
                 workload: f.get("workload"),
                 suiteVersion: "",
+                track: f.get("track"),
+                conditions: f.get("conditions"),
                 promptTokens: 0,
                 cachedTokens: 0,
                 outputTokens: 0,
@@ -1104,14 +1131,16 @@ function explorerPage(ctx: AppContext, request: Request, user: Option<User>, adm
     const q = Http.query(request).valueOr(Http.Params([], []));
     let f = filterFromQuery(q, ctx.db);
     if (kind === "") {
-        // The matrix compares engines on one model unless the reader picks "All models".
-        if (f.view === "matrix" && f.model === "" && !hasQueryKey(q, "model")) { f.model = "qwen4-35b-a3b"; }
+        // Matrix and Pareto default to one model for strict apples-to-apples comparisons unless the reader picks "All models".
+        if ((f.view === "matrix" || f.view === "pareto") && f.model === "" && !hasQueryKey(q, "model")) { f.model = "qwen4-35b-a3b"; }
         f.user = "";
         const rows = Query.filterRuns(snap, f);
         const notice = authNoticeMessage(q.get("auth_notice").trim());
+        const matrix = f.view === "matrix" ? Query.buildMatrix(rows, f.sort, f.track, snap) : Query.buildMatrix([], f.sort, f.track, snap);
+        const pareto = f.view === "pareto" ? Query.buildPareto(rows, f.track, snap) : Query.buildPareto([], f.track, snap);
         return ssrPage(
             ctx, request, "GizBench · Open LLM Inference Benchmarks",
-            View.leaderboardPage(user, admin, meta, f, rows, Query.buildMatrix(rows, f.sort), notice).markup
+            View.leaderboardPage(user, admin, meta, f, rows, matrix, pareto, notice).markup
         );
     }
     const page = Query.entityPage(snap, kind, key);
@@ -1125,8 +1154,10 @@ function explorerPage(ctx: AppContext, request: Request, user: Option<User>, adm
     else if (kind === "gpu") { f.gpu = e.key; }
     else { f.user = e.key; }
     const rows = Query.filterRuns(snap, f);
+    const matrix = f.view === "matrix" ? Query.buildMatrix(rows, f.sort, f.track, snap) : Query.buildMatrix([], f.sort, f.track, snap);
+    const pareto = f.view === "pareto" ? Query.buildPareto(rows, f.track, snap) : Query.buildPareto([], f.track, snap);
     return ssrPage(
         ctx, request, `${e.title} · GizBench`,
-        View.entityPage(user, admin, meta, e, f, rows, Query.buildMatrix(rows, f.sort)).markup
+        View.entityPage(user, admin, meta, e, f, rows, matrix, pareto).markup
     );
 }
