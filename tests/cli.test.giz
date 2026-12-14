@@ -374,6 +374,15 @@ test("live studio computes adaptive grids for any concurrency and serves live st
         expect(Studio.finishStudio(h)).toBe("");
     }
 });
+test("a single lane keeps solo and prefill workloads without queueing parallel requests", () => {
+    for (const mode of ["quick", "full"]) {
+        const single = Suite.buildSuite(mode, [1]);
+        expect(single.some(w => w.kind === "solo")).toBe(true);
+        expect(single.some(w => w.kind === "prefill")).toBe(true);
+        expect(single.every(w => w.slots === 1)).toBe(true);
+    }
+});
+
 test("the full suite ends with agents: every lane its own prompt, at the largest count", () => {
     const full = Suite.buildSuite("full", [4, 8]);
     const last = full[full.length - 1];

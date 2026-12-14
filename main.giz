@@ -53,7 +53,7 @@ function printHelp(): void {
         "  --prompt-set NAME         Prompt pool: systems | polyglot (16 langs x 16 modules x 4 variants = 1,024 unique)\n" +
         "  --max-tokens N            Override per-request max_tokens\n" +
         "  --no-thinking             Pass chat_template_kwargs.enable_thinking=false (default for swarm)\n" +
-        `  --concs "4,8,16,32"       Comma-separated concurrency levels (2..${MAX_SLOTS})\n` +
+        `  --concs "4,8,16,32"       Concurrency levels (2..${MAX_SLOTS}). Use 1 for solo and prefill only.\n` +
         "  --api-key KEY        Optional Bearer API key for the target LLM server\n" +
         "  --command CMD        Reproducible launch command recorded in report\n" +
         "  --notes TEXT         Methodology notes recorded in report\n" +
@@ -73,7 +73,7 @@ function parseConcs(raw: string): Vec<i64> {
     let out: Vec<i64> = [];
     for (const part of raw.split(",")) {
         const n = Text.parseI64(part.trim()).valueOr(0);
-        if (n > 1 && n <= MAX_SLOTS && !out.includes(n)) { out.push(n); }
+        if (n >= 1 && n <= MAX_SLOTS && !out.includes(n)) { out.push(n); }
     }
     return out;
 }
@@ -266,6 +266,10 @@ function cmdRun(args: Vec<string>): void {
         else { sys.fail(`Unknown run flag: ${a}`); return; }
     }
 
+    if (suite.trim().toLowerCase() === "swarm" && concs.length === 1 && concs[0] === 1) {
+        sys.fail("The swarm suite needs concurrency of at least 2.");
+        return;
+    }
     if (url.trim() === "") {
         sys.fail("Missing required --url http://127.0.0.1:8000 argument. Run `gizbench help` for usage.");
         return;
