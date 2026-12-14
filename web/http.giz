@@ -80,7 +80,9 @@ export function createContext(db: Data.Db, auth: AuthConfig): AppContext {
     let sh = Server.shell("en", [], STYLE_CSS);
     try {
         sh = Server.identity(sh, "GizBench", auth.origin, utf8(MARK_SVG), b"", b"", b"");
-    } catch {}
+    } catch (e: Error) {
+        sys.printError(`[gizbench] shell identity setup skipped: ${e.message}`);
+    }
     sh = Server.head(
         sh,
         "<meta name=\"description\" content=\"GizBench — open-source, cross-engine LLM inference benchmark leaderboard, hardware matrix, engine advisor, and attested CLI suite.\">"
@@ -944,7 +946,8 @@ function webRoutes(): Vec<AppRoute> {
                 const tokens = Auth.listUserTokens(ctx.db, user!.githubId);
                 const engines = Query.catalogMeta(Query.loadSnapshot(ctx.db)).allEngines;
                 return ssrPage(ctx, request, "Submit Benchmarks · GizBench", PagesView.submitPage(user, admin, ctx.auth.origin, engines, tokens, issued.token, "").markup);
-            } catch {
+            } catch (why: Error) {
+                sys.printError(`[gizbench] issueApiToken failed: ${why.message}`);
                 return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?notice=token_err");
             }
         }),
@@ -965,7 +968,8 @@ function webRoutes(): Vec<AppRoute> {
             try {
                 Store.flagRun(ctx.db, id, reason, detail, clientHash(request), sys.time());
                 return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flagged=1`);
-            } catch {
+            } catch (why) {
+                sys.printError(`[gizbench] flagRun ${id} failed: ${why}`);
                 return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flag_err=failed`);
             }
         }),
@@ -1019,7 +1023,8 @@ function webRoutes(): Vec<AppRoute> {
                     attested: false, measuredDay: "", verified: true
                 }, sys.time(), true);
                 return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${res.run.id}?submitted=1`);
-            } catch {
+            } catch (why) {
+                sys.printError(`[gizbench] admin curate failed: ${why}`);
                 return Http.redirect(Http.STATUS_SEE_OTHER, "/moderate?moderated=curate_err");
             }
         })

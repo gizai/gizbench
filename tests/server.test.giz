@@ -13,7 +13,7 @@ import {Request, Header} from "gizlang/http";
 import * as JsonMod from "gizlang/json";
 import * as Store from "../web/store.giz";
 import {BenchRun, ENGINE_BENCH} from "../web/schema.giz";
-import {engineSpecs} from "../web/engines.giz";
+import {engineSpecs} from "../common/engines.giz";
 import * as Query from "../web/query.giz";
 import * as Auth from "../web/auth.giz";
 import * as WebHttp from "../web/http.giz";

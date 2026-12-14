@@ -124,35 +124,23 @@ function fallbackCookie(name: string, value: string, maxAge: i64, secure: bool):
 }
 
 export function setSessionCookieHeader(cfg: AuthConfig, token: string): string {
-    try {
-        return Http.setCookie(sessionCookieName(cfg), token, SESSION_LIFE_SECONDS, cfg.secure);
-    } catch {
-        return fallbackCookie(sessionCookieName(cfg), token, SESSION_LIFE_SECONDS, cfg.secure);
-    }
+    return Http.setCookie(sessionCookieName(cfg), token, SESSION_LIFE_SECONDS, cfg.secure)
+        .valueOr(fallbackCookie(sessionCookieName(cfg), token, SESSION_LIFE_SECONDS, cfg.secure));
 }
 
 export function clearSessionCookieHeader(cfg: AuthConfig): string {
-    try {
-        return Http.setCookie(sessionCookieName(cfg), "", 0, cfg.secure);
-    } catch {
-        return fallbackCookie(sessionCookieName(cfg), "", 0, cfg.secure);
-    }
+    return Http.setCookie(sessionCookieName(cfg), "", 0, cfg.secure)
+        .valueOr(fallbackCookie(sessionCookieName(cfg), "", 0, cfg.secure));
 }
 
 function setFlowCookieHeader(cfg: AuthConfig, cookieVal: string): string {
-    try {
-        return Http.setCookie(flowCookieName(cfg), cookieVal, OAUTH_FLOW_LIFE_SECONDS, cfg.secure);
-    } catch {
-        return fallbackCookie(flowCookieName(cfg), cookieVal, OAUTH_FLOW_LIFE_SECONDS, cfg.secure);
-    }
+    return Http.setCookie(flowCookieName(cfg), cookieVal, OAUTH_FLOW_LIFE_SECONDS, cfg.secure)
+        .valueOr(fallbackCookie(flowCookieName(cfg), cookieVal, OAUTH_FLOW_LIFE_SECONDS, cfg.secure));
 }
 
 function clearFlowCookieHeader(cfg: AuthConfig): string {
-    try {
-        return Http.setCookie(flowCookieName(cfg), "", 0, cfg.secure);
-    } catch {
-        return fallbackCookie(flowCookieName(cfg), "", 0, cfg.secure);
-    }
+    return Http.setCookie(flowCookieName(cfg), "", 0, cfg.secure)
+        .valueOr(fallbackCookie(flowCookieName(cfg), "", 0, cfg.secure));
 }
 
 /** Verifies the signed GitHub session cookie on `request`. */
@@ -202,7 +190,9 @@ export function userFromBearer(db: Data.Db, cfg: AuthConfig, request: Request): 
     const now = sys.time();
     try {
         db.from<BenchApiToken>().filter((it) => it.id === t.id).update(() => ({ lastUsed: now }));
-    } catch {}
+    } catch (e) {
+        sys.printError(`[gizbench] failed updating lastUsed for token ${t.id}: ${e.message}`);
+    }
     return {
         sub: `github:${t.githubId}`,
         githubId: t.githubId,
@@ -434,7 +424,8 @@ export function handleCallback(cfg: AuthConfig, request: Request): Response {
             Header("set-cookie", setSessionCookieHeader(cfg, sessionTok)),
             Header("cache-control", "no-store")
         ], b"");
-    } catch {
+    } catch (why) {
+        sys.printError(`[gizbench] GitHub OAuth callback failed: ${why}`);
         return Response(Http.STATUS_SEE_OTHER, [
             Header("location", "/?auth_notice=failed"),
             clearFlow, Header("cache-control", "no-store")
@@ -537,7 +528,9 @@ export function pollCliAuth(db: Data.Db, deviceCode: string, now: i64): {
             db.from<BenchCliAuth>().filter((it) => it.deviceCode === clean).update(() => ({
                 status: "delivered", issuedToken: ""
             }));
-        } catch {}
+        } catch (e) {
+            sys.printError(`[gizbench] failed clearing delivered CLI auth token: ${e.message}`);
+        }
         return { status: "approved", token: tok, login: r.githubLogin, name: r.githubName, avatarUrl: r.avatarUrl };
     }
     return { status: "consumed", token: "", login: "", name: "", avatarUrl: "" };

@@ -313,8 +313,7 @@ function streamChatOnce(
     }
     const status = incoming.status;
     if (status < 200 || status >= 300) {
-        let errBody = "";
-        try { errBody = string(incoming.restUpTo(4096)); } catch {}
+        const errBody = string(incoming.restUpTo(4096).maybe() ?? b"");
         incoming.dispose();
         return { ok: false, status, error: `HTTP ${status}: ${errBody}`, text: "", promptTokens: 0, cachedTokens: 0, completionTokens: 0, chunkCount: 0, ttftMs: 0, decodeMs: 0, totalMs: 0 };
     }
@@ -328,8 +327,7 @@ function streamChatOnce(
     let compTok: i64 = 0;
 
     if (ct.includes("application/json") && !ct.includes("text/event-stream")) {
-        let raw = b"";
-        try { raw = incoming.restUpTo(4194304); } catch {}
+        const raw = incoming.restUpTo(4194304).maybe() ?? b"";
         incoming.dispose();
         const tEnd = Task.now();
         tFirst = tEnd;
@@ -595,7 +593,11 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
         liveTps: 0.0, peakTps: 0.0, slotsRunning: 0, waiting: 0,
         vramUsedMib: 0, vramTotalMib: 0, watts: 0, kvPos: 0, genTokens: 0
     };
-    try { mon = Task.join(samplerTask); } catch {}
+    try {
+        mon = Task.join(samplerTask);
+    } catch (f) {
+        sys.printError(`Warning: background monitor sampler exited early: ${f.described()}`);
+    }
     if (okCount === 0) {
         throw `workload ${spec.id} failed across all ${spec.slots} streams: ${firstErr}`;
     }
@@ -638,7 +640,8 @@ function servedHardware(hw: Probe.HardwareProfile, baseUrl: string, apiKey: stri
     // The server runs on this machine (its digest of the host name is this one's; a server before it, a card of the same
     // name): the probe's fuller profile stands. A name alone missed a local AMD card that the two name differently.
     const machine = doc!.field("machine").text();
-    let here = ""; try { here = Text.hexEncode(Crypto.sha256(utf8(sys.hostname()))).byteSlice(0, 16); } catch {}
+    const host = sys.hostname().maybe() ?? "";
+    const here = host !== "" ? Text.hexEncode(Crypto.sha256(utf8(host))).byteSlice(0, 16) : "";
     const local = machine !== "" ? machine === here : (hw.gpuModel.includes(name) || name.includes(hw.gpuModel));
     if (name === "" || local) { return hw; }
     const kind = g.field("kind").text();

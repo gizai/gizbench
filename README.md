@@ -109,24 +109,35 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 ```text
 gizbench/
 ├── main.giz               # Unified CLI & server entrypoint (serve, run, probe, login, whoami, logout)
+├── data/
+│   ├── engines.json       # Single source of truth for canonical engine slugs, aliases, lineage & metadata
+│   └── catalog.json       # Declarative seed & curated benchmark catalog (same schema as /api/v1/admin/catalog)
+├── common/
+│   ├── engines.giz        # Shared engine registry loader & matcher backed by data/engines.json
+│   ├── http_client.giz    # Shared HTTP/TLS JSON & URL request client
+│   └── cdp.giz            # Chrome DevTools Protocol driver for Live Studio & browser E2E
 ├── workloads/suite_v1.giz # Versioned suite-v1 prompts (systems + 1,024-unique polyglot pool), dynamic suites, and correctness gates
 ├── cli/
 │   ├── probe.giz          # Cross-platform OS/CPU/RAM/GPU/power/temperature detector
-│   ├── engines.giz        # Auto-discovery adapters (GizStack, llama.cpp, Ollama, vLLM, SGLang, MLX, etc.)
+│   ├── engines.giz        # Runtime auto-discovery adapters over common/engines.giz
 │   ├── auth_cli.giz       # Local ~/.config/gizbench/auth.json & GitHub browser/gh CLI login flow
 │   ├── runner.giz         # OpenAI SSE streaming runner with live telemetry sampling, percentiles, and attestation
 │   ├── studio.giz         # Unified Live Studio: adaptive web UI (--ui), 1.0x MP4 recorder (--record), and thumbnailer (--thumb)
 │   └── report.giz         # Canonical JSON report encoder, Markdown renderer, attested batch submitter
 ├── web/
-│   ├── schema.giz         # Normalized GizModel @Table definitions (8 tables)
+│   ├── schema.giz         # Normalized GizModel @Table definitions & physics-based run classification
 │   ├── attest.giz         # 4-layer HMAC challenge, elapsed wall-time, dynamic gate & telemetry verifier
 │   ├── auth.giz           # GitHub-only OAuth 2.0 (read:user), signed sessions, revocable gb_* API tokens
-│   ├── seed.giz           # Verified & curated cross-engine seed runs with explicit source provenance
-│   ├── store.giz          # Bootstrap, slot-key upsert, sanity checks, outlier flagging, moderation
-│   ├── advisor.giz        # Leaderboard filter/sort, version collapsing, matrix, advisor, JSONL export
+│   ├── normalize.giz      # Canonical slug/text hygiene, slot-key hashing & DB-aware run classification
+│   ├── catalog.giz        # Declarative JSON catalog sync & round-trip exporter (/api/v1/admin/catalog)
+│   ├── seed.giz           # Compile-time loader applying data/engines.json + data/catalog.json via applyCatalog
+│   ├── store.giz          # Bootstrap, JSON/JSONL import, slot-key upsert, outlier flagging, moderation
+│   ├── snapshot.giz       # DB snapshot loader, formatters, entity index/pages & version-collapsed run filter
+│   ├── analytics.giz      # Hardware × Engine matrix, Pareto frontier, peer runs & Engine Advisor ranking
+│   ├── query.giz          # Public read-query facade & compiler-native JSON wire serializers
 │   ├── http.giz           # GizApp Server.shell/page SPA routes, REST API, CORS, rate limiting, /install.sh
 │   ├── layout.ghtml       # GizBench chrome inside GizApp SPA shell + light/dark SVG logos
-│   ├── view.ghtml         # SSR views (Leaderboard, Matrix, Advisor, Submit Hub, CLI/Data, Detail, Moderate)
+│   ├── views/             # Modular SSR views (leaderboard, explorer, advisor, detail, pages, format)
 │   ├── style.css          # Responsive design system with fixed table column geometry (zero jitter)
 │   └── logo-{light,dark}.svg, mark.svg # Official GizBench vector brand assets
 ├── tests/                 # Unit, CLI mock-server, and real Chrome CDP browser E2E tests

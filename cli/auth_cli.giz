@@ -220,7 +220,9 @@ export function logout(): bool {
                 [Header("authorization", `Bearer ${s.token}`), Header("accept", "application/json"), Header("user-agent", USER_AGENT)],
                 b""
             ));
-        } catch {}
+        } catch (why) {
+            sys.printError(`Warning: could not revoke token on ${s.endpoint} (removed locally): ${why}`);
+        }
     }
     clearSavedAuth();
     return true;

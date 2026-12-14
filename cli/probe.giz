@@ -202,8 +202,9 @@ function probeAmdSysfs(): GpuProbe {
     for (const idx of range(0, 8)) {
         const base = `/sys/class/drm/card${idx}/device`;
         if (!sys.exists(`${base}/vendor`)) { continue; }
-        let vendorHex = "";
-        try { vendorHex = string(sys.readFile(`${base}/vendor`)).trim().toLowerCase(); } catch {}
+        // Optional Linux DRM sysfs probe; card entries without readable vendor IDs are skipped.
+        const vendorBytes = sys.readFile(`${base}/vendor`).maybe();
+        const vendorHex = vendorBytes !== undefined ? string(vendorBytes!).trim().toLowerCase() : "";
         if (vendorHex !== "0x1002") { continue; }
         count += 1;
         const vramBytes = Math.maxI64(readSysfsI64(`${base}/mem_info_vram_total`), readSysfsI64(`${base}/mem_info_gtt_total`));
@@ -392,8 +393,9 @@ export function samplePower(): PowerSample {
     for (const idx of range(0, 8)) {
         const base = `/sys/class/drm/card${idx}/device`;
         if (!sys.exists(`${base}/vendor`)) { continue; }
-        let vendorHex = "";
-        try { vendorHex = string(sys.readFile(`${base}/vendor`)).trim().toLowerCase(); } catch {}
+        // Optional Linux DRM sysfs probe; card entries without readable vendor IDs are skipped.
+        const vendorBytes = sys.readFile(`${base}/vendor`).maybe();
+        const vendorHex = vendorBytes !== undefined ? string(vendorBytes!).trim().toLowerCase() : "";
         if (vendorHex !== "0x1002") { continue; }
         const usedBytes = readSysfsI64(`${base}/mem_info_vram_used`);
         if (usedBytes > 0) { amdVram += usedBytes / (1024 * 1024); }

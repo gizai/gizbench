@@ -437,7 +437,7 @@ async function tick() {
       document.getElementById("bn-meta").textContent = (d.gpu_count > 1 ? d.gpu_count + "x " : "1x ") + d.gpu_model + " · " + d.model + " · " + d.active_slots_peak + " Peak Active GPU Lanes · draft=" + (d.draft_method || "none") + " · 1.0x Real-Time";
       document.getElementById("banner").classList.add("show");
     }
-  } catch {}
+  } catch (err) { console.debug("studio poll skipped", err); }
 }
 setInterval(tick, 80);
 tick();
@@ -517,12 +517,12 @@ function captureMedia(
 ): string {
     const tmpDir = `/tmp/gizbench-studio-${sys.time()}`;
     const profileDir = `${tmpDir}/profile`;
-    try { sys.makeDirectories(profileDir); } catch {}
+    void(sys.makeDirectories(profileDir).maybe());
     let browser: Browser;
     try {
         browser = Cdp.launch(profileDir, "", { width: 1920, height: 1080, scale: 1, phone: false });
     } catch (e) {
-        try { void(sys.removeTree(tmpDir)); } catch {}
+        void(sys.removeTree(tmpDir).maybe());
         return `Chrome CDP launch failed (set GIZLANG_BROWSER if needed): ${e}`;
     }
     let errMsg = "";
@@ -606,7 +606,7 @@ function captureMedia(
         errMsg = `${e}`;
     } finally {
         browser.dispose();
-        try { void(sys.removeTree(tmpDir)); } catch {}
+        void(sys.removeTree(tmpDir).maybe());
     }
     return errMsg;
 }
@@ -665,7 +665,7 @@ export function startStudio(opts: StudioOptions): StudioHandle throws string {
                 }
                 return Response(200, [Header("content-type", "text/html; charset=utf-8")], dashBytes);
             });
-        } catch {}
+        } catch { /* studio HTTP listener closed during shutdown */ }
         return 0;
     });
 
@@ -690,7 +690,7 @@ export function finishStudio(h: StudioHandle): string {
     }
     h.stopFlag.store(1);
     h.listener.dispose();
-    try { void(Task.join(h.consumerTask)); } catch {}
+    try { void(Task.join(h.consumerTask)); } catch { /* consumer stops once stopFlag is set */ }
     void(h.serverTask);
     return err;
 }

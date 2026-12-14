@@ -11,9 +11,8 @@
 //   - SGLang (/get_server_info, /get_model_info)
 //   - MLX, Basalt, Strata, ExLlamaV2 (tabbyAPI), TensorRT-LLM (/v1/models + Server/owned_by/quant heuristics)
 import * as Http from "gizlang/http";
-import * as JsonMod from "gizlang/json";
 import {Json} from "gizlang/json";
-import {matchEngineSpec} from "../web/engines.giz";
+import {matchEngineSpec, engineDisplayName} from "../common/engines.giz";
 import {requestJson, trimTrailingSlash} from "../common/http_client.giz";
 
 export type DiscoveredTarget = {
@@ -46,6 +45,7 @@ function probeJson(baseUrl: string, path: string, apiKey: string, method: string
         }
         return { ok: rep.json !== undefined, status: rep.status, serverHdr, json: rep.json };
     } catch {
+        // Optional engine-specific probe endpoint unreachable or unsupported by this server.
         return { ok: false, status: 0, serverHdr: "", json: undefined };
     }
 }
@@ -117,8 +117,16 @@ export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarge
         }
     }
 
+    const gizStackName = engineDisplayName("gizstack");
+    const rustingStrataName = engineDisplayName("rustingstrata");
+    const strataName = engineDisplayName("strata");
+    const llamaCppName = engineDisplayName("llama.cpp");
+    const ollamaName = engineDisplayName("ollama");
+    const vllmName = engineDisplayName("vllm");
+    const sglangName = engineDisplayName("sglang");
+
     // 2. GizStack native /monitor/data
-    if (out.engine === "" || out.engine === "GizStack" || out.engine === "GizInfer") {
+    if (out.engine === "" || out.engine === gizStackName) {
         const mon = probeJson(baseUrl, "/monitor/data", apiKey);
         if (mon.ok && mon.json !== undefined) {
             const j = mon.json!;
@@ -126,7 +134,7 @@ export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarge
             const hasGiFields = j.get("slots") !== undefined || j.get("kv_capacity") !== undefined
                 || j.get("vram_used_mb") !== undefined || j.get("models") !== undefined || mdl !== "";
             if (hasGiFields) {
-                out.engine = "GizStack";
+                out.engine = gizStackName;
                 if (out.model === "" && mdl !== "") { out.model = mdl; }
                 const ver = j.field("version").text().trim();
                 const rev = j.field("commit").text().trim();
@@ -157,12 +165,12 @@ export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarge
     }
 
     // 2.5. RustingStrata (/health — checked before /props because RustingStrata also serves llama-server /props and owned_by="strata")
-    if (out.engine === "" || out.engine === "Strata" || out.engine === "RustingStrata") {
+    if (out.engine === "" || out.engine === strataName || out.engine === rustingStrataName) {
         const rsHealth = probeJson(baseUrl, "/health", apiKey);
         if (rsHealth.ok && rsHealth.json !== undefined) {
             const j = rsHealth.json!;
             if (j.field("service").text().trim().toLowerCase() === "rustingstrata") {
-                out.engine = "RustingStrata";
+                out.engine = rustingStrataName;
                 const mdl = j.field("model").text().trim();
                 if (out.model === "" && mdl !== "") { out.model = mdl; }
                 const maxCtx = j.field("max_context").integerOr(0);
@@ -176,12 +184,12 @@ export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarge
     }
 
     // 3. llama.cpp / llama-server (/props)
-    if (out.engine === "" || out.engine === "llama.cpp") {
+    if (out.engine === "" || out.engine === llamaCppName) {
         const props = probeJson(baseUrl, "/props", apiKey);
         if (props.ok && props.json !== undefined) {
             const j = props.json!;
             if (j.get("default_generation_settings") !== undefined || j.get("total_slots") !== undefined || props.serverHdr.toLowerCase().includes("llama.cpp")) {
-                out.engine = "llama.cpp";
+                out.engine = llamaCppName;
                 const bInfo = j.field("build_info").text().trim();
                 if (bInfo !== "") { out.engineVersion = bInfo.length > 48 ? bInfo.slice(0, 48) : bInfo; }
                 const ts = j.field("total_slots").integerOr(0);
@@ -202,10 +210,10 @@ export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarge
     }
 
     // 4. Ollama (/api/version + /api/ps + /api/show)
-    if (out.engine === "" || out.engine === "Ollama") {
+    if (out.engine === "" || out.engine === ollamaName) {
         const olVer = probeJson(baseUrl, "/api/version", apiKey);
         if (olVer.ok && olVer.json !== undefined && olVer.json!.field("version").text().trim() !== "") {
-            out.engine = "Ollama";
+            out.engine = ollamaName;
             out.engineVersion = `v${olVer.json!.field("version").text().trim()}`;
             const ps = probeJson(baseUrl, "/api/ps", apiKey);
             if (ps.ok && ps.json !== undefined) {
@@ -235,20 +243,20 @@ export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarge
     }
 
     // 5. vLLM (/version)
-    if (out.engine === "" || out.engine === "vLLM") {
+    if (out.engine === "" || out.engine === vllmName) {
         const vv = probeJson(baseUrl, "/version", apiKey);
         if (vv.ok && vv.json !== undefined && vv.json!.field("version").text().trim() !== "") {
-            if (out.engine === "") { out.engine = "vLLM"; }
+            if (out.engine === "") { out.engine = vllmName; }
             out.engineVersion = `v${vv.json!.field("version").text().trim()}`;
             return out;
         }
     }
 
     // 6. SGLang (/get_model_info + /get_server_info)
-    if (out.engine === "" || out.engine === "SGLang") {
+    if (out.engine === "" || out.engine === sglangName) {
         const sg = probeJson(baseUrl, "/get_model_info", apiKey);
         if (sg.ok && sg.json !== undefined && sg.json!.field("model_path").text().trim() !== "") {
-            out.engine = "SGLang";
+            out.engine = sglangName;
             if (out.model === "") { out.model = sg.json!.field("model_path").text().trim(); }
             const si = probeJson(baseUrl, "/get_server_info", apiKey);
             if (si.ok && si.json !== undefined) {
