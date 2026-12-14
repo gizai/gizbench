@@ -426,18 +426,16 @@ function indexLede(kind: string): string {
                 <div class="b-matrix-bar-text">
                     <span if={f.model !== ""}>Comparing <strong>{modelNameForSlug(meta, f.model)}</strong></span>
                     <span if={f.model === ""}>Showing <strong>all models</strong> · Pick one model for strict apples-to-apples comparisons</span>
-                    <span if={f.track === "" && f.bestMode === "all"}>{" · "}Green <code>Best</code> includes <strong>all tracks (no exclusions)</strong> — including Specialized overlays &amp; patches</span>
-                    <span if={f.track === "" && f.bestMode !== "all" && matrix.hasSpecialized}>{" · "}Green <code>Best</code> ranks unmodified engines (HTTP Serving + In-Process; Specialized disclosed separately)</span>
+                    <span if={f.track === "" && f.bestMode === "all"}>{" · "}<code>Best</code> ranks <strong>all runs (no exclusions)</strong></span>
+                    <span if={f.track === "" && f.bestMode !== "all" && matrix.hasSpecialized}>{" · "}<code>Best</code> ranks unmodified engines (Specialized shown separately)</span>
                     <span if={f.track === "comparable"}>{" · "}HTTP Serving only (<code>suite-v1</code> + unmodified HTTP serving)</span>
                     <span if={f.track !== "" && f.track !== "comparable"}>{" · "}Track: <strong>{trackLabel(f.track)}</strong></span>
                 </div>
-                <div class="b-matrix-bar-actions">
-                    <div if={f.track === ""} class="b-seg b-seg-sm" role="group" aria-label="Best ranking mode">
+                <div if={f.track === ""} class="b-matrix-bar-actions">
+                    <div class="b-seg b-seg-sm" role="group" aria-label="Best ranking mode">
                         <a class={f.bestMode !== "all" ? "active" : ""} href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "")} data-keep-scroll="" title="Rank unmodified engines (HTTP Serving + In-Process); keep Specialized overlays/patches disclosed separately">Best: Standard</a>
                         <a class={f.bestMode === "all" ? "active" : ""} href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "all")} data-keep-scroll="" title="Include every run in Best with zero exclusions (includes Specialized overlays &amp; custom patches)">All (No Exclusions)</a>
                     </div>
-                    <a if={f.track === ""} class="b-chip b-chip-link" href={filterHref(x, f.sort, "matrix", "__keep", "comparable", "")} data-keep-scroll="">HTTP Serving only →</a>
-                    <a if={f.track !== ""} class="b-chip b-chip-link" href={filterHref(x, f.sort, "matrix", "__keep", "", f.bestMode)} data-keep-scroll="">Show all tracks</a>
                 </div>
             </div>
             <div class="b-scroll-hint">Swipe horizontally to compare engines →</div>
@@ -498,16 +496,14 @@ function indexLede(kind: string): string {
                 <div class="b-matrix-bar-text">
                     <span if={f.model !== ""}><strong>{modelNameForSlug(meta, f.model)}</strong> · Interactivity (Per-User tok/s) vs Total Throughput (Aggregate tok/s{pareto.logY ? ", log scale" : ""})</span>
                     <span if={f.model === ""}><strong>All models</strong> · Pick a single model and GPU for strict Pareto comparisons</span>
-                    <span if={f.bestMode === "all"}>{" · "}Solid dot = Unmodified Engine · Hollow diamond = Specialized · Dashed line = All-Tracks Frontier (no exclusions)</span>
-                    <span if={f.bestMode !== "all"}>{" · "}Solid dot = Unmodified Engine · Hollow diamond = Specialized · Dashed line = Standard Frontier</span>
+                    <span if={f.bestMode === "all"}>{" · "}Solid dot = Unmodified · Hollow diamond = Specialized · Dashed = All-Tracks Frontier</span>
+                    <span if={f.bestMode !== "all"}>{" · "}Solid dot = Unmodified · Hollow diamond = Specialized · Dashed = Standard Frontier</span>
                 </div>
-                <div class="b-matrix-bar-actions">
-                    <div if={f.track === ""} class="b-seg b-seg-sm" role="group" aria-label="Pareto frontier mode">
+                <div if={f.track === ""} class="b-matrix-bar-actions">
+                    <div class="b-seg b-seg-sm" role="group" aria-label="Pareto frontier mode">
                         <a class={f.bestMode !== "all" ? "active" : ""} href={filterHref(x, f.sort, "pareto", "__keep", "__keep", "")} data-keep-scroll="" title="Compute Pareto frontier over unmodified engines (HTTP Serving + In-Process)">Frontier: Standard</a>
                         <a class={f.bestMode === "all" ? "active" : ""} href={filterHref(x, f.sort, "pareto", "__keep", "__keep", "all")} data-keep-scroll="" title="Compute Pareto frontier over all runs with zero exclusions">All (No Exclusions)</a>
                     </div>
-                    <a if={f.track === ""} class="b-chip b-chip-link" href={filterHref(x, f.sort, "pareto", "__keep", "comparable", "")} data-keep-scroll="">HTTP Serving only →</a>
-                    <a if={f.track !== ""} class="b-chip b-chip-link" href={filterHref(x, f.sort, "pareto", "__keep", "", f.bestMode)} data-keep-scroll="">Show all tracks</a>
                 </div>
             </div>
             <div if={pareto.points.length === 0} class="card-in b-empty">
