@@ -724,9 +724,10 @@ test("DeepSeek-V4.1-Flash separates practical full-cap runs from Restricted prof
             else { restrictedCount += 1; }
             expect(r.sourceUrl.startsWith("https://")).toBe(true);
         }
-        // 9 engines total; full-capability patched engines compete in Standard!
-        expect(engines.size).toBe(9);
-        expect(standardEngines.size).toBe(9);
+        // Synthetic kernel timings do not qualify as serving runs.
+        expect(rows.some(r => r.id === "seed-gi-dsv41-5090-c32" || r.id === "seed-gi-dsv41-5090-solo")).toBe(false);
+        expect(engines.size).toBe(8);
+        expect(standardEngines.size).toBe(8);
         // Only short-ctx / no-prefix-cache / private-suite runs (Lambda B200 16K cap = 5) are Restricted; text-only Mac runs stay Standard!
         expect(restrictedCount).toBe(5);
 
