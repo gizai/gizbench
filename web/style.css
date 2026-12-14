@@ -555,7 +555,9 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   border-bottom: 1px solid var(--border);
 }
 .b-matrix-bar-text { min-width: 0; flex: 1 1 320px; }
-.b-matrix-bar-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.b-matrix-bar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 100%; }
+.b-seg-sm { padding: 2px; }
+.b-seg-sm a { padding: 3px 9px; font-size: 11.5px; }
 .b-th-sub {
   margin-top: 2px;
   font-size: 10.5px;
@@ -916,9 +918,16 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 }
 .b-mcell-top {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.b-mcell-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
 }
 .b-mcell-val {
   font-size: 14.5px;

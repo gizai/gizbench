@@ -12,7 +12,7 @@ import * as Text from "gizlang/text";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     workloadLabel, sourceLabel, statusLabel, exactLabel,
-    isComparableTrack, trackLabel, trackShortLabel, parseConditions, conditionLabel,
+    isComparableTrack, isStandardRankTrack, trackLabel, trackShortLabel, parseConditions, conditionLabel,
     engineKindLabel, engineLineageShort, canonicalEngineKind
 } from "./schema.giz";
 import {slugify} from "./store.giz";
@@ -44,6 +44,7 @@ export type Filter = {
     allVersions: bool;
     scope: string;
     track: string;
+    bestMode: string;
     engineKind: string;
     sort: string;
     view: string;
@@ -179,7 +180,8 @@ export type HardwareMatrix = {
     rows: Vec<MatrixRow>;
     metricKind: string;
     activeTrack: string;
-    hasNonStandard: bool;
+    bestMode: string;
+    hasSpecialized: bool;
 };
 
 export type AxisTick = {
@@ -515,7 +517,7 @@ export function entityFilter(kind: string, key: string): Filter {
         q: "", model: kind === "model" ? key : "", engine: kind === "engine" ? key : "",
         gpu: kind === "gpu" ? key : "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
         os: "", backend: "", quant: "", workload: "", source: "", user: kind === "user" ? key : "",
-        verifiedOnly: false, exactOnly: false, allVersions: false, scope: "", track: "", engineKind: "", sort: "", view: "table"
+        verifiedOnly: false, exactOnly: false, allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "", view: "table"
     };
 }
 
@@ -673,6 +675,7 @@ export function filterRuns(snap: Snapshot, f: Filter): Vec<RunView> {
         if (scopeLo === "batched" && r.slots <= 1) { continue; }
         const rTrack = r.track !== "" ? r.track : "serving";
         if (trackLo === "comparable" && !isComparableTrack(rTrack)) { continue; }
+        if (trackLo === "standard" && !isStandardRankTrack(rTrack)) { continue; }
         if ((trackLo === "suite" || trackLo === "serving" || trackLo === "kernel" || trackLo === "custom") && rTrack !== trackLo) { continue; }
         if (f.model !== "" && r.modelSlug !== f.model) { continue; }
         if (f.engine !== "" && r.engineSlug !== f.engine) { continue; }
@@ -755,11 +758,17 @@ function metricValue(r: BenchRun, sort: string): i64 {
     return r.decodeAggX10 > 0 ? r.decodeAggX10 : r.decodeSoloX10;
 }
 
-function matrixBetter(a: BenchRun, b: BenchRun, metricKind: string, preferComparable: bool): bool {
-    if (preferComparable) {
-        const aStd = isComparableTrack(a.track);
-        const bStd = isComparableTrack(b.track);
-        if (aStd !== bStd) { return aStd; }
+function trackPriority(track: string): i64 {
+    if (track === "suite" || track === "serving") { return 2; }
+    if (track === "kernel") { return 1; }
+    return 0;
+}
+
+function matrixBetter(a: BenchRun, b: BenchRun, metricKind: string, preferStandard: bool): bool {
+    if (preferStandard) {
+        const ap = trackPriority(a.track);
+        const bp = trackPriority(b.track);
+        if (ap !== bp) { return ap > bp; }
     }
     const av = metricValue(a, metricKind);
     const bv = metricValue(b, metricKind);
@@ -781,37 +790,38 @@ function matrixBetter(a: BenchRun, b: BenchRun, metricKind: string, preferCompar
 }
 
 /** Builds the apples-to-apples Hardware × Engine comparison pivot matrix from filtered runs.
- * When `activeTrack` is empty (All Tracks), standard full-serving runs (`suite`/`serving`) take priority
- * within each engine cell and compete cleanly for the green `Best` badge; Specialized/In-Process-only cells
- * remain visible with explicit track disclosure badges without stealing `Best` from standard serving. */
-export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: string = "", snap: Option<Snapshot> = undefined): HardwareMatrix {
+ * By default (`bestMode === ""`), unmodified engines (`suite`, `serving`, and native `kernel` benches like basalt-bench/llm-bench/llama-bench)
+ * compete cleanly for green `Best` (preferring HTTP serving over in-process when the same engine has both), while `Specialized` (`custom`)
+ * overlays/patched/restricted runs stay disclosed separately. Setting `bestMode === "all"` removes every exclusion so raw peaks compete for `Best`. */
+export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: string = "", snap: Option<Snapshot> = undefined, bestMode: string = ""): HardwareMatrix {
     const metricKind = sort === "solo" ? "solo"
         : (sort === "prefill" ? "prefill"
         : (sort === "tok_per_w" ? "tok_per_w"
         : (sort === "ttft" ? "ttft"
         : (sort === "newest" ? "newest" : "agg"))));
-    const preferComparable = activeTrack === "";
+    const allInBest = bestMode === "all";
+    const preferStandard = (activeTrack === "" || activeTrack === "standard") && !allInBest;
     let engMap = new Map<string, BenchEngine>();
     let engBest = new Map<string, i64>();
     let engHasStd = new Map<string, bool>();
     let engCount = new Map<string, i64>();
     let hwMap = new Map<string, BenchHardware>();
     let cellMap = new Map<string, RunView>();
-    let hasNonStandard = false;
+    let hasSpecialized = false;
 
     for (const v of rows) {
         if (v.run.status === "flagged") { continue; }
         const val = metricValue(v.run, metricKind);
         if (val <= 0) { continue; }
-        const isStd = isComparableTrack(v.run.track);
-        if (!isStd) { hasNonStandard = true; }
+        const isStdRank = isStandardRankTrack(v.run.track);
+        if (!isStdRank) { hasSpecialized = true; }
         engMap.set(v.engine.slug, v.engine);
         hwMap.set(v.hw.slug, v.hw);
         engCount.set(v.engine.slug, (engCount.get(v.engine.slug) ?? 0) + 1);
-        if (isStd) { engHasStd.set(v.engine.slug, true); }
+        if (isStdRank) { engHasStd.set(v.engine.slug, true); }
         const key = `${v.hw.slug}|${v.engine.slug}`;
         const prev = cellMap.get(key);
-        if (prev === undefined || matrixBetter(v.run, prev!.run, metricKind, preferComparable)) {
+        if (prev === undefined || matrixBetter(v.run, prev!.run, metricKind, preferStandard)) {
             cellMap.set(key, v);
         }
     }
@@ -831,7 +841,7 @@ export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: strin
     let engines: Vec<BenchEngine> = [];
     for (const k of engMap.keys()) { engines.push(engMap.get(k)!); }
     engines.sort((a, b) => {
-        if (preferComparable) {
+        if (preferStandard) {
             const aStd = (engHasStd.get(a.slug) ?? false) ? 1 : 0;
             const bStd = (engHasStd.get(b.slug) ?? false) ? 1 : 0;
             if (aStd !== bStd) { return aStd > bStd; }
@@ -871,7 +881,7 @@ export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: strin
             if (hit !== undefined) {
                 populatedCount += 1;
                 const val = metricValue(hit!.run, metricKind);
-                const isStd = isComparableTrack(hit!.run.track);
+                const isStd = isStandardRankTrack(hit!.run.track);
                 if (isStd) { comparableCount += 1; }
                 if (metricKind === "ttft") {
                     if (val > 0 && (rowBest === 0 || val < rowBest)) { rowBest = val; }
@@ -891,8 +901,9 @@ export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: strin
                 }
             }
         }
-        // In All Tracks mode, award green `Best` strictly among comparable standard-serving runs when >=2 compete.
-        const useStdCrown = preferComparable && comparableCount >= 2;
+        // In Standard Best mode (`!allInBest`), award green `Best` strictly among unmodified runs (`suite`/`serving`/`kernel`)
+        // when >=2 compete; in `best=all` mode, every cell competes with zero exclusions!
+        const useStdCrown = preferStandard && comparableCount >= 2;
         const barAnchor = useStdCrown && stdBest > 0 ? stdBest : rowBest;
 
         let cells: Vec<MatrixCell> = [];
@@ -908,11 +919,11 @@ export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: strin
             } else {
                 const r = hit!.run;
                 const val = metricValue(r, metricKind);
-                const isStd = isComparableTrack(r.track);
+                const isStd = isStandardRankTrack(r.track);
                 let pct: i64 = 0;
                 let isBest = false;
                 let isRawPeak = false;
-                const canRank = useStdCrown ? isStd : (populatedCount >= 2 && (!preferComparable || comparableCount === 0));
+                const canRank = useStdCrown ? isStd : (populatedCount >= 2 && (!preferStandard || comparableCount === 0));
                 const crownVal = useStdCrown ? stdBest : rowBest;
                 const crownDay = useStdCrown ? stdBestDay : rowBestDay;
                 if (metricKind === "ttft") {
@@ -954,7 +965,7 @@ export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: strin
         }
         return a.hw.vramTotalMib > b.hw.vramTotalMib;
     });
-    return { engines, engineLineages, rows: matrixRows, metricKind, activeTrack, hasNonStandard };
+    return { engines, engineLineages, rows: matrixRows, metricKind, activeTrack, bestMode, hasSpecialized };
 }
 
 function paretoPalette(): Vec<string> {
@@ -971,7 +982,7 @@ function fmtAxisNum(v: f64): string {
 }
 
 /** Builds an InferenceMAX-style Interactivity (per-user tok/s) vs Throughput (aggregate tok/s) Pareto Frontier chart. */
-export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: Option<Snapshot> = undefined): ParetoChart {
+export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: Option<Snapshot> = undefined, bestMode: string = ""): ParetoChart {
     const width: i64 = 880;
     const height: i64 = 400;
     const padLeft: i64 = 66;
@@ -1080,17 +1091,17 @@ export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: 
         }
     }
 
-    // Build points & compute Pareto frontier over Standard Serving runs (or active homogeneous track).
+    // Build points & compute Pareto frontier over Standard unmodified runs (or ALL runs when bestMode === "all" / homogeneous track).
     let stdCount: i64 = 0;
-    for (const v of valid) { if (isComparableTrack(v.run.track)) { stdCount += 1; } }
-    const frontierOnStd = activeTrack === "" && stdCount > 0;
+    for (const v of valid) { if (isStandardRankTrack(v.run.track)) { stdCount += 1; } }
+    const frontierOnStd = activeTrack === "" && bestMode !== "all" && stdCount > 0;
 
     let points: Vec<ParetoPoint> = [];
     for (const v of valid) {
         const r = v.run;
         const sx = f64(r.decodeSoloX10) / 10.0;
         const ay = f64(r.decodeAggX10) / 10.0;
-        const isStd = isComparableTrack(r.track);
+        const isStd = isStandardRankTrack(r.track);
         const ctxStr = fmtCtxShort(r.contextLen);
         const conds = parseConditions(r.conditions).map(conditionLabel).join(", ");
         const tip = `${v.engine.name} · ${v.model.name} on ${gpuShortLabel(v.hw)} · ${workloadLabel(r.workload)} (C=${r.slots}) · ${r.quant}${ctxStr !== "" ? ` · ${ctxStr} ctx` : ""} — ${fmtTpsX10(r.decodeSoloX10)}/user, ${fmtTpsX10(r.decodeAggX10)} agg [${trackShortLabel(r.track)}${conds !== "" ? `: ${conds}` : ""}]`;
@@ -1143,7 +1154,7 @@ export function peerRuns(snap: Snapshot, target: RunView): Vec<RunView> {
         vramMinGb: 0, vramMaxGb: 0, os: "", backend: "", quant: "", workload: "",
         source: "", user: "", verifiedOnly: false, exactOnly: false, allVersions: false,
         scope: target.run.slots > 1 ? "batched" : (target.run.prefillX10 > 0 && target.run.decodeAggX10 === 0 ? "" : "solo"),
-        track: "", engineKind: "", sort: target.run.prefillX10 > 0 && target.run.decodeAggX10 === 0 ? "prefill" : (target.run.slots > 1 ? "agg" : "solo"),
+        track: "", bestMode: "", engineKind: "", sort: target.run.prefillX10 > 0 && target.run.decodeAggX10 === 0 ? "prefill" : (target.run.slots > 1 ? "agg" : "solo"),
         view: "table"
     };
     const all = filterRuns(snap, f);
@@ -1190,19 +1201,21 @@ function anchorScore(runs: Vec<RunView>, useCase: string): i64 {
 }
 
 /** Hardware & Model Advisor: compares engines anchored to a single consistent hardware profile per card (zero cross-GPU mixing).
- * Defaults to `trackFilter = "comparable"` (Standard Serving = suite + serving) so restricted research overlays or in-process benches
- * never distort general serving recommendations unless the user explicitly chooses `trackFilter = "all"`. */
+ * Defaults to `trackFilter = "standard"` (unmodified engines: suite-v1 + HTTP serving + native engine benches) so restricted overlays/patches
+ * never distort general recommendations unless the user selects `trackFilter = "all"` (no exclusions). */
 export function advise(
     snap: Snapshot, modelSlug: string, gpuFilter: string, vramBudgetGb: i64, osFilter: string, backendFilter: string,
-    useCase: string = "balanced", trackFilter: string = "comparable"
+    useCase: string = "balanced", trackFilter: string = "standard"
 ): Vec<AdvisorCard> {
     const uc = useCase === "solo" || useCase === "batched" || useCase === "prefill" ? useCase : "balanced";
-    const tf = trackFilter === "all" || trackFilter === "" ? "" : (trackFilter === "suite" ? "suite" : "comparable");
+    const tf = trackFilter === "all" || trackFilter === "" ? ""
+        : (trackFilter === "comparable" || trackFilter === "suite" ? trackFilter : "standard");
+    const allowAllRecommended = tf === "";
     const f: Filter = {
         q: "", model: modelSlug, engine: "", gpu: gpuFilter, gpuCountMin: 0,
         vramMinGb: 0, vramMaxGb: vramBudgetGb, os: osFilter, backend: backendFilter,
         quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false, allVersions: false,
-        scope: "", track: tf, engineKind: "", sort: "agg", view: ""
+        scope: "", track: tf, bestMode: "", engineKind: "", sort: "agg", view: ""
     };
     const matched = filterRuns(snap, f);
     let byEngine = new Map<string, Vec<RunView>>();
@@ -1320,9 +1333,11 @@ export function advise(
         return den > 0 ? (num * 10) / den : 0;
     };
     cards.sort((a, b) => {
-        const aStd = isComparableTrack(a.bestTrack) ? 1 : 0;
-        const bStd = isComparableTrack(b.bestTrack) ? 1 : 0;
-        if (aStd !== bStd) { return aStd > bStd; }
+        if (!allowAllRecommended) {
+            const aStd = isStandardRankTrack(a.bestTrack) ? 1 : 0;
+            const bStd = isStandardRankTrack(b.bestTrack) ? 1 : 0;
+            if (aStd !== bStd) { return aStd > bStd; }
+        }
         const aVer = a.verifiedCount > 0 ? 1 : 0;
         const bVer = b.verifiedCount > 0 ? 1 : 0;
         if (aVer !== bVer) { return aVer > bVer; }
@@ -1335,7 +1350,7 @@ export function advise(
     for (const i of range(0, cards.length)) {
         let c = cards[i];
         c.rank = i + 1;
-        c.recommended = canRecommend && i === 0 && isComparableTrack(c.bestTrack);
+        c.recommended = canRecommend && i === 0 && (allowAllRecommended || isStandardRankTrack(c.bestTrack));
         cards[i] = c;
     }
     return cards;

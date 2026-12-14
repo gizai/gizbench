@@ -437,6 +437,11 @@ export function isComparableTrack(t: string): bool {
     return t === "suite" || t === "serving";
 }
 
+/** True for unmodified engine measurements (HTTP serving + native in-process engine benches); false only for Specialized overlays/patches/restricted profiles. */
+export function isStandardRankTrack(t: string): bool {
+    return t !== "custom";
+}
+
 export function trackLabel(t: string): string {
     for (const tr of tracks()) { if (tr.id === t) { return tr.label; } }
     return "HTTP Serving";

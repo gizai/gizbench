@@ -260,12 +260,14 @@ function filterFromQuery(q: Http.Params, db: Data.Db): Query.Filter {
     const verRaw = q.get("versions").trim().toLowerCase();
     const scopeRaw = q.get("scope").trim().toLowerCase();
     const trackRaw = q.get("track").trim().toLowerCase();
+    const bestRaw = q.get("best").trim().toLowerCase();
     const ekRaw = q.get("engine_kind").trim().toLowerCase();
     const rawModel = q.get("model").trim();
     const model = rawModel === "all" ? "" : rawModel;
     const rawEngine = q.get("engine").trim();
     const engine = rawEngine === "" ? "" : Store.canonicalEngineSlug(rawEngine, db);
-    const track = (trackRaw === "comparable" || trackRaw === "suite" || trackRaw === "serving" || trackRaw === "kernel" || trackRaw === "custom") ? trackRaw : "";
+    const track = (trackRaw === "standard" || trackRaw === "comparable" || trackRaw === "suite" || trackRaw === "serving" || trackRaw === "kernel" || trackRaw === "custom") ? trackRaw : "";
+    const bestMode = bestRaw === "all" ? "all" : "";
     const engineKind = (ekRaw === "core" || ekRaw === "overlay" || ekRaw === "fork") ? ekRaw : "";
     const view = viewRaw === "matrix" ? "matrix" : (viewRaw === "pareto" ? "pareto" : "table");
     return {
@@ -287,6 +289,7 @@ function filterFromQuery(q: Http.Params, db: Data.Db): Query.Filter {
         allVersions: verRaw === "all" || verRaw === "1" || verRaw === "true",
         scope: scopeRaw === "solo" || scopeRaw === "batched" ? scopeRaw : "",
         track,
+        bestMode,
         engineKind,
         sort: q.get("sort").trim().toLowerCase(),
         view
@@ -768,7 +771,7 @@ function handleApi(ctx: AppContext, request: Request, path: string, user: Option
         const rawUc = q.get("use_case").trim().toLowerCase();
         const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
         const rawTr = q.get("track").trim().toLowerCase();
-        const advTrack = rawTr === "all" ? "all" : (rawTr === "suite" ? "suite" : "comparable");
+        const advTrack = rawTr === "all" ? "all" : (rawTr === "comparable" || rawTr === "suite" ? rawTr : "standard");
         const cards = Query.advise(
             snap, model, q.get("gpu").trim(), parseI64Or(q.get("vram"), 0),
             q.get("os").trim(), q.get("backend").trim(), useCase, advTrack
@@ -963,7 +966,7 @@ export function handleRequest(ctx: AppContext, request: Request): Response {
         const rawUc = q.get("use_case").trim().toLowerCase();
         const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
         const rawTr = q.get("track").trim().toLowerCase();
-        const advTrack = rawTr === "all" ? "all" : (rawTr === "suite" ? "suite" : "comparable");
+        const advTrack = rawTr === "all" ? "all" : (rawTr === "comparable" || rawTr === "suite" ? rawTr : "standard");
         const cards = Query.advise(snap, model, gpu, vram, os, backend, useCase, advTrack);
         return ssrPage(ctx, request, "Engine Advisor · GizBench", View.advisorPage(user, admin, meta, model, gpu, vram, os, backend, useCase, advTrack, cards).markup);
     }
@@ -1136,8 +1139,8 @@ function explorerPage(ctx: AppContext, request: Request, user: Option<User>, adm
         f.user = "";
         const rows = Query.filterRuns(snap, f);
         const notice = authNoticeMessage(q.get("auth_notice").trim());
-        const matrix = f.view === "matrix" ? Query.buildMatrix(rows, f.sort, f.track, snap) : Query.buildMatrix([], f.sort, f.track, snap);
-        const pareto = f.view === "pareto" ? Query.buildPareto(rows, f.track, snap) : Query.buildPareto([], f.track, snap);
+        const matrix = f.view === "matrix" ? Query.buildMatrix(rows, f.sort, f.track, snap, f.bestMode) : Query.buildMatrix([], f.sort, f.track, snap, f.bestMode);
+        const pareto = f.view === "pareto" ? Query.buildPareto(rows, f.track, snap, f.bestMode) : Query.buildPareto([], f.track, snap, f.bestMode);
         return ssrPage(
             ctx, request, "GizBench · Open LLM Inference Benchmarks",
             View.leaderboardPage(user, admin, meta, f, rows, matrix, pareto, notice).markup
@@ -1154,8 +1157,8 @@ function explorerPage(ctx: AppContext, request: Request, user: Option<User>, adm
     else if (kind === "gpu") { f.gpu = e.key; }
     else { f.user = e.key; }
     const rows = Query.filterRuns(snap, f);
-    const matrix = f.view === "matrix" ? Query.buildMatrix(rows, f.sort, f.track, snap) : Query.buildMatrix([], f.sort, f.track, snap);
-    const pareto = f.view === "pareto" ? Query.buildPareto(rows, f.track, snap) : Query.buildPareto([], f.track, snap);
+    const matrix = f.view === "matrix" ? Query.buildMatrix(rows, f.sort, f.track, snap, f.bestMode) : Query.buildMatrix([], f.sort, f.track, snap, f.bestMode);
+    const pareto = f.view === "pareto" ? Query.buildPareto(rows, f.track, snap, f.bestMode) : Query.buildPareto([], f.track, snap, f.bestMode);
     return ssrPage(
         ctx, request, `${e.title} · GizBench`,
         View.entityPage(user, admin, meta, e, f, rows, matrix, pareto).markup

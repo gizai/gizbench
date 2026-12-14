@@ -23,7 +23,7 @@ const HOST = "gizbench.localhost";
 
 function verifyDesktop(b: mut Browser): void throws string {
     // 1. Verify every core route loads cleanly with zero horizontal overflow + GizBench brand logo loaded.
-    for (const path of ["/", "/?view=matrix", "/?view=pareto", "/?view=matrix&model=qwen3.8-flash-next", "/?view=pareto&model=qwen3.8-flash-next", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology", "/models", "/engines/llama.cpp", "/engines/flashspec", "/runs/cur-fs-q38fn-pro6000-c64", "/gpus/nvidia-geforce-rtx-5090"]) {
+    for (const path of ["/", "/?view=matrix", "/?view=pareto", "/?view=matrix&model=qwen3.8-flash-next", "/?view=matrix&model=qwen3.8-flash-next&best=all", "/?view=pareto&model=qwen3.8-flash-next&best=all", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology", "/models", "/engines/llama.cpp", "/engines/flashspec", "/runs/cur-fs-q38fn-pro6000-c64", "/runs/cur-ba-q38fn-5090-json", "/gpus/nvidia-geforce-rtx-5090"]) {
         b.goto(`http://${HOST}${path}`);
         b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
         b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
@@ -127,6 +127,17 @@ function verifyDesktop(b: mut Browser): void throws string {
     b.require("!document.querySelector('.b-adv-card.b-adv-top')");
     console.log("Advisor All models (honest no-Recommended) ok");
 
+    // Verify Matrix Best: Standard vs All (No Exclusions) 1-click toggle works via SPA without reload!
+    b.goto(`http://${HOST}/?view=matrix&model=qwen3.8-flash-next`);
+    b.until("!!document.querySelector('.b-matrix') && !!document.querySelector(\"a[href*='best=all']\")", 10000);
+    void(b.eval("window.__spaAlive = 42;"));
+    b.require("document.querySelector('a[href=\"/runs/cur-ba-q38fn-5090-json\"]').classList.contains('b-mcell-best')");
+    b.require("!document.querySelector('a[href=\"/runs/cur-fs-q38fn-pro6000-c64\"]').classList.contains('b-mcell-best')");
+    b.tap("a[href*='best=all']");
+    b.until("location.search.includes('best=all') && document.querySelector('a[href=\"/runs/cur-fs-q38fn-pro6000-c64\"]').classList.contains('b-mcell-best')", 10000);
+    b.require("window.__spaAlive === 42");
+    console.log("Matrix Best: Standard (Basalt wins 5090) -> All (No Exclusions, FlashSpec wins PRO 6000) SPA ok");
+
     // Verify Matrix defaults to Qwen4-35B-A3B apples-to-apples, TTFT renders ms, and Solo scope filters C=1 cleanly
     b.goto(`http://${HOST}/?view=matrix&sort=ttft`);
     b.until("!!document.querySelector('.b-matrix') && document.querySelector('select[name=\"model\"]').value === 'qwen4-35b-a3b' && document.querySelector('.b-mcell-val').textContent.includes('ms')", 10000);
@@ -162,7 +173,8 @@ function verifyDesktop(b: mut Browser): void throws string {
 function auditMobileViewport(b: mut Browser, label: string, shotDir: string): Vec<string> throws string {
     const routes = [
         { path: "/", slug: "home" },
-        { path: "/?view=matrix", slug: "matrix" },
+        { path: "/?view=matrix&model=qwen3.8-flash-next", slug: "matrix" },
+        { path: "/?view=matrix&model=qwen3.8-flash-next&best=all", slug: "matrix-all" },
         { path: "/?view=pareto&model=qwen3.8-flash-next", slug: "pareto" },
         { path: "/advisor?model=qwen4-35b-a3b", slug: "advisor" },
         { path: "/submit", slug: "submit" },
