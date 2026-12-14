@@ -99,10 +99,12 @@ import * as Explorer from "./explorer.ghtml";
                             <div class="b-adv-title-row">
                                 <span class={c.recommended ? "b-rank b-rank-1" : "b-rank"}>{"#" + string(c.rank)}</span>
                                 <h3><a class="b-cell-link" href={entityHref("engine", c.engine.slug)}>{c.engine.name}</a></h3>
+                            </div>
+                            <div class="b-adv-title-row b-adv-badges">
+                                <span class="b-pill b-src-internal">{plural(c.totalCount, "run")}</span>
                                 <span if={c.lineage !== ""} class="b-lineage-tag">{c.lineage}</span>
                                 <span if={c.recommended} class="b-pill b-verified">Recommended</span>
                                 <span if={c.bestTrack === "custom"} class="b-pill b-track-custom">Restricted</span>
-                                <span class="b-pill b-src-internal">{plural(c.totalCount, "run")}</span>
                             </div>
                             <p class="muted small">{c.engine.runtimeStack !== "" ? c.engine.runtimeStack : c.engine.license}</p>
                         </div>

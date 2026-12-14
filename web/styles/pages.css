@@ -14,6 +14,8 @@
 }
 .b-adv-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .b-adv-title-row h3 { margin: 0; font-size: 17px; }
+.b-adv-badges { margin-top: 6px; gap: 4px; }
+.b-adv-badges > span { white-space: nowrap; }
 .b-rank {
   display: inline-flex;
   align-items: center;
