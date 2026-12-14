@@ -223,7 +223,7 @@ export function discoverTarget(baseUrl: string, apiKey: string): DiscoveredTarge
                 }
             }
             if (out.model !== "" && out.quant === "") {
-                const showBody = utf8(JsonMod.encode(Json.object(["name"], [Json.string(out.model)])));
+                const showBody = utf8(JSON.stringify({ name: out.model }));
                 const sh = probeJson(baseUrl, "/api/show", apiKey, "POST", showBody);
                 if (sh.ok && sh.json !== undefined) {
                     const ql = sh.json!.field("details").field("quantization_level").text().trim();

@@ -100,14 +100,10 @@ export function issueChallenge(secret: bytes, now: i64): LiveChallenge throws st
     const niahNeedle = `GIZ-${w}-${num}`;
     const expiresAtMs = now + CHALLENGE_TTL_MS;
 
-    const claims = Json.object(
-        ["cid", "iat", "exp", "a", "b", "c", "jn", "nd"],
-        [
-            Json.string(challengeId), Json.number(f64(now)), Json.number(f64(expiresAtMs)),
-            Json.number(f64(arithA)), Json.number(f64(arithB)), Json.number(f64(arithC)),
-            Json.number(f64(jsonNonce)), Json.string(niahNeedle)
-        ]
-    );
+    const claims = JsonMod.parse(JSON.stringify({
+        cid: challengeId, iat: now, exp: expiresAtMs,
+        a: arithA, b: arithB, c: arithC, jn: jsonNonce, nd: niahNeedle
+    })).valueOr(Json.null());
     const token = Security.signedClaims(challengeKey(secret), claims);
     return {
         challengeId, issuedAtMs: now, expiresAtMs,
@@ -115,18 +111,30 @@ export function issueChallenge(secret: bytes, now: i64): LiveChallenge throws st
     };
 }
 
-export function challengeToJson(c: LiveChallenge): Json {
-    return Json.object(
-        [
-            "challenge_id", "issued_at_ms", "expires_at_ms",
-            "arith_a", "arith_b", "arith_c", "json_nonce", "niah_needle", "token"
-        ],
-        [
-            Json.string(c.challengeId), Json.number(f64(c.issuedAtMs)), Json.number(f64(c.expiresAtMs)),
-            Json.number(f64(c.arithA)), Json.number(f64(c.arithB)), Json.number(f64(c.arithC)),
-            Json.number(f64(c.jsonNonce)), Json.string(c.niahNeedle), Json.string(c.token)
-        ]
-    );
+export type ChallengeWire = {
+    challenge_id: string;
+    issued_at_ms: i64;
+    expires_at_ms: i64;
+    arith_a: i64;
+    arith_b: i64;
+    arith_c: i64;
+    json_nonce: i64;
+    niah_needle: string;
+    token: string;
+};
+
+export function challengeWire(c: LiveChallenge): ChallengeWire {
+    return {
+        challenge_id: c.challengeId,
+        issued_at_ms: c.issuedAtMs,
+        expires_at_ms: c.expiresAtMs,
+        arith_a: c.arithA,
+        arith_b: c.arithB,
+        arith_c: c.arithC,
+        json_nonce: c.jsonNonce,
+        niah_needle: c.niahNeedle,
+        token: c.token
+    };
 }
 
 function verifyDynamicGates(claims: Json, ans: GateAnswers): { arithOk: bool; jsonOk: bool; niahOk: bool; } {

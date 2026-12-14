@@ -267,6 +267,19 @@ function tailSnippet(text: string): string {
     return clean.length > 36 ? clean.slice(clean.length - 36, clean.length) : clean;
 }
 
+type ChatMessageWire = { role: string; content: string; };
+type StreamOptionsWire = { include_usage: bool; };
+type ChatTemplateKwargsWire = { enable_thinking: bool; };
+type ChatRequestWire = {
+    model: string;
+    messages: Vec<ChatMessageWire>;
+    max_tokens: i64;
+    temperature: f64;
+    stream: bool;
+    stream_options?: StreamOptionsWire;
+    chat_template_kwargs?: ChatTemplateKwargsWire;
+};
+
 function streamChatOnce(
     baseUrl: string, apiKey: string, model: string, prompt: string, maxTokens: i64, includeUsage: bool, noThinking: bool,
     slotIdx: i64 = -1, events: Option<Task.Queue<LiveEvent>> = undefined, temperature: f64 = 0.0
@@ -277,23 +290,16 @@ function streamChatOnce(
     } catch (e) {
         return { ok: false, status: 0, error: e, text: "", promptTokens: 0, cachedTokens: 0, completionTokens: 0, chunkCount: 0, ttftMs: 0, decodeMs: 0, totalMs: 0 };
     }
-    let keys = ["model", "messages", "max_tokens", "temperature", "stream"];
-    let vals = [
-        Json.string(model),
-        Json.array([Json.object(["role", "content"], [Json.string("user"), Json.string(prompt)])]),
-        Json.number(f64(maxTokens)),
-        Json.number(temperature),
-        Json.boolean(true)
-    ];
-    if (includeUsage) {
-        keys.push("stream_options");
-        vals.push(Json.object(["include_usage"], [Json.boolean(true)]));
-    }
-    if (noThinking) {
-        keys.push("chat_template_kwargs");
-        vals.push(Json.object(["enable_thinking"], [Json.boolean(false)]));
-    }
-    const payload = JsonMod.encode(Json.object(keys, vals));
+    const reqBody: ChatRequestWire = {
+        model,
+        messages: [{ role: "user", content: prompt }],
+        max_tokens: maxTokens,
+        temperature,
+        stream: true,
+        stream_options: includeUsage ? { include_usage: true } : undefined,
+        chat_template_kwargs: noThinking ? { enable_thinking: false } : undefined
+    };
+    const payload = JSON.stringify(reqBody);
 
     const tStart = Task.now();
     let incoming: Incoming;
@@ -686,15 +692,20 @@ export function runSuite(opts: RunOptions): BenchReport throws string {
 
     if (opts.events !== undefined) {
         let metaEv = emptyLiveEvent("meta");
-        metaEv.text = JsonMod.encode(Json.object(
-            ["model", "engine", "engine_version", "quant", "kv_format", "draft_method", "gpu_model", "gpu_count", "vram_total_mib", "command", "prompt_set", "no_thinking"],
-            [
-                Json.string(model), Json.string(engine), Json.string(engineVersion),
-                Json.string(quant), Json.string(kvFormat), Json.string(draftMethod),
-                Json.string(hw.gpuModel), Json.number(f64(hw.gpuCount)), Json.number(f64(hw.vramTotalMib)),
-                Json.string(opts.command.trim()), Json.string(promptSet), Json.boolean(noThinking)
-            ]
-        ));
+        metaEv.text = JSON.stringify({
+            model,
+            engine,
+            engine_version: engineVersion,
+            quant,
+            kv_format: kvFormat,
+            draft_method: draftMethod,
+            gpu_model: hw.gpuModel,
+            gpu_count: hw.gpuCount,
+            vram_total_mib: hw.vramTotalMib,
+            command: opts.command.trim(),
+            prompt_set: promptSet,
+            no_thinking: noThinking
+        });
         opts.events!.push(metaEv);
     }
 

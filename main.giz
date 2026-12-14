@@ -135,7 +135,7 @@ function cmdProbe(args: Vec<string>): void {
     const asJson = args.includes("--json");
     const hw = Probe.probeHardware();
     if (asJson) {
-        console.log(JsonMod.stringifyIndented(Probe.hardwareToJson(hw), 2));
+        console.log(Probe.encodeHardwareJson(hw));
     } else {
         console.log(Probe.formatHardwareText(hw));
     }

@@ -135,33 +135,42 @@ function encodeState(s: StudioState): bytes {
             Json.number(f64(c.done ? 2 : (c.running ? 1 : 0)))
         ]));
     }
-    const doc = Json.object(
-        [
-            "model", "engine", "engine_version", "quant", "kv_format", "draft_method",
-            "gpu_model", "gpu_count", "vram_total_mib", "vram_used_mib", "watts", "kv_pos",
-            "command", "prompt_set", "no_thinking",
-            "workload_id", "workload_label", "total_slots", "max_tokens", "prompt_preview",
-            "cols", "rows", "elapsed_ms", "active_slots", "active_slots_peak", "waiting",
-            "done_count", "err_count", "live_tps", "peak_tps", "avg_tps", "total_tokens",
-            "finished", "cells"
-        ],
-        [
-            Json.string(s.model), Json.string(s.engine), Json.string(s.engineVersion),
-            Json.string(s.quant), Json.string(s.kvFormat), Json.string(s.draftMethod),
-            Json.string(s.gpuModel), Json.number(f64(s.gpuCount)),
-            Json.number(f64(s.vramTotalMib)), Json.number(f64(s.vramUsedMib)),
-            Json.number(f64(s.watts)), Json.number(f64(s.kvPos)),
-            Json.string(s.command), Json.string(s.promptSet), Json.boolean(s.noThinking),
-            Json.string(s.workloadId), Json.string(s.workloadLabel),
-            Json.number(f64(s.totalSlots)), Json.number(f64(s.maxTokens)), Json.string(s.promptPreview),
-            Json.number(f64(grid.cols)), Json.number(f64(grid.rows)),
-            Json.number(f64(s.elapsedMs)), Json.number(f64(s.activeSlots)), Json.number(f64(s.activeSlotsPeak)),
-            Json.number(f64(s.waiting)), Json.number(f64(s.doneCount)), Json.number(f64(s.errCount)),
-            Json.number(s.liveTps), Json.number(s.peakTps), Json.number(s.avgTps),
-            Json.number(f64(s.totalTokens)), Json.boolean(s.finished), Json.array(cellsJson)
-        ]
-    );
-    return utf8(JsonMod.encode(doc));
+    return utf8(JSON.stringify({
+        model: s.model,
+        engine: s.engine,
+        engine_version: s.engineVersion,
+        quant: s.quant,
+        kv_format: s.kvFormat,
+        draft_method: s.draftMethod,
+        gpu_model: s.gpuModel,
+        gpu_count: s.gpuCount,
+        vram_total_mib: s.vramTotalMib,
+        vram_used_mib: s.vramUsedMib,
+        watts: s.watts,
+        kv_pos: s.kvPos,
+        command: s.command,
+        prompt_set: s.promptSet,
+        no_thinking: s.noThinking,
+        workload_id: s.workloadId,
+        workload_label: s.workloadLabel,
+        total_slots: s.totalSlots,
+        max_tokens: s.maxTokens,
+        prompt_preview: s.promptPreview,
+        cols: grid.cols,
+        rows: grid.rows,
+        elapsed_ms: s.elapsedMs,
+        active_slots: s.activeSlots,
+        active_slots_peak: s.activeSlotsPeak,
+        waiting: s.waiting,
+        done_count: s.doneCount,
+        err_count: s.errCount,
+        live_tps: s.liveTps,
+        peak_tps: s.peakTps,
+        avg_tps: s.avgTps,
+        total_tokens: s.totalTokens,
+        finished: s.finished,
+        cells: cellsJson
+    }));
 }
 
 function applyEvent(s: mut StudioState, ev: LiveEvent): void {

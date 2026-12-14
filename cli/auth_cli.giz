@@ -58,10 +58,19 @@ export function saveAuth(a: SavedAuth): void throws string {
         // Restrict parent directory permissions on POSIX where supported.
         void(sys.changeMode(dir, 448).maybe()); // 0o700
     }
-    const content = JsonMod.stringifyIndented(Json.object(
-        ["endpoint", "token", "login", "name", "avatar_url"],
-        [Json.string(trimSlash(a.endpoint)), Json.string(a.token), Json.string(a.login), Json.string(a.name), Json.string(a.avatarUrl)]
-    ), 2);
+    const content = JsonMod.encodeIndented({
+        endpoint: trimSlash(a.endpoint),
+        token: a.token,
+        login: a.login,
+        name: a.name,
+        avatar_url: a.avatarUrl
+    }, 2).valueOr(JSON.stringify({
+        endpoint: trimSlash(a.endpoint),
+        token: a.token,
+        login: a.login,
+        name: a.name,
+        avatar_url: a.avatarUrl
+    }));
     try {
         sys.replaceFile(path, utf8(`${content}\n`));
     } catch (e) {
@@ -94,7 +103,7 @@ function apiCall(fullUrl: string, method: string, headers: Vec<Header>, body: by
 /** Exchanges a GitHub access token (e.g. from `gh auth token` or a GitHub PAT with `read:user`) for a revocable GizBench `gb_*` token. */
 export function loginWithGithubToken(endpoint: string, ghToken: string): SavedAuth throws string {
     const base = trimSlash(endpoint);
-    const body = utf8(JsonMod.encode(Json.object(["github_token"], [Json.string(ghToken.trim())])));
+    const body = utf8(JSON.stringify({ github_token: ghToken.trim() }));
     const res = apiCall(
         `${base}/api/v1/auth/github-token`,
         "POST",

@@ -39,66 +39,104 @@ function round1(v: f64): f64 {
     return f64(i64(Math.round(v * 10.0))) / 10.0;
 }
 
-function workloadToJson(w: WorkloadResult): Json {
-    return Json.object(
-        [
-            "id", "label", "slots", "prompt_tokens", "cached_tokens", "output_tokens", "total_output_tokens",
-            "decode_solo_tps", "decode_agg_tps", "peak_agg_tps", "active_slots_peak", "prefill_tps",
-            "ttft_ms", "ttft_p50_ms", "ttft_p95_ms", "ttft_max_ms", "decode_ms", "dur_p50_ms", "dur_max_ms",
-            "warm_ttft_ms", "cache_speedup", "wall_ms", "chunk_count", "error_count",
-            "watts", "tok_per_w", "vram_used_mib"
-        ],
-        [
-            Json.string(w.id), Json.string(w.label), Json.number(f64(w.slots)),
-            Json.number(f64(w.promptTokens)), Json.number(f64(w.cachedTokens)),
-            Json.number(f64(w.outputTokens)), Json.number(f64(w.totalOutputTokens)),
-            Json.number(round1(w.decodeSoloTps)), Json.number(round1(w.decodeAggTps)),
-            Json.number(round1(w.peakAggTps)), Json.number(f64(w.activeSlotsPeak)), Json.number(round1(w.prefillTps)),
-            Json.number(f64(w.ttftMs)), Json.number(f64(w.ttftP50Ms)), Json.number(f64(w.ttftP95Ms)), Json.number(f64(w.ttftMaxMs)),
-            Json.number(f64(w.decodeMs)), Json.number(f64(w.durP50Ms)), Json.number(f64(w.durMaxMs)),
-            Json.number(f64(w.warmTtftMs)), Json.number(round1(w.cacheSpeedup)),
-            Json.number(f64(w.wallMs)), Json.number(f64(w.chunkCount)), Json.number(f64(w.errorCount)),
-            Json.number(f64(w.watts)), Json.number(round1(w.tokPerW)),
-            Json.number(f64(w.vramUsedMib))
-        ]
-    );
+type WorkloadWire = {
+    id: string;
+    label: string;
+    slots: i64;
+    prompt_tokens: i64;
+    cached_tokens: i64;
+    output_tokens: i64;
+    total_output_tokens: i64;
+    decode_solo_tps: f64;
+    decode_agg_tps: f64;
+    peak_agg_tps: f64;
+    active_slots_peak: i64;
+    prefill_tps: f64;
+    ttft_ms: i64;
+    ttft_p50_ms: i64;
+    ttft_p95_ms: i64;
+    ttft_max_ms: i64;
+    decode_ms: i64;
+    dur_p50_ms: i64;
+    dur_max_ms: i64;
+    warm_ttft_ms: i64;
+    cache_speedup: f64;
+    wall_ms: i64;
+    chunk_count: i64;
+    error_count: i64;
+    watts: i64;
+    tok_per_w: f64;
+    vram_used_mib: i64;
+};
+
+type GateWire = {
+    id: string;
+    name: string;
+    passed: bool;
+    detail: string;
+    response_preview: string;
+    raw_output: string;
+};
+
+type ReportWire = {
+    schema_version: i64;
+    suite_version: string;
+    measured_at_ms: i64;
+    measured_day: string;
+    target_url: string;
+    model: string;
+    engine: string;
+    engine_version: string;
+    quant: string;
+    kv_format: string;
+    draft_method: string;
+    context_len: i64;
+    command: string;
+    submitter: string;
+    notes: string;
+    challenge_token: string;
+    exact_pass: i64;
+    hardware: Probe.HardwareWire;
+    gates: Vec<GateWire>;
+    runs: Vec<WorkloadWire>;
+};
+
+function workloadWire(w: WorkloadResult): WorkloadWire {
+    return {
+        id: w.id, label: w.label, slots: w.slots,
+        prompt_tokens: w.promptTokens, cached_tokens: w.cachedTokens,
+        output_tokens: w.outputTokens, total_output_tokens: w.totalOutputTokens,
+        decode_solo_tps: round1(w.decodeSoloTps), decode_agg_tps: round1(w.decodeAggTps),
+        peak_agg_tps: round1(w.peakAggTps), active_slots_peak: w.activeSlotsPeak, prefill_tps: round1(w.prefillTps),
+        ttft_ms: w.ttftMs, ttft_p50_ms: w.ttftP50Ms, ttft_p95_ms: w.ttftP95Ms, ttft_max_ms: w.ttftMaxMs,
+        decode_ms: w.decodeMs, dur_p50_ms: w.durP50Ms, dur_max_ms: w.durMaxMs,
+        warm_ttft_ms: w.warmTtftMs, cache_speedup: round1(w.cacheSpeedup),
+        wall_ms: w.wallMs, chunk_count: w.chunkCount, error_count: w.errorCount,
+        watts: w.watts, tok_per_w: round1(w.tokPerW), vram_used_mib: w.vramUsedMib
+    };
 }
 
-function gateToJson(g: GateCheckResult): Json {
-    return Json.object(
-        ["id", "name", "passed", "detail", "response_preview", "raw_output"],
-        [
-            Json.string(g.id), Json.string(g.name), Json.boolean(g.passed),
-            Json.string(g.detail), Json.string(g.responsePreview), Json.string(g.rawOutput)
-        ]
-    );
+function gateWire(g: GateCheckResult): GateWire {
+    return {
+        id: g.id, name: g.name, passed: g.passed,
+        detail: g.detail, response_preview: g.responsePreview, raw_output: g.rawOutput
+    };
 }
 
-/** Encodes a BenchReport into canonical schema_version=2 JSON. */
-export function reportToJson(r: BenchReport): Json {
-    return Json.object(
-        [
-            "schema_version", "suite_version", "measured_at_ms", "measured_day", "target_url",
-            "model", "engine", "engine_version", "quant", "kv_format", "draft_method", "context_len",
-            "command", "submitter", "notes", "challenge_token", "exact_pass",
-            "hardware", "gates", "runs"
-        ],
-        [
-            Json.number(f64(r.schemaVersion)), Json.string(r.suiteVersion),
-            Json.number(f64(r.measuredAtMs)), Json.string(r.measuredDay), Json.string(r.targetUrl),
-            Json.string(r.model), Json.string(r.engine), Json.string(r.engineVersion),
-            Json.string(r.quant), Json.string(r.kvFormat), Json.string(r.draftMethod), Json.number(f64(r.contextLen)),
-            Json.string(r.command), Json.string(r.submitter), Json.string(r.notes), Json.string(r.challengeToken),
-            Json.number(f64(r.exactPass)),
-            Probe.hardwareToJson(r.hardware),
-            Json.array(r.gates.map(gateToJson)),
-            Json.array(r.runs.map(workloadToJson))
-        ]
-    );
-}
-
+/** Encodes a BenchReport into canonical schema_version=2 JSON via compiler-native serde. */
 export function encodeReport(r: BenchReport): string {
-    return JsonMod.stringifyIndented(reportToJson(r), 2);
+    const wire: ReportWire = {
+        schema_version: r.schemaVersion, suite_version: r.suiteVersion,
+        measured_at_ms: r.measuredAtMs, measured_day: r.measuredDay, target_url: r.targetUrl,
+        model: r.model, engine: r.engine, engine_version: r.engineVersion,
+        quant: r.quant, kv_format: r.kvFormat, draft_method: r.draftMethod, context_len: r.contextLen,
+        command: r.command, submitter: r.submitter, notes: r.notes, challenge_token: r.challengeToken,
+        exact_pass: r.exactPass,
+        hardware: Probe.hardwareWire(r.hardware),
+        gates: r.gates.map(gateWire),
+        runs: r.runs.map(workloadWire)
+    };
+    return JsonMod.encodeIndented(wire, 2).valueOr(JSON.stringify(wire));
 }
 
 /** Parses a canonical JSON report from disk for `gizbench submit`. */
@@ -259,6 +297,40 @@ export function fetchChallenge(endpoint: string, token: string): ChallengeParams
     };
 }
 
+type GateAnswersWire = { arithmetic: string; json: string; niah: string; };
+type AttestationWire = { tool: string; version: string; challenge_token: string; gate_answers: GateAnswersWire; };
+type SubmitBatchWire = {
+    attestation: AttestationWire;
+    model: string; engine: string; engine_version: string;
+    quant: string; kv_format: string; draft_method: string;
+    os: string; os_version: string; backend: string;
+    gpu_vendor: string; gpu_model: string; gpu_arch: string;
+    gpu_count: i64; vram_per_gpu_mib: i64;
+    cpu_model: string; host_ram_mib: i64; topology: string;
+    suite_version: string; command: string; notes: string;
+    measured_day: string; runs: Vec<SubmitRunWire>;
+};
+
+type SubmitRunWire = {
+    workload: string;
+    slots: i64;
+    prompt_tokens: i64;
+    cached_tokens: i64;
+    output_tokens: i64;
+    context_len: i64;
+    decode_solo_tps: f64;
+    decode_agg_tps: f64;
+    prefill_tps: f64;
+    ttft_ms: i64;
+    decode_ms: i64;
+    wall_ms: i64;
+    chunk_count: i64;
+    watts: i64;
+    tok_per_w: f64;
+    vram_used_mib: i64;
+    notes: string;
+};
+
 /** Submits the complete attested benchmark batch atomically to `POST ${endpoint}/api/v1/runs`. */
 export function submitReport(r: BenchReport, endpoint: string, token: string): Vec<SubmitReceipt> throws string {
     const targetUrl = `${trimBase(endpoint)}/api/v1/runs`;
@@ -272,62 +344,41 @@ export function submitReport(r: BenchReport, endpoint: string, token: string): V
         else if (g.id === "niah") { niahOut = g.rawOutput !== "" ? g.rawOutput : g.responsePreview; }
     }
 
-    let runObjs: Vec<Json> = [];
+    let runObjs: Vec<SubmitRunWire> = [];
     for (const w of r.runs) {
         const warmNote = w.warmTtftMs > 0 ? ` Warm prefix-cache TTFT: ${w.warmTtftMs} ms (${fmt1(w.cacheSpeedup)}x speedup).` : "";
         const gateNote = r.exactPass > 0 ? " Live dynamic correctness gates: PASS." : " Live dynamic correctness gates: FAIL.";
         const fullNotes = `${r.notes}${warmNote}${gateNote}`.trim();
-        runObjs.push(Json.object(
-            [
-                "workload", "slots", "prompt_tokens", "cached_tokens", "output_tokens", "context_len",
-                "decode_solo_tps", "decode_agg_tps", "prefill_tps", "ttft_ms", "decode_ms", "wall_ms", "chunk_count",
-                "watts", "tok_per_w", "vram_used_mib", "notes"
-            ],
-            [
-                Json.string(w.id), Json.number(f64(w.slots)),
-                Json.number(f64(w.promptTokens)), Json.number(f64(w.cachedTokens)), Json.number(f64(w.outputTokens)),
-                Json.number(f64(r.contextLen)),
-                Json.number(round1(w.decodeSoloTps)), Json.number(round1(w.decodeAggTps)), Json.number(round1(w.prefillTps)),
-                Json.number(f64(w.ttftMs)), Json.number(f64(w.decodeMs)), Json.number(f64(w.wallMs)), Json.number(f64(w.chunkCount)),
-                Json.number(f64(w.watts > 0 ? w.watts : hw.watts)), Json.number(round1(w.tokPerW)),
-                Json.number(f64(w.vramUsedMib)), Json.string(fullNotes)
-            ]
-        ));
+        runObjs.push({
+            workload: w.id, slots: w.slots,
+            prompt_tokens: w.promptTokens, cached_tokens: w.cachedTokens, output_tokens: w.outputTokens,
+            context_len: r.contextLen,
+            decode_solo_tps: round1(w.decodeSoloTps), decode_agg_tps: round1(w.decodeAggTps), prefill_tps: round1(w.prefillTps),
+            ttft_ms: w.ttftMs, decode_ms: w.decodeMs, wall_ms: w.wallMs, chunk_count: w.chunkCount,
+            watts: w.watts > 0 ? w.watts : hw.watts, tok_per_w: round1(w.tokPerW),
+            vram_used_mib: w.vramUsedMib, notes: fullNotes
+        });
     }
 
-    const bodyJson = Json.object(
-        [
-            "attestation",
-            "model", "engine", "engine_version", "quant", "kv_format", "draft_method",
-            "os", "os_version", "backend", "gpu_vendor", "gpu_model", "gpu_arch",
-            "gpu_count", "vram_per_gpu_mib", "cpu_model", "host_ram_mib", "topology",
-            "suite_version", "command", "notes", "measured_day", "runs"
-        ],
-        [
-            Json.object(
-                ["tool", "version", "challenge_token", "gate_answers"],
-                [
-                    Json.string("gizbench-cli"),
-                    Json.string(CLI_VERSION),
-                    Json.string(r.challengeToken),
-                    Json.object(
-                        ["arithmetic", "json", "niah"],
-                        [Json.string(arithOut), Json.string(jsonOut), Json.string(niahOut)]
-                    )
-                ]
-            ),
-            Json.string(r.model), Json.string(r.engine), Json.string(r.engineVersion),
-            Json.string(r.quant), Json.string(r.kvFormat), Json.string(r.draftMethod),
-            Json.string(hw.os), Json.string(hw.osVersion), Json.string(hw.backend),
-            Json.string(hw.gpuVendor), Json.string(hw.gpuModel), Json.string(hw.gpuArch),
-            Json.number(f64(hw.gpuCount)), Json.number(f64(hw.vramPerGpuMib)),
-            Json.string(hw.cpuModel), Json.number(f64(hw.hostRamMib)), Json.string(hw.topology),
-            Json.string(r.suiteVersion), Json.string(r.command), Json.string(r.notes),
-            Json.string(r.measuredDay), Json.array(runObjs)
-        ]
-    );
+    const body: SubmitBatchWire = {
+        attestation: {
+            tool: "gizbench-cli",
+            version: CLI_VERSION,
+            challenge_token: r.challengeToken,
+            gate_answers: { arithmetic: arithOut, json: jsonOut, niah: niahOut }
+        },
+        model: r.model, engine: r.engine, engine_version: r.engineVersion,
+        quant: r.quant, kv_format: r.kvFormat, draft_method: r.draftMethod,
+        os: hw.os, os_version: hw.osVersion, backend: hw.backend,
+        gpu_vendor: hw.gpuVendor, gpu_model: hw.gpuModel, gpu_arch: hw.gpuArch,
+        gpu_count: hw.gpuCount, vram_per_gpu_mib: hw.vramPerGpuMib,
+        cpu_model: hw.cpuModel, host_ram_mib: hw.hostRamMib, topology: hw.topology,
+        suite_version: r.suiteVersion, command: r.command, notes: r.notes,
+        measured_day: r.measuredDay, runs: runObjs
+    };
+    const bodyStr = JSON.stringify(body);
 
-    const rep = requestJson("POST", targetUrl, token.trim(), utf8(JsonMod.encode(bodyJson)), 262144);
+    const rep = requestJson("POST", targetUrl, token.trim(), utf8(bodyStr), 262144);
     const respDoc = rep.json;
     if (rep.status < 200 || rep.status >= 300 || respDoc === undefined) {
         const errMsg = respDoc !== undefined && respDoc!.field("error").text() !== ""

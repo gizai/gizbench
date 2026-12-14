@@ -107,17 +107,14 @@ export function signSession(
 ): string {
     const exp = now + SESSION_LIFE_SECONDS * 1000;
     const cleanLogin = login.trim();
-    const claims = Json.object(
-        ["sub", "gid", "login", "name", "avatar", "exp"],
-        [
-            Json.string(`github:${githubId.trim()}`),
-            Json.string(githubId.trim()),
-            Json.string(cleanLogin),
-            Json.string(name.trim() !== "" ? name.trim() : cleanLogin),
-            Json.string(avatarUrl.trim()),
-            Json.number(f64(exp))
-        ]
-    );
+    const claims = JsonMod.parse(JSON.stringify({
+        sub: `github:${githubId.trim()}`,
+        gid: githubId.trim(),
+        login: cleanLogin,
+        name: name.trim() !== "" ? name.trim() : cleanLogin,
+        avatar: avatarUrl.trim(),
+        exp
+    })).valueOr(Json.null());
     return Security.signedClaims(Security.purposeKey(cfg.secret, SESSION_PURPOSE), claims);
 }
 
@@ -361,10 +358,10 @@ export function handleLogin(cfg: AuthConfig, request: Request): Response {
         return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?auth_notice=unconfigured");
     }
     const state = Text.hexEncode(sys.randomBytes(24).valueOr(Crypto.sha256(utf8(`st-${sys.time()}`)).slice(0, 24)));
-    const flowCookie = Security.signedClaims(Security.purposeKey(cfg.secret, FLOW_PURPOSE), Json.object(
-        ["s", "to", "e"],
-        [Json.string(state), Json.string(next), Json.number(f64(sys.time() + OAUTH_FLOW_LIFE_SECONDS * 1000))]
-    ));
+    const flowClaims = JsonMod.parse(JSON.stringify({
+        s: state, to: next, e: sys.time() + OAUTH_FLOW_LIFE_SECONDS * 1000
+    })).valueOr(Json.null());
+    const flowCookie = Security.signedClaims(Security.purposeKey(cfg.secret, FLOW_PURPOSE), flowClaims);
     const callback = `${cfg.origin}/auth/callback`;
     const authUrl = `${cfg.githubAuthorizeUrl}?client_id=${Http.encode(cfg.githubClientId)}` +
         `&redirect_uri=${Http.encode(callback)}&scope=${Http.encode("read:user")}&state=${Http.encode(state)}`;

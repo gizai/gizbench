@@ -1,0 +1,207 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Http from "gizlang/http";
+import * as Text from "gizlang/text";
+import * as Layout from "../layout.ghtml";
+import {User} from "../auth.giz";
+import {
+    BenchEngine, BenchRun, BenchFlag, BenchApiToken,
+    workloads, workloadLabel, tracks, trackLabel, trackShortLabel, isComparableTrack,
+    conditionSpecs, parseConditions, conditionLabel, conditionSummary,
+    engineKindLabel, engineLineageShort,
+    flagReasons, sourceLabel, statusLabel, exactLabel, methodLabel
+} from "../schema.giz";
+import {
+    RunView, Filter, CatalogMeta, AdvisorCard, HardwareMatrix, MatrixCell, ParetoChart, ParetoPoint,
+    EntityPage, EntityRow, EntityStats, Facet,
+    fmtTpsX10, fmtTpsShort, fmtTokPerW, fmtVram, fmtMib, fmtParams, fmtCtxShort, gpuShortLabel, gpuSlug, userHandle,
+    entityHref, kindPath, kindLabel, engineNamesSummary, otherOpenAiEngineNames
+} from "../query.giz";
+import {
+    ModItem, Ex, statusBadgeClass, sourceBadgeClass, barPct, maxMetric,
+    runHref, modelHref, engineHref, gpuHref, trackBadgeClass,
+    conditionTooltip, conditionLabelsShort, conditionOverflow, diamondPoints,
+    filterHref, patchFilter, resetHref, revsHref, hasActiveFilters,
+    useCaseOptions, provenanceBadgeClass, provenanceBadgeLabel,
+    modelNameForSlug, osOptions, backendOptions, vramBudgets,
+    cellPrimaryValue, advisorRunsHref, lines, formatPowerDetail,
+    formatTokensTriple, displaySourceText, plural, coverage, indexLede
+} from "./format.giz";
+import * as Explorer from "./explorer.ghtml";
+</script>
+
+<template fn="leaderboardBody(meta: CatalogMeta, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix, pareto: ParetoChart, notice: string)">
+    <div class="bench-hub">
+        <div if={notice !== ""} class="callout" role="status"><p>{notice}</p></div>
+
+        <section class="b-hero">
+            <div class="b-hero-top">
+                <div>
+                    <p class="b-eyebrow">Open Local LLM Benchmark Platform · Attested, Lab &amp; Cited</p>
+                    <h1>Cross-Engine LLM Inference Leaderboard</h1>
+                    <p class="b-lede">GizBench compares LLM engines on the same GPUs across Standardized Serving, In-Process Benches, and Specialized Overlays — with full disclosure of context, quantization, drafting, and provenance. Run <code>gizbench run</code> to add yours.</p>
+                </div>
+                <div class="b-hero-actions">
+                    <a class="btn pri" href="/advisor">Engine Advisor</a>
+                    <a class="btn" href="/submit">Submit via Tool</a>
+                </div>
+            </div>
+            <div class="b-kpis" aria-label="Database summary">
+                <div class="b-kpi"><strong>{Text.grouped(meta.totalRuns)}</strong><span>Active runs</span></div>
+                <div class="b-kpi"><strong>{Text.grouped(meta.verifiedRuns)}</strong><span>Verified</span></div>
+                <a class="b-kpi b-kpi-link" href="/models"><strong>{Text.grouped(meta.models.length)}</strong><span>Models →</span></a>
+                <a class="b-kpi b-kpi-link" href="/engines"><strong>{Text.grouped(meta.engines.length)}</strong><span>Engines →</span></a>
+                <a class="b-kpi b-kpi-link" href="/gpus"><strong>{Text.grouped(meta.gpus.length)}</strong><span>GPUs →</span></a>
+                <a class="b-kpi b-kpi-link" href="/users"><strong>{Text.grouped(meta.contributors)}</strong><span>Contributors →</span></a>
+            </div>
+        </section>
+
+        {Explorer.explorer(meta, { f, base: "/", lock: "" }, rows, matrix, pareto)}
+
+        <section class="b-foot-strip card">
+            <div class="card-in">
+                <h3>Tamper-Resistant Benchmarking Across Every Engine</h3>
+                <p class="hint">Sign in with GitHub and run the official CLI against {engineNamesSummary(meta.allEngines, "or")}: <code>gizbench login &amp;&amp; gizbench run --url http://127.0.0.1:8000 --submit</code>.</p>
+                <p class="small muted">
+                    <a href="/submit">Submit via Official Tool →</a>{" · "}
+                    <a href="/methodology">Methodology &amp; API</a>
+                </p>
+            </div>
+        </section>
+    </div>
+</template>
+
+<template fn="leaderboardPage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix, pareto: ParetoChart, notice: string)" export>
+    {Layout.chrome("leaderboard", user, isAdmin, leaderboardBody(meta, f, rows, matrix, pareto, notice))}
+</template>
+
+
+<template fn="entityBody(meta: CatalogMeta, e: EntityPage, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix, pareto: ParetoChart)">
+    <template const={s = e.stats}/>
+    <template const={eng = e.engine}/>
+    <div class="bench-hub">
+        <nav class="b-crumbs" aria-label="Breadcrumb">
+            <a href="/">Leaderboard</a>{" / "}
+            <a href={"/" + kindPath(e.kind)}>{kindLabel(e.kind, true)}</a>{" / "}
+            <span>{e.title}</span>
+        </nav>
+
+        <section class="card b-detail-hero">
+            <div class="card-in">
+                <div class="b-detail-top">
+                    <div class="b-entity-id">
+                        <img if={e.avatar !== ""} class="b-entity-avatar" src={e.avatar} alt={e.title} width="56" height="56"/>
+                        <div>
+                            <p class="b-eyebrow">{kindLabel(e.kind, false)}</p>
+                            <h1>{e.title}</h1>
+                            <p if={s.runs > 0} class="b-lede">{plural(s.runs, "run") + " · " + coverage(e.kind, s) + (s.lastDay !== "" ? " · latest " + s.lastDay : "")}</p>
+                            <p if={s.runs === 0} class="b-lede">No benchmark runs yet.</p>
+                        </div>
+                    </div>
+                    <div class="b-hero-actions">
+                        <a each={l of e.links} class="btn" href={l.href} target={l.href.startsWith("http") ? "_blank" : ""} rel={l.href.startsWith("http") ? "noopener" : ""}>{l.label + (l.href.startsWith("http") ? " ↗" : "")}</a>
+                        <a if={e.kind === "model"} class="btn pri" href={"/advisor?model=" + Http.encode(e.key)}>Compare Engines</a>
+                        <a if={e.kind === "gpu"} class="btn pri" href={"/advisor?model=all&gpu=" + Http.encode(e.key)}>Best Engine for This GPU</a>
+                    </div>
+                </div>
+
+                <dl if={e.facts.length > 0} class="b-facts">
+                    <div each={fa of e.facts}><dt>{fa.label}</dt><dd>{fa.value}</dd></div>
+                </dl>
+
+                <div if={s.runs > 0} class="b-detail-kpis">
+                    <div class="b-dkpi"><span>Runs (latest per config)</span><strong>{Text.grouped(s.runs)}</strong></div>
+                    <div class="b-dkpi"><span>Verified</span><strong>{Text.grouped(s.verified)}</strong></div>
+                    <div class="b-dkpi"><span>Best Solo</span><strong>{fmtTpsX10(s.bestSoloX10)}</strong></div>
+                    <div class="b-dkpi"><span>Best Aggregate</span><strong>{fmtTpsX10(s.bestAggX10)}</strong></div>
+                    <div class="b-dkpi"><span>Best Prefill</span><strong>{fmtTpsX10(s.bestPrefillX10)}</strong></div>
+                </div>
+            </div>
+        </section>
+
+        <section if={s.runs > 0} class="card b-section">
+            <div class="card-in b-facets">
+                <div if={e.kind !== "model"}>{Explorer.facetGroup("model", s.models)}</div>
+                <div if={e.kind !== "engine"}>{Explorer.facetGroup("engine", s.engines)}</div>
+                <div if={e.kind !== "gpu"}>{Explorer.facetGroup("gpu", s.gpus)}</div>
+                <div if={e.kind !== "user" && s.users.length > 0}>{Explorer.facetGroup("user", s.users)}</div>
+            </div>
+        </section>
+
+        <section if={eng !== undefined} class="card b-section">
+            <div class="card-in">
+                <h3>{"Why choose " + e.title}</h3>
+                {Explorer.tradeoffs(lines(eng!.pros), lines(eng!.cons))}
+                <div if={eng!.installCmd !== ""} class="b-adv-cmd">
+                    <div class="ui-code"><div class="bar"><span>launch</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{eng!.installCmd}</code></pre></div>
+                </div>
+            </div>
+        </section>
+
+        {Explorer.explorer(meta, { f, base: entityHref(e.kind, e.key), lock: e.kind }, rows, matrix, pareto)}
+    </div>
+</template>
+
+<template fn="entityPage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, e: EntityPage, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix, pareto: ParetoChart)" export>
+    {Layout.chrome(kindPath(e.kind), user, isAdmin, entityBody(meta, e, f, rows, matrix, pareto))}
+</template>
+
+<template fn="indexBody(kind: string, rows: Vec<EntityRow>)">
+    <div class="bench-hub">
+        <section class="b-hero">
+            <div class="b-hero-top">
+                <div>
+                    <p class="b-eyebrow">{plural(rows.length, kindLabel(kind, false).toLowerCase())}</p>
+                    <h1>{kindLabel(kind, true)}</h1>
+                    <p class="b-lede">{indexLede(kind)}</p>
+                </div>
+            </div>
+        </section>
+
+        <section if={rows.length === 0} class="card b-empty">
+            <h3>Nothing here yet</h3>
+            <p class="hint">Submit an attested run with the official CLI to appear here.</p>
+            <p><a class="btn pri" href="/submit">Submit via Official Tool</a></p>
+        </section>
+
+        <section if={rows.length > 0} class="card">
+            <div class="scrollx">
+                <table class="b-table b-table-plain b-index">
+                    <thead>
+                        <tr>
+                            <th>{kindLabel(kind, false)}</th>
+                            <th class="num">Runs</th>
+                            <th class="num">Verified</th>
+                            <th class="num">Best Solo</th>
+                            <th class="num">Best Aggregate</th>
+                            <th>Coverage</th>
+                            <th>Latest</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr each={row of rows} data-k={"i-" + row.key}>
+                            <td>
+                                <a class="b-who-link b-index-name" href={entityHref(kind, row.key)}>
+                                    <img if={row.avatar !== ""} class="gb-avatar-xs" src={row.avatar} alt={row.label} width="15" height="15"/>
+                                    <span>{kind === "user" ? "@" + row.label : row.label}</span>
+                                </a>
+                                <div if={row.sub !== ""} class="b-subline">{row.sub}</div>
+                            </td>
+                            <td class="num">{Text.grouped(row.stats.runs)}</td>
+                            <td class="num">{Text.grouped(row.stats.verified)}</td>
+                            <td class="num">{fmtTpsShort(row.stats.bestSoloX10)}</td>
+                            <td class="num">{fmtTpsShort(row.stats.bestAggX10)}</td>
+                            <td class="small muted">{row.stats.runs > 0 ? coverage(kind, row.stats) : "—"}</td>
+                            <td class="mono small">{row.stats.lastDay !== "" ? row.stats.lastDay : "—"}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+</template>
+
+<template fn="indexPage(user: Option<User>, isAdmin: bool, kind: string, rows: Vec<EntityRow>)" export>
+    {Layout.chrome(kindPath(kind), user, isAdmin, indexBody(kind, rows))}
+</template>

@@ -1209,70 +1209,82 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64): CatalogSyncResul
     return res;
 }
 
-/** Exports the live DB catalog in the exact round-trip JSON schema accepted by `applyCatalog` (admin-only). */
-export function exportCatalogJson(db: Data.Db, includeAllRuns: bool = false): Json throws string {
+export type CatalogModelWire = {
+    slug: string; name: string; family: string; architecture: string;
+    params_total_m: i64; params_active_m: i64; hf_repo: string; context_max: i64; notes: string;
+};
+export type CatalogEngineWire = {
+    slug: string; name: string; license: string; website: string;
+    runtime_stack: string; backends: string; os_list: string;
+    pros: string; cons: string; install_cmd: string; engine_kind: string; base_engine: string;
+};
+export type CatalogHardwareWire = {
+    slug: string; os: string; os_version: string; backend: string;
+    gpu_vendor: string; gpu_model: string; gpu_arch: string; gpu_count: i64;
+    vram_per_gpu_mib: i64; vram_total_mib: i64; cpu_model: string; host_ram_mib: i64; topology: string;
+};
+export type CatalogRunWire = {
+    id: string; model_slug: string; engine_slug: string; hardware_slug: string;
+    engine_version: string; quant: string; kv_format: string; draft_method: string;
+    workload: string; suite_version: string; track: string; conditions: string;
+    prompt_tokens: i64; cached_tokens: i64; output_tokens: i64; context_len: i64; slots: i64;
+    decode_solo_tps: f64; decode_agg_tps: f64; prefill_tps: f64; ttft_ms: i64;
+    watts: i64; tok_per_w: f64; exact_pass: i64; vram_used_mib: i64; ram_used_mib: i64;
+    command: string; notes: string; submitter: string; source_kind: string;
+    source_label: string; source_url: string; status: string; measured_day: string;
+};
+export type CatalogExportWire = {
+    seed_version: string;
+    models: Vec<CatalogModelWire>;
+    engines: Vec<CatalogEngineWire>;
+    hardware: Vec<CatalogHardwareWire>;
+    runs: Vec<CatalogRunWire>;
+};
+
+/** Exports the live DB catalog in the exact round-trip schema accepted by `applyCatalog` (admin-only). */
+export function exportCatalogWire(db: Data.Db, includeAllRuns: bool = false): CatalogExportWire throws string {
     try {
         const meta = db.from<BenchMeta>().filter((it) => it.key === "seed_version").first();
-        const models = db.from<BenchModel>().rows().map(m => Json.object(
-            ["slug", "name", "family", "architecture", "params_total_m", "params_active_m", "hf_repo", "context_max", "notes"],
-            [
-                Json.string(m.slug), Json.string(m.name), Json.string(m.family), Json.string(m.architecture),
-                Json.number(f64(m.paramsTotalM)), Json.number(f64(m.paramsActiveM)),
-                Json.string(m.hfRepo), Json.number(f64(m.contextMax)), Json.string(m.notes)
-            ]
-        ));
-        const engines = db.from<BenchEngine>().rows().map(e => Json.object(
-            ["slug", "name", "license", "website", "runtime_stack", "backends", "os_list", "pros", "cons", "install_cmd", "engine_kind", "base_engine"],
-            [
-                Json.string(e.slug), Json.string(e.name), Json.string(e.license), Json.string(e.website),
-                Json.string(e.runtimeStack), Json.string(e.backends), Json.string(e.osList),
-                Json.string(e.pros), Json.string(e.cons), Json.string(e.installCmd),
-                Json.string(e.engineKind), Json.string(e.baseEngine)
-            ]
-        ));
-        const hardware = db.from<BenchHardware>().rows().map(h => Json.object(
-            ["slug", "os", "os_version", "backend", "gpu_vendor", "gpu_model", "gpu_arch", "gpu_count", "vram_per_gpu_mib", "vram_total_mib", "cpu_model", "host_ram_mib", "topology"],
-            [
-                Json.string(h.slug), Json.string(h.os), Json.string(h.osVersion), Json.string(h.backend),
-                Json.string(h.gpuVendor), Json.string(h.gpuModel), Json.string(h.gpuArch), Json.number(f64(h.gpuCount)),
-                Json.number(f64(h.vramPerGpuMib)), Json.number(f64(h.vramTotalMib)),
-                Json.string(h.cpuModel), Json.number(f64(h.hostRamMib)), Json.string(h.topology)
-            ]
-        ));
-        let runs: Vec<Json> = [];
+        const models: Vec<CatalogModelWire> = db.from<BenchModel>().rows().map((m): CatalogModelWire => ({
+            slug: m.slug, name: m.name, family: m.family, architecture: m.architecture,
+            params_total_m: m.paramsTotalM, params_active_m: m.paramsActiveM,
+            hf_repo: m.hfRepo, context_max: m.contextMax, notes: m.notes
+        }));
+        const engines: Vec<CatalogEngineWire> = db.from<BenchEngine>().rows().map((e): CatalogEngineWire => ({
+            slug: e.slug, name: e.name, license: e.license, website: e.website,
+            runtime_stack: e.runtimeStack, backends: e.backends, os_list: e.osList,
+            pros: e.pros, cons: e.cons, install_cmd: e.installCmd,
+            engine_kind: e.engineKind, base_engine: e.baseEngine
+        }));
+        const hardware: Vec<CatalogHardwareWire> = db.from<BenchHardware>().rows().map((h): CatalogHardwareWire => ({
+            slug: h.slug, os: h.os, os_version: h.osVersion, backend: h.backend,
+            gpu_vendor: h.gpuVendor, gpu_model: h.gpuModel, gpu_arch: h.gpuArch, gpu_count: h.gpuCount,
+            vram_per_gpu_mib: h.vramPerGpuMib, vram_total_mib: h.vramTotalMib,
+            cpu_model: h.cpuModel, host_ram_mib: h.hostRamMib, topology: h.topology
+        }));
+        let runs: Vec<CatalogRunWire> = [];
         for (const r of db.from<BenchRun>().rows()) {
             if (!includeAllRuns && r.attested) { continue; }
             if (r.status === "removed") { continue; }
-            runs.push(Json.object(
-                [
-                    "id", "model_slug", "engine_slug", "hardware_slug", "engine_version", "quant", "kv_format", "draft_method",
-                    "workload", "suite_version", "track", "conditions", "prompt_tokens", "cached_tokens", "output_tokens", "context_len", "slots",
-                    "decode_solo_tps", "decode_agg_tps", "prefill_tps", "ttft_ms", "watts", "tok_per_w", "exact_pass",
-                    "vram_used_mib", "ram_used_mib", "command", "notes", "submitter", "source_kind", "source_label", "source_url",
-                    "status", "measured_day"
-                ],
-                [
-                    Json.string(r.id), Json.string(r.modelSlug), Json.string(r.engineSlug), Json.string(r.hardwareSlug),
-                    Json.string(r.engineVersion), Json.string(r.quant), Json.string(r.kvFormat), Json.string(r.draftMethod),
-                    Json.string(r.workload), Json.string(r.suiteVersion), Json.string(r.track), Json.string(r.conditions),
-                    Json.number(f64(r.promptTokens)), Json.number(f64(r.cachedTokens)), Json.number(f64(r.outputTokens)),
-                    Json.number(f64(r.contextLen)), Json.number(f64(r.slots)),
-                    Json.number(f64(r.decodeSoloX10) / 10.0), Json.number(f64(r.decodeAggX10) / 10.0), Json.number(f64(r.prefillX10) / 10.0),
-                    Json.number(f64(r.ttftMs)), Json.number(f64(r.watts)), Json.number(f64(r.tokPerWX10) / 10.0),
-                    Json.number(f64(r.exactPass)), Json.number(f64(r.vramUsedMib)), Json.number(f64(r.ramUsedMib)),
-                    Json.string(r.command), Json.string(r.notes), Json.string(r.submitter),
-                    Json.string(r.sourceKind), Json.string(r.sourceLabel), Json.string(r.sourceUrl),
-                    Json.string(r.status), Json.string(r.measuredDay)
-                ]
-            ));
+            runs.push({
+                id: r.id, model_slug: r.modelSlug, engine_slug: r.engineSlug, hardware_slug: r.hardwareSlug,
+                engine_version: r.engineVersion, quant: r.quant, kv_format: r.kvFormat, draft_method: r.draftMethod,
+                workload: r.workload, suite_version: r.suiteVersion, track: r.track, conditions: r.conditions,
+                prompt_tokens: r.promptTokens, cached_tokens: r.cachedTokens, output_tokens: r.outputTokens,
+                context_len: r.contextLen, slots: r.slots,
+                decode_solo_tps: f64(r.decodeSoloX10) / 10.0, decode_agg_tps: f64(r.decodeAggX10) / 10.0,
+                prefill_tps: f64(r.prefillX10) / 10.0, ttft_ms: r.ttftMs,
+                watts: r.watts, tok_per_w: f64(r.tokPerWX10) / 10.0, exact_pass: r.exactPass,
+                vram_used_mib: r.vramUsedMib, ram_used_mib: r.ramUsedMib,
+                command: r.command, notes: r.notes, submitter: r.submitter,
+                source_kind: r.sourceKind, source_label: r.sourceLabel, source_url: r.sourceUrl,
+                status: r.status, measured_day: r.measuredDay
+            });
         }
-        return Json.object(
-            ["seed_version", "models", "engines", "hardware", "runs"],
-            [
-                Json.string(meta !== undefined ? meta!.value : ""),
-                Json.array(models), Json.array(engines), Json.array(hardware), Json.array(runs)
-            ]
-        );
+        return {
+            seed_version: meta !== undefined ? meta!.value : "",
+            models, engines, hardware, runs
+        };
     } catch (e) {
         throw `Failed exporting catalog: ${e.message}`;
     }

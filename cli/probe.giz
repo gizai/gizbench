@@ -475,24 +475,42 @@ export function probeHardware(): HardwareProfile {
     };
 }
 
-/** Encodes a HardwareProfile as structured JSON. */
-export function hardwareToJson(hw: HardwareProfile): Json {
-    return Json.object(
-        [
-            "os", "os_version", "arch", "cpu_model", "cpu_cores", "host_ram_mib",
-            "gpu_vendor", "gpu_model", "gpu_arch", "gpu_count",
-            "vram_per_gpu_mib", "vram_total_mib", "backend", "driver_version",
-            "watts", "temp_c", "topology"
-        ],
-        [
-            Json.string(hw.os), Json.string(hw.osVersion), Json.string(hw.arch),
-            Json.string(hw.cpuModel), Json.number(f64(hw.cpuCores)), Json.number(f64(hw.hostRamMib)),
-            Json.string(hw.gpuVendor), Json.string(hw.gpuModel), Json.string(hw.gpuArch),
-            Json.number(f64(hw.gpuCount)), Json.number(f64(hw.vramPerGpuMib)), Json.number(f64(hw.vramTotalMib)),
-            Json.string(hw.backend), Json.string(hw.driverVersion),
-            Json.number(f64(hw.watts)), Json.number(f64(hw.tempC)), Json.string(hw.topology)
-        ]
-    );
+export type HardwareWire = {
+    os: string;
+    os_version: string;
+    arch: string;
+    cpu_model: string;
+    cpu_cores: i64;
+    host_ram_mib: i64;
+    gpu_vendor: string;
+    gpu_model: string;
+    gpu_arch: string;
+    gpu_count: i64;
+    vram_per_gpu_mib: i64;
+    vram_total_mib: i64;
+    backend: string;
+    driver_version: string;
+    watts: i64;
+    temp_c: i64;
+    topology: string;
+};
+
+/** Converts a HardwareProfile to its canonical snake_case wire record for compiler-native JSON encoding. */
+export function hardwareWire(hw: HardwareProfile): HardwareWire {
+    return {
+        os: hw.os, os_version: hw.osVersion, arch: hw.arch,
+        cpu_model: hw.cpuModel, cpu_cores: hw.cpuCores, host_ram_mib: hw.hostRamMib,
+        gpu_vendor: hw.gpuVendor, gpu_model: hw.gpuModel, gpu_arch: hw.gpuArch,
+        gpu_count: hw.gpuCount, vram_per_gpu_mib: hw.vramPerGpuMib, vram_total_mib: hw.vramTotalMib,
+        backend: hw.backend, driver_version: hw.driverVersion,
+        watts: hw.watts, temp_c: hw.tempC, topology: hw.topology
+    };
+}
+
+/** Encodes a HardwareProfile as indented JSON via compiler-native serde. */
+export function encodeHardwareJson(hw: HardwareProfile): string {
+    const w = hardwareWire(hw);
+    return JsonMod.encodeIndented(w, 2).valueOr(JSON.stringify(w));
 }
 
 /** Formats a HardwareProfile as a human-readable terminal summary. */
