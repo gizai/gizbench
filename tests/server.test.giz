@@ -544,7 +544,7 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
             command: "giz serve model --no-vision --kv 8", notes: "100% VRAM resident", submitter: "@test", submitterId: "github:55",
             submitterAvatar: "", sourceKind: "cli", sourceLabel: "", sourceUrl: "", attested: true, measuredDay: "2026-12-14", verified: true
         }, sys.time(), true);
-        expect(noVisPro.run.track).toBe("custom");
+        expect(noVisPro.run.track).toBe("suite");
         expect(noVisPro.run.conditions.includes("text-only")).toBe(true);
         expect(noVisPro.run.conditions.includes("ram-offload")).toBe(false);
 
@@ -559,7 +559,7 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
             command: "giz serve model --no-vision --kv 4", notes: "194/513 hot experts in VRAM and 319 in pinned host RAM", submitter: "@test", submitterId: "github:55",
             submitterAvatar: "", sourceKind: "cli", sourceLabel: "", sourceUrl: "", attested: true, measuredDay: "2026-12-14", verified: true
         }, sys.time(), true);
-        expect(noVis5090.run.track).toBe("custom");
+        expect(noVis5090.run.track).toBe("suite");
         expect(noVis5090.run.conditions.includes("text-only")).toBe(true);
         expect(noVis5090.run.conditions.includes("ram-offload")).toBe(true);
 
@@ -692,22 +692,25 @@ test("DeepSeek-V4.1-Flash separates practical full-cap runs from Restricted prof
         // 9 engines total; full-capability patched engines compete in Standard!
         expect(engines.size).toBe(9);
         expect(standardEngines.size).toBe(9);
-        // Only capability-restricted runs (Lambda B200 text-only+16K, M5 Max text-only, M3 Ultra text-only = 7) are Restricted.
-        expect(restrictedCount).toBe(7);
+        // Only short-ctx / no-prefix-cache / private-suite runs (Lambda B200 16K cap = 5) are Restricted; text-only Mac runs stay Standard!
+        expect(restrictedCount).toBe(5);
 
-        // Patched full-capability 1M server (spark-ds41f) stays in Standard serving track with Custom Patch chip!
+        // Patched full-capability 1M server (spark-ds41f) & text-only 262K Mac run (m5max) stay in Standard serving track!
         const spark4 = ctx.db.from<BenchRun>().filter((it) => it.id === "cur-vl-dsv41-4xgb10-c32").first()!;
         expect(spark4.track).toBe("serving");
         expect(spark4.conditions.includes("custom-patch")).toBe(true);
+        const m5max = ctx.db.from<BenchRun>().filter((it) => it.id === "cur-st-dsv41-m5max-iq2").first()!;
+        expect(m5max.track).toBe("serving");
+        expect(m5max.conditions.includes("text-only")).toBe(true);
 
-        // Capability-restricted Lambda 4x B200 (text-only + 16K cap on 1M model) is classified Restricted ("custom").
+        // Capability-restricted Lambda 4x B200 (16K Short Ctx cap on 1M model) is classified Restricted ("custom").
         const b200 = ctx.db.from<BenchRun>().filter((it) => it.id === "cur-vl-dsv41-4xb200-c256").first()!;
         expect(b200.track).toBe("custom");
         expect(b200.conditions.includes("text-only")).toBe(true);
         expect(b200.conditions.includes("short-ctx")).toBe(true);
         expect(b200.conditions.includes("ram-offload")).toBe(false);
 
-        // Matrix Standard hides all 7 Restricted runs, awards Best cleanly on 2x/3x/4x DGX Spark (incl. TensorFold 154 on 2x!).
+        // Matrix Standard hides the 5 Short-Ctx Restricted runs while showing M5 Max/M3 Ultra and awarding Best on 2x/3x/4x DGX Spark!
         const snap = Query.loadSnapshot(ctx.db);
         const dsRows = Query.filterRuns(snap, {
             q: "", model: "deepseek-v4.1-flash", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
@@ -715,8 +718,8 @@ test("DeepSeek-V4.1-Flash separates practical full-cap runs from Restricted prof
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "agg", view: "matrix"
         });
         const matStd = Query.buildMatrix(dsRows, "agg", "", snap, "");
-        expect(matStd.restrictedTotal).toBe(7);
-        expect(matStd.restrictedHidden).toBe(7);
+        expect(matStd.restrictedTotal).toBe(5);
+        expect(matStd.restrictedHidden).toBe(5);
         let sawTfBest = false;
         let sawSpark4Best = false;
         for (const mr of matStd.rows) {
@@ -730,15 +733,23 @@ test("DeepSeek-V4.1-Flash separates practical full-cap runs from Restricted prof
         expect(sawTfBest).toBe(true);
         expect(sawSpark4Best).toBe(true);
 
-        // Standard HTML hides Restricted B200 and exposes "All (+7 Restricted)"; best=all reveals B200 with Restricted badge.
+        // Standard HTML shows M5 Max text-only run, hides Short-Ctx B200, and exposes "All (+5 Restricted)".
         const htmlStd = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=deepseek-v4.1-flash", [], b"")).body);
         expect(htmlStd.includes("NVIDIA GB10 (DGX Spark)")).toBe(true);
-        expect(htmlStd.includes("All (+7 Restricted)")).toBe(true);
+        expect(htmlStd.includes("/runs/cur-st-dsv41-m5max-iq2")).toBe(true);
+        expect(htmlStd.includes("All (+5 Restricted)")).toBe(true);
         expect(htmlStd.includes("/runs/cur-vl-dsv41-4xb200-c256")).toBe(false);
         expect(htmlStd.includes("b-track-custom")).toBe(false);
         const htmlAll = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=deepseek-v4.1-flash&best=all", [], b"")).body);
         expect(htmlAll.includes("/runs/cur-vl-dsv41-4xb200-c256")).toBe(true);
         expect(htmlAll.includes("b-track-custom")).toBe(true);
+
+        // Detail page explicitly flags which tag restricts Standard (Short Ctx on B200, none on M5 Max text-only).
+        const b200Detail = string(WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [], b"")).body);
+        expect(b200Detail.includes("b-cond-chip-restrict\">Short Ctx</span>")).toBe(true);
+        expect(b200Detail.includes("Restricts Standard")).toBe(true);
+        const m5Detail = string(WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-st-dsv41-m5max-iq2", [], b"")).body);
+        expect(m5Detail.includes("Restricts Standard")).toBe(false);
     } finally {
         cleanupDb(dbPath);
     }

@@ -38,7 +38,7 @@ import * as Explorer from "./explorer.ghtml";
                 <div>
                     <p class="b-eyebrow">Hardware &amp; Engine Advisor</p>
                     <h1>Find the Best Inference Engine for Your Hardware</h1>
-                    <p class="b-lede">Pick a target model, GPU or VRAM budget, OS, and workload priority. By default Advisor compares practical full-capability runs (HTTP Serving + native engine benches, including patched builds without capability cuts) — excluding Restricted profiles (text-only, no prefix cache, short context cap, or private suites) unless you switch to All (Include Restricted).</p>
+                    <p class="b-lede">Pick a target model, GPU or VRAM budget, OS, and workload priority. By default Advisor compares practical serving runs (HTTP Serving + native engine benches, including patched and text-only builds) — excluding Restricted profiles (no prefix cache, short context cap ≤16K, or private suites) unless you switch to All (Include Restricted).</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn" href="/engines">All Engines</a>

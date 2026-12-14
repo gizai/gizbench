@@ -145,11 +145,12 @@ function verifyDesktop(b: mut Browser): void throws string {
     void(b.eval("window.__spaAlive = 99;"));
     b.require("document.querySelector('a[href=\"/runs/cur-tf-dsv41-2xgb10-c4\"]').classList.contains('b-mcell-best')");
     b.require("!document.querySelector('.b-matrix .b-track-custom')");
+    b.require("!!document.querySelector('a[href=\"/runs/cur-st-dsv41-m5max-iq2\"]')");
     b.require("!document.querySelector('a[href=\"/runs/cur-vl-dsv41-4xb200-c256\"]')");
     b.tap("a[href*='best=all']");
     b.until("location.search.includes('best=all') && !!document.querySelector('a[href=\"/runs/cur-vl-dsv41-4xb200-c256\"]')", 10000);
     b.require("window.__spaAlive === 99");
-    console.log("DeepSeek-V4.1-Flash Matrix Standard -> All (+7 Restricted reveals 4x B200) SPA ok");
+    console.log("DeepSeek-V4.1-Flash Matrix Standard (M5 Max visible, B200 hidden) -> All (+5 Restricted reveals 4x B200) SPA ok");
 
     // Verify Matrix defaults to Qwen4-35B-A3B apples-to-apples, TTFT renders ms, and Solo scope filters C=1 cleanly
     b.goto(`http://${HOST}/?view=matrix&sort=ttft`);

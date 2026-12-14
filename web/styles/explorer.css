@@ -561,6 +561,7 @@
   line-height: 1.45;
   white-space: nowrap;
 }
+.b-cond-chip-restrict { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }
 .b-cond-callout { margin-bottom: 16px; }
 .b-cond-list { margin: 8px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--ink-2); }
 .b-cond-list li { margin-bottom: 5px; }

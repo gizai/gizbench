@@ -8,7 +8,7 @@ import {User} from "../auth.giz";
 import {
     BenchEngine, BenchRun, BenchFlag, BenchApiToken,
     workloads, workloadLabel, tracks, trackLabel, trackShortLabel, isComparableTrack,
-    conditionSpecs, parseConditions, conditionLabel, conditionSummary,
+    conditionSpecs, parseConditions, conditionLabel, conditionSummary, conditionRestrictsStandard,
     engineKindLabel, engineLineageShort,
     flagReasons, sourceLabel, statusLabel, exactLabel, methodLabel
 } from "../schema.giz";
@@ -75,7 +75,11 @@ import * as Explorer from "./explorer.ghtml";
                 <div if={r.track === "custom" || condList.length > 0} class={r.track === "custom" ? "callout warn b-cond-callout" : "callout b-cond-callout"} role="note">
                     <p><strong>{"Comparability & Serving Conditions (" + trackLabel(r.track) + "):"}</strong></p>
                     <ul if={condList.length > 0} class="b-cond-list">
-                        <li each={cid of condList}><span class="b-cond-chip">{conditionLabel(cid)}</span>{" — " + conditionSummary(cid)}</li>
+                        <li each={cid of condList}>
+                            <span class={conditionRestrictsStandard(cid) ? "b-cond-chip b-cond-chip-restrict" : "b-cond-chip"}>{conditionLabel(cid)}</span>
+                            <span if={conditionRestrictsStandard(cid)} class="b-pill b-track-custom">Restricts Standard</span>
+                            {" — " + conditionSummary(cid)}
+                        </li>
                     </ul>
                     <p if={condList.length === 0} class="small muted">See methodology and command below for exact measurement conditions.</p>
                 </div>

@@ -90,7 +90,7 @@ import {
                 </div>
                 <ul class="b-guide-list b-top-gap">
                     <li><strong>Engine lineage (<code>Core</code> / <code>Overlay</code> / <code>Fork</code>):</strong> runtime overlays (such as <a href="/engines/flashspec">FlashSpec</a> on <a href="/engines/vllm">vLLM</a>) and forks (such as <a href="/engines/strata">Strata</a> and <a href="/engines/polystrata">PolyStrata</a> on <a href="/engines/llama.cpp">llama.cpp</a>) are tracked as distinct engines with clickable lineage so they never distort their upstream engine's baseline numbers.</li>
-                    <li><strong>Fair Matrix &amp; Pareto filter (<code>Standard</code> vs <code>All</code>):</strong> by default (<code>Standard</code>), Matrix and Pareto compare practical full-capability runs — including community-patched builds and overlays as long as they keep vision, prefix caching, long context, and public prompts — while hiding <code>Restricted</code> profiles (<code>Text-Only</code>, <code>No Prefix Cache</code>, <code>Short Ctx</code>, <code>Private Suite</code>). Toggle <strong>All (+N Restricted)</strong> (<code>?best=all</code>) to show and rank every run with zero exclusions.</li>
+                    <li><strong>Fair Matrix &amp; Pareto filter (<code>Standard</code> vs <code>All</code>):</strong> by default (<code>Standard</code>), Matrix and Pareto compare practical serving runs — including community-patched builds, overlays, and text-only servers — while hiding <code>Restricted</code> profiles that distort real-world serving or auditability (<code>No Prefix Cache</code>, <code>Short Ctx</code> ≤16K, <code>Private Suite</code>). Toggle <strong>All (+N Restricted)</strong> (<code>?best=all</code>) to show and rank every run with zero exclusions.</li>
                     <li><strong>Pareto Frontier:</strong> the <a href="/?view=pareto">Pareto Frontier view</a> plots interactivity (per-user tok/s) against system throughput (aggregate tok/s), filtering out restricted profiles by default or plotting every run under <code>?best=all</code>.</li>
                 </ul>
             </div>
@@ -102,11 +102,15 @@ import {
                 <p class="hint">Every run transparently discloses serving restrictions, offload modes, and non-standard patches — auto-detected from launch flags as well as curated metadata:</p>
                 <div class="scrollx">
                     <table class="b-table b-table-plain">
-                        <thead><tr><th>Tag</th><th>ID</th><th>Meaning</th></tr></thead>
+                        <thead><tr><th>Tag</th><th>ID</th><th>Effect</th><th>Meaning</th></tr></thead>
                         <tbody>
                             <tr each={cs of conditionSpecs()}>
-                                <td><span class="b-cond-chip">{cs.label}</span></td>
+                                <td><span class={cs.restrictsParity ? "b-cond-chip b-cond-chip-restrict" : "b-cond-chip"}>{cs.label}</span></td>
                                 <td class="mono small">{cs.id}</td>
+                                <td>
+                                    <span if={cs.restrictsParity} class="b-pill b-track-custom">Restricts Standard</span>
+                                    <span if={!cs.restrictsParity} class="muted small">Disclosure only</span>
+                                </td>
                                 <td>{cs.summary}</td>
                             </tr>
                         </tbody>

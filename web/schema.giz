@@ -7,7 +7,7 @@ import {Table, Key, Index, Column} from "@giz/model/model";
 export const VERSION = "0.2.0";
 export const USER_AGENT = "gizbench/0.2.0";
 export const MAX_SLOTS: i64 = 1024;
-export const SEED_VERSION = "2026-12-14-practical-standard-4";
+export const SEED_VERSION = "2026-12-14-practical-standard-5";
 
 export function trimTrailingSlash(url: string): string {
     let out = url.trim();
@@ -424,7 +424,7 @@ export function tracks(): Vec<TrackInfo> {
         },
         {
             id: "custom", label: "Restricted Profile", shortLabel: "Restricted",
-            summary: "Disables core serving capabilities (text-only, no prefix cache, short context cap) or uses an unpublished private prompt suite."
+            summary: "Disables prefix caching, caps context at <=16K on a long-context model, or uses an unpublished private prompt suite."
         }
     ];
 }
@@ -460,7 +460,7 @@ export function conditionSpecs(): Vec<ConditionInfo> {
         { id: "overlay", label: "Runtime Overlay", summary: "Custom CUDA/Triton/scheduler runtime layered over a base inference engine.", restrictsParity: false },
         { id: "custom-patch", label: "Custom Patch", summary: "Non-upstream source-level kernel, draft-head, or scheduler patch applied to the engine.", restrictsParity: false },
         { id: "in-process", label: "In-Process", summary: "Executed inside the engine's own CLI bench binary with no HTTP/SSE serving path.", restrictsParity: false },
-        { id: "text-only", label: "Text-Only", summary: "Vision/multimodal encoder disabled (--language-model-only / --no-vision).", restrictsParity: true },
+        { id: "text-only", label: "Text-Only", summary: "Vision/multimodal encoder disabled (--language-model-only / --no-vision).", restrictsParity: false },
         { id: "no-prefix-cache", label: "No Prefix Cache", summary: "Prefix caching explicitly disabled to unlock specialized decode graphs or kernels.", restrictsParity: true },
         { id: "short-ctx", label: "Short Ctx", summary: "Context window capped at <=16K tokens on a long-context (128K-262K+) model.", restrictsParity: true },
         { id: "private-suite", label: "Private Suite", summary: "Benchmark prompt set is not publicly published for independent verification.", restrictsParity: true },
@@ -485,6 +485,11 @@ export function conditionInfo(id: string): Option<ConditionInfo> {
     const lo = id.trim().toLowerCase();
     for (const c of conditionSpecs()) { if (c.id === lo) { return c; } }
     return undefined;
+}
+
+export function conditionRestrictsStandard(id: string): bool {
+    const c = conditionInfo(id);
+    return c !== undefined && c!.restrictsParity;
 }
 
 export function conditionLabel(id: string): string {

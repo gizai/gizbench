@@ -82,7 +82,7 @@ import {
                 <a class={f.track === "comparable" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "comparable")} data-keep-scroll="" title="HTTP serving only (suite-v1 + practical HTTP serving; excludes in-process benches and restricted profiles)">HTTP Serving</a>
                 <a class={f.track === "suite" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "suite")} data-keep-scroll="" title="Open-source gizbench suite-v1 over HTTP SSE with dynamic correctness gates">suite-v1</a>
                 <a class={f.track === "kernel" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "kernel")} data-keep-scroll="" title="Engine-native in-process CLI benchmarks (no HTTP server)">In-Process</a>
-                <a class={f.track === "custom" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "custom")} data-keep-scroll="" title="Restricted profiles (text-only, no prefix cache, short context cap, or private prompt suite)">Restricted</a>
+                <a class={f.track === "custom" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "custom")} data-keep-scroll="" title="Restricted profiles (no prefix cache, short context cap <=16K, or private prompt suite)">Restricted</a>
             </div>
         </div>
         <div class="muted small">
@@ -212,14 +212,14 @@ import {
                 </div>
                 <div if={f.track === "" && matrix.restrictedTotal > 0} class="b-matrix-bar-actions">
                     <div class="b-seg b-seg-sm" role="group" aria-label="Restricted run filter">
-                        <a class={f.bestMode !== "all" ? "active" : ""} href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "")} data-keep-scroll="" title="Practical full-capability runs only (hides text-only, no-prefix-cache, short-context, and private-suite profiles; patched engines with full capabilities stay included)">Standard</a>
-                        <a class={f.bestMode === "all" ? "active" : ""} href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "all")} data-keep-scroll="" title="Show and rank all runs including restricted profiles (text-only, no prefix cache, short context cap, private suite)">{"All (+" + string(matrix.restrictedTotal) + " Restricted)"}</a>
+                        <a class={f.bestMode !== "all" ? "active" : ""} href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "")} data-keep-scroll="" title="Practical full-capability runs only (hides no-prefix-cache, short-context <=16K, and private-suite profiles; patched and text-only runs stay included)">Standard</a>
+                        <a class={f.bestMode === "all" ? "active" : ""} href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "all")} data-keep-scroll="" title="Show and rank all runs including restricted profiles (no prefix cache, short context cap, private suite)">{"All (+" + string(matrix.restrictedTotal) + " Restricted)"}</a>
                     </div>
                 </div>
             </div>
             <div if={matrix.rows.length === 0 && matrix.restrictedHidden > 0} class="card-in b-empty">
                 <h3>All {string(matrix.restrictedHidden)} matching runs use a Restricted profile</h3>
-                <p class="hint">These runs disable vision (text-only), disable prefix caching, cap context at ≤16K, or use a private suite. Switch to All to inspect them.</p>
+                <p class="hint">These runs disable prefix caching, cap context at ≤16K, or use an unpublished private suite. Switch to All to inspect them.</p>
                 <p><a class="btn pri" href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "all")} data-keep-scroll="">{"Show all " + string(matrix.restrictedHidden) + " restricted runs →"}</a></p>
             </div>
             <div if={matrix.rows.length > 0} class="b-scroll-hint">Swipe horizontally to compare engines →</div>
@@ -290,7 +290,7 @@ import {
             </div>
             <div if={pareto.points.length === 0 && pareto.restrictedHidden > 0} class="card-in b-empty">
                 <h3>All {string(pareto.restrictedHidden)} matching points use a Restricted profile</h3>
-                <p class="hint">Switch to All to plot runs that disable vision, disable prefix caching, cap context, or use a private suite.</p>
+                <p class="hint">Switch to All to plot runs that disable prefix caching, cap context at ≤16K, or use an unpublished private suite.</p>
                 <p><a class="btn pri" href={filterHref(x, f.sort, "pareto", "__keep", "__keep", "all")} data-keep-scroll="">{"Show all " + string(pareto.restrictedHidden) + " restricted points →"}</a></p>
             </div>
             <div if={pareto.points.length === 0 && pareto.restrictedHidden === 0} class="card-in b-empty">
