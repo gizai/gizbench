@@ -166,8 +166,14 @@ function dynamicWebRoutes(): Vec<AppRoute> {
         }),
         Server.get<AppContext>("/auth/monitor-token", (ctx, request, _p) => {
             const s = sessionOf(ctx, request);
-            if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode("/auth/monitor-token")}`); }
-            return ssrPage(ctx, request, "Connect /monitor · GizBench", PagesView.monitorTokenPage(s.user, s.admin, "", s.user!.login).markup);
+            const rawOrigin = Server.queryOf(request).get("origin").trim();
+            const targetOrigin = Input.validateMonitorOrigin(rawOrigin, ctx.auth.origin);
+            const rejectedOrigin = rawOrigin !== "" && targetOrigin === "";
+            if (s.user === undefined) {
+                const nextPath = targetOrigin !== "" ? `/auth/monitor-token?origin=${Http.encode(targetOrigin)}` : "/auth/monitor-token";
+                return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode(nextPath)}`);
+            }
+            return ssrPage(ctx, request, "Connect /monitor · GizBench", PagesView.monitorTokenPage(s.user, s.admin, "", s.user!.login, targetOrigin, rejectedOrigin).markup);
         }),
         Server.get<AppContext>("/submit", (ctx, request, _p) => {
             const s = sessionOf(ctx, request);
@@ -218,11 +224,20 @@ function protectedWebPosts(): Vec<AppRoute> {
         }),
         Server.post<AppContext>("/auth/monitor-token", (ctx, request, _p) => {
             const s = sessionOf(ctx, request);
-            if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode("/auth/monitor-token")}`); }
+            const formOrigin = safeForm(request).get("origin").trim();
+            const rawOrigin = formOrigin !== "" ? formOrigin : Server.queryOf(request).get("origin").trim();
+            const targetOrigin = Input.validateMonitorOrigin(rawOrigin, ctx.auth.origin);
+            const rejectedOrigin = rawOrigin !== "" && targetOrigin === "";
+            if (s.user === undefined) {
+                const nextPath = targetOrigin !== "" ? `/auth/monitor-token?origin=${Http.encode(targetOrigin)}` : "/auth/monitor-token";
+                return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode(nextPath)}`);
+            }
             try {
                 const issued = Auth.issueApiToken(ctx.db, s.user!, "GizStack /monitor", sys.time());
-                const script = `<script>(function(){try{if(window.opener){window.opener.postMessage({type:"gizbench-token",token:${JSON.stringify(issued.token)},login:${JSON.stringify(s.user!.login)}},"*");window.close();}}catch(e){}})();</script>`;
-                return ssrPage(ctx, request, "Connected /monitor · GizBench", PagesView.monitorTokenPage(s.user, s.admin, issued.token, s.user!.login).markup + utf8(script));
+                const script = targetOrigin !== ""
+                    ? `<script>(function(){try{if(window.opener){window.opener.postMessage({type:"gizbench-token",token:${JSON.stringify(issued.token)},login:${JSON.stringify(s.user!.login)}},${JSON.stringify(targetOrigin)});window.close();}}catch(e){}})();</script>`
+                    : "";
+                return ssrPage(ctx, request, "Connected /monitor · GizBench", PagesView.monitorTokenPage(s.user, s.admin, issued.token, s.user!.login, targetOrigin, rejectedOrigin).markup + utf8(script));
             } catch (why) { return Http.text(Http.STATUS_INTERNAL_ERROR, why); }
         }),
         Server.post<AppContext>("/submit/token", (ctx, request, _p) => {

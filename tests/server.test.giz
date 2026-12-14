@@ -670,6 +670,37 @@ test("CSRF origin/fetch-site guard, POST-only logout, chunk_count check, and mon
         const monId = monDoc.field("results").list()[0].field("id").text();
         const storedMon = ctx.db.from<BenchRun>().filter((it) => it.id === monId).first()!;
         expect(storedMon.exactPass).toBe(0);
+
+        // 5. /auth/monitor-token postMessage strictly pins targetOrigin (loopback/gizstack.com only; NEVER "*").
+        const postHdrs = [
+            Header("cookie", cookieHdr),
+            Header("origin", "http://127.0.0.1:8080"),
+            Header("host", "127.0.0.1:8080"),
+            Header("content-type", "application/x-www-form-urlencoded")
+        ];
+        const okMon = WebHttp.handleRequest(ctx, Request("POST", "/auth/monitor-token", postHdrs, utf8("origin=http%3A%2F%2F127.0.0.1%3A8000")));
+        expect(okMon.status).toBe(200);
+        const okHtml = string(okMon.body);
+        expect(okHtml.includes("postMessage(")).toBe(true);
+        expect(okHtml.includes(",\"http://127.0.0.1:8000\")")).toBe(true);
+        expect(okHtml.includes(",\"*\")")).toBe(false);
+
+        for (const badOrig of [
+            "https://evil.example",
+            "http://127.0.0.1.evil.example:8000",
+            "http://localhost@evil.example",
+            "http://127.0.0.1:8000/path",
+            "javascript:alert(1)",
+            ""
+        ]) {
+            const bodyStr = badOrig !== "" ? `origin=${Http.encode(badOrig)}` : "";
+            const badMon = WebHttp.handleRequest(ctx, Request("POST", "/auth/monitor-token", postHdrs, utf8(bodyStr)));
+            expect(badMon.status).toBe(200);
+            const badHtml = string(badMon.body);
+            expect(badHtml.includes("postMessage(")).toBe(false);
+            expect(badHtml.includes(",\"*\")")).toBe(false);
+            if (badOrig !== "") { expect(badHtml.includes("Automatic token handoff blocked")).toBe(true); }
+        }
     } finally {
         cleanupDb(dbPath);
     }

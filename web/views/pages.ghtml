@@ -348,25 +348,31 @@ import {
 </template>
 
 <!-- GizStack /monitor GitHub Token Handoff Page (/auth/monitor-token) -->
-<template fn="monitorTokenPage(user: Option<User>, isAdmin: bool, issuedToken: string, login: string)" export>
-    {Layout.chrome("submit", user, isAdmin, monitorTokenBody(user, issuedToken, login))}
+<template fn="monitorTokenPage(user: Option<User>, isAdmin: bool, issuedToken: string, login: string, targetOrigin: string, rejectedOrigin: bool)" export>
+    {Layout.chrome("submit", user, isAdmin, monitorTokenBody(user, issuedToken, login, targetOrigin, rejectedOrigin))}
 </template>
 
-<template fn="monitorTokenBody(user: Option<User>, issuedToken: string, login: string)">
+<template fn="monitorTokenBody(user: Option<User>, issuedToken: string, login: string, targetOrigin: string, rejectedOrigin: bool)">
     <section class="card b-auth-card">
         <div class="card-in">
             <p class="b-eyebrow">GizStack /monitor Connection</p>
             <h1 class="b-auth-h1">Connect /monitor to GizBench</h1>
+            <div if={rejectedOrigin} class="callout warn" role="alert">
+                <p><strong>Automatic token handoff blocked:</strong> only local loopback origins (<code>127.0.0.1</code>, <code>localhost</code>, <code>[::1]</code>) or <code>gizstack.com</code> can receive tokens via popup messaging. You can still copy the token manually below.</p>
+            </div>
             <div if={issuedToken !== ""}>
                 <div class="callout good">
-                    <p><strong>Connected as {"@" + login}!</strong> Sending token back to your local <code>/monitor</code> tab…</p>
+                    <p if={targetOrigin !== ""}><strong>Connected as {"@" + login}!</strong> Sending token strictly to <code>{targetOrigin}</code>…</p>
+                    <p if={targetOrigin === ""}><strong>Token created as {"@" + login}!</strong> Copy this token into your GizStack <code>/monitor</code> tab:</p>
                 </div>
-                <p class="hint">If the window did not close automatically, copy this token into <code>/monitor</code>:</p>
+                <p if={targetOrigin !== ""} class="hint">If the window did not close automatically, copy this token into <code>/monitor</code>:</p>
                 <div class="ui-code"><div class="bar"><span>token</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code id="monitor-issued-token">{issuedToken}</code></pre></div>
             </div>
             <div if={issuedToken === "" && user !== undefined}>
-                <p class="hint">Allow your local GizStack <code>/monitor</code> page to submit live challenge-attested benchmarks under your GitHub identity <strong>{"@" + user!.login}</strong>?</p>
+                <p if={targetOrigin !== ""} class="hint">Allow <code>{targetOrigin}</code> (your local GizStack <code>/monitor</code>) to submit live challenge-attested benchmarks under your GitHub identity <strong>{"@" + user!.login}</strong>?</p>
+                <p if={targetOrigin === ""} class="hint">Create a personal GizBench token for GizStack <code>/monitor</code> under your GitHub identity <strong>{"@" + user!.login}</strong>? (No automatic popup handoff will run without a verified local origin.)</p>
                 <form method="post" action="/auth/monitor-token" data-hard="">
+                    <input if={targetOrigin !== ""} type="hidden" name="origin" value={targetOrigin}/>
                     <div class="b-submit-actions">
                         <button class="btn pri" type="submit">Authorize /monitor as {"@" + user!.login}</button>
                         <a class="btn" href="/">Cancel</a>
