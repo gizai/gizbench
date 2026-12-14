@@ -353,7 +353,7 @@ export function submitReport(r: BenchReport, endpoint: string, token: string): V
             context_len: r.contextLen,
             decode_solo_tps: round1(w.decodeSoloTps), decode_agg_tps: round1(w.decodeAggTps), prefill_tps: round1(w.prefillTps),
             ttft_ms: w.ttftMs, decode_ms: w.decodeMs, wall_ms: w.wallMs, chunk_count: w.chunkCount,
-            watts: w.watts > 0 ? w.watts : hw.watts, tok_per_w: round1(w.tokPerW),
+            watts: w.watts, tok_per_w: round1(w.tokPerW),
             vram_used_mib: w.vramUsedMib, notes: fullNotes
         });
     }

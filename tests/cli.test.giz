@@ -190,6 +190,9 @@ test("CLI runner fetches live challenge, passes dynamic gates, and submits attes
         try {
             Http.serve(llmListener, (req: Request): Response => {
                 const path = Http.pathOf(req);
+                if (path === "/monitor/data") {
+                    return Http.json(200, utf8(`{"gpus":[{"power_w":213,"taken_bytes":21474836480}],"models":[{"peak_gen_tps":9999999}]}`));
+                }
                 if (path === "/v1/models") {
                     return Http.json(200, utf8(`{"object":"list","data":[{"id":"mock-qwen4-nv4","owned_by":"vllm"}]}`));
                 }
@@ -227,7 +230,7 @@ test("CLI runner fetches live challenge, passes dynamic gates, and submits attes
                             if (end > pkIdx) { reply = bodyText.slice(pkIdx + 11, end).trim(); }
                         }
                     }
-                    Task.sleep(12);
+                    Task.sleep(bodyText.includes("35B MoE") ? 500 : 12);
                     const sse = [
                         `data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":${JSON.stringify(reply)}}}]}`,
                         `data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":32,"completion_tokens":4,"total_tokens":36}}`,
@@ -270,6 +273,9 @@ test("CLI runner fetches live challenge, passes dynamic gates, and submits attes
         expect(report.quant).toBe("NVFP4");
         expect(report.exactPass).toBe(1);
         expect(report.runs.length >= 5).toBe(true);
+        expect(report.runs[0].watts).toBe(213);
+        expect(report.runs[0].vramUsedMib).toBe(20480);
+        for (const row of report.runs) { expect(row.peakAggTps < 9999999.0).toBe(true); }
 
         const receipts = Report.submitReport(report, benchOrigin, cliToken);
         if (receipts.length > 0 && !receipts[0].ok) {

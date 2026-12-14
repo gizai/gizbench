@@ -174,7 +174,7 @@ function authHeaders(apiKey: string, accept: string, contentType: string = ""): 
 }
 
 type MonitorSample = {
-    liveTps: f64; peakTps: f64; slotsRunning: i64; waiting: i64;
+    liveTps: f64; slotsRunning: i64; waiting: i64;
     vramUsedMib: i64; vramTotalMib: i64; watts: i64; kvPos: i64; genTokens: i64;
 };
 
@@ -193,19 +193,18 @@ function fetchMonitorJson(baseUrl: string, apiKey: string): Option<Json> {
 
 function sampleMonitor(baseUrl: string, apiKey: string): MonitorSample {
     const empty: MonitorSample = {
-        liveTps: 0.0, peakTps: 0.0, slotsRunning: 0, waiting: 0,
+        liveTps: 0.0, slotsRunning: 0, waiting: 0,
         vramUsedMib: 0, vramTotalMib: 0, watts: 0, kvPos: 0, genTokens: 0
     };
     const doc = fetchMonitorJson(baseUrl, apiKey);
     if (doc === undefined) { return empty; }
     const models = doc!.field("models").list();
     const gpus = doc!.field("gpus").list();
-    let liveTps = 0.0; let peakTps = 0.0; let slotsRunning: i64 = 0; let waiting: i64 = 0;
+    let liveTps = 0.0; let slotsRunning: i64 = 0; let waiting: i64 = 0;
     let kvPos: i64 = 0; let genTokens: i64 = 0;
     if (models.length > 0) {
         const m = models[0];
         liveTps = m.field("live_gen_tps").numberOr(0.0);
-        peakTps = m.field("peak_gen_tps").numberOr(0.0);
         slotsRunning = m.field("slots_running").integerOr(0);
         waiting = m.field("requests_waiting").integerOr(0);
         kvPos = (m.field("kv_pages_used").integerOr(0) + m.field("kv_pages_free").integerOr(0)) * 16;
@@ -220,7 +219,7 @@ function sampleMonitor(baseUrl: string, apiKey: string): MonitorSample {
         if (total > 0) { vramTotalMib = total / 1048576; }
         watts = i64(Math.round(g.field("power_w").numberOr(0.0)));
     }
-    return { liveTps, peakTps, slotsRunning, waiting, vramUsedMib, vramTotalMib, watts, kvPos, genTokens };
+    return { liveTps, slotsRunning, waiting, vramUsedMib, vramTotalMib, watts, kvPos, genTokens };
 }
 
 function percentileI64(vals: Vec<i64>, pct: f64): i64 {
@@ -444,12 +443,67 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
         ev.text = spec.prompts.length > 0 ? spec.prompts[0] : "";
         opts.events!.push(ev);
     }
+    const baseMon = sampleMonitor(opts.url, opts.apiKey);
+    const baseGenTokens = baseMon.genTokens;
+    const tWallStart = Task.now();
+    const stopSampler = Task.lasting<i64>(0);
+    const monUrl = opts.url;
+    const monKey = opts.apiKey;
+    const monEvq = opts.events;
+    const samplerTask = Task.spawn((): MonitorSample => {
+        let best: MonitorSample = {
+            liveTps: 0.0, slotsRunning: 0, waiting: 0,
+            vramUsedMib: 0, vramTotalMib: baseMon.vramTotalMib, watts: 0, kvPos: baseMon.kvPos, genTokens: 0
+        };
+        while (stopSampler.load() === 0) {
+            Task.sleep(200);
+            if (stopSampler.load() !== 0) { break; }
+            const ms = sampleMonitor(monUrl, monKey);
+            if (ms.liveTps > best.liveTps) { best.liveTps = ms.liveTps; }
+            if (ms.slotsRunning > best.slotsRunning) { best.slotsRunning = ms.slotsRunning; }
+            if (ms.vramUsedMib > best.vramUsedMib) { best.vramUsedMib = ms.vramUsedMib; }
+            if (ms.vramTotalMib > best.vramTotalMib) { best.vramTotalMib = ms.vramTotalMib; }
+            if (ms.watts > best.watts) { best.watts = ms.watts; }
+            if (ms.kvPos > best.kvPos) { best.kvPos = ms.kvPos; }
+            const genDelta = ms.genTokens >= baseGenTokens ? ms.genTokens - baseGenTokens : 0;
+            if (genDelta > best.genTokens) { best.genTokens = genDelta; }
+            if (monEvq !== undefined) {
+                let ev = emptyLiveEvent("monitor");
+                ev.liveTps = ms.liveTps;
+                ev.peakTps = best.liveTps;
+                ev.slotsRunning = ms.slotsRunning;
+                ev.waiting = ms.waiting;
+                ev.vramUsedMib = ms.vramUsedMib > 0 ? ms.vramUsedMib : best.vramUsedMib;
+                ev.vramTotalMib = best.vramTotalMib;
+                ev.watts = ms.watts > 0 ? ms.watts : best.watts;
+                ev.kvPos = ms.kvPos > 0 ? ms.kvPos : best.kvPos;
+                ev.serverGenTokens = genDelta;
+                ev.elapsedMs = Task.now() - tWallStart;
+                monEvq!.push(ev);
+            }
+        }
+        return best;
+    });
+
+    const finishSampler = (): MonitorSample => {
+        stopSampler.store(1);
+        let mon: MonitorSample = {
+            liveTps: 0.0, slotsRunning: 0, waiting: 0,
+            vramUsedMib: 0, vramTotalMib: 0, watts: 0, kvPos: 0, genTokens: 0
+        };
+        try {
+            mon = Task.join(samplerTask);
+        } catch (f) {
+            sys.printError(`Warning: background monitor sampler exited early: ${f.described()}`);
+        }
+        return mon;
+    };
     if (spec.slots <= 1) {
         const prompt = spec.prompts[0];
         const cold = streamChat(opts.url, opts.apiKey, model, prompt, spec.maxTokens, noThinking, 0, opts.events);
+        const pwr = finishSampler();
         if (!cold.ok) { throw `workload ${spec.id} failed: ${cold.error}`; }
-        const pwr = Probe.samplePower();
-        const watts = i64(Math.round(pwr.watts));
+        const watts = pwr.watts;
         const decTok = cold.completionTokens > 1 ? f64(cold.completionTokens - 1) : f64(cold.completionTokens);
         const decSec = f64(cold.decodeMs) / 1000.0;
         const soloTps = decSec > 0.0 ? decTok / decSec : 0.0;
@@ -485,9 +539,6 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
     }
 
     // Concurrent multi-stream workload via Task.spawn with live telemetry sampling.
-    const baseMon = sampleMonitor(opts.url, opts.apiKey);
-    const baseGenTokens = baseMon.genTokens;
-    const tWallStart = Task.now();
     let tasks: Vec<Task.Task<StreamSample>> = [];
     for (const i of range(0, spec.slots)) {
         const prompt = spec.prompts[i % spec.prompts.length];
@@ -508,52 +559,6 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
             return streamChat(url, key, mdl, prompt, maxT, nt, slotIdx, evq, temp);
         }));
     }
-    const stopSampler = Task.lasting<i64>(0);
-    const monUrl = opts.url;
-    const monKey = opts.apiKey;
-    const monEvq = opts.events;
-    const samplerTask = Task.spawn((): MonitorSample => {
-        let best: MonitorSample = {
-            liveTps: 0.0, peakTps: 0.0, slotsRunning: 0, waiting: 0,
-            vramUsedMib: 0, vramTotalMib: baseMon.vramTotalMib, watts: 0, kvPos: baseMon.kvPos, genTokens: 0
-        };
-        while (stopSampler.load() === 0) {
-            Task.sleep(200);
-            if (stopSampler.load() !== 0) { break; }
-            const ms = sampleMonitor(monUrl, monKey);
-            if (ms.liveTps > best.liveTps) { best.liveTps = ms.liveTps; }
-            if (ms.peakTps > best.peakTps) { best.peakTps = ms.peakTps; }
-            if (ms.slotsRunning > best.slotsRunning) { best.slotsRunning = ms.slotsRunning; }
-            if (ms.vramUsedMib > best.vramUsedMib) { best.vramUsedMib = ms.vramUsedMib; }
-            if (ms.vramTotalMib > best.vramTotalMib) { best.vramTotalMib = ms.vramTotalMib; }
-            if (ms.watts > best.watts) { best.watts = ms.watts; }
-            if (ms.kvPos > best.kvPos) { best.kvPos = ms.kvPos; }
-            const genDelta = ms.genTokens >= baseGenTokens ? ms.genTokens - baseGenTokens : 0;
-            if (genDelta > best.genTokens) { best.genTokens = genDelta; }
-            if (best.watts === 0) {
-                const lp = Probe.samplePower();
-                const w = i64(Math.round(lp.watts));
-                if (w > best.watts) { best.watts = w; }
-                if (lp.vramUsedMib > best.vramUsedMib) { best.vramUsedMib = lp.vramUsedMib; }
-            }
-            if (monEvq !== undefined) {
-                let ev = emptyLiveEvent("monitor");
-                ev.liveTps = ms.liveTps;
-                ev.peakTps = Math.max(best.liveTps, best.peakTps);
-                ev.slotsRunning = ms.slotsRunning;
-                ev.waiting = ms.waiting;
-                ev.vramUsedMib = ms.vramUsedMib > 0 ? ms.vramUsedMib : best.vramUsedMib;
-                ev.vramTotalMib = best.vramTotalMib;
-                ev.watts = ms.watts > 0 ? ms.watts : best.watts;
-                ev.kvPos = ms.kvPos > 0 ? ms.kvPos : best.kvPos;
-                ev.serverGenTokens = genDelta;
-                ev.elapsedMs = Task.now() - tWallStart;
-                monEvq!.push(ev);
-            }
-        }
-        return best;
-    });
-
     let totalOut: i64 = 0;
     let totalPrompt: i64 = 0;
     let totalCached: i64 = 0;
@@ -588,27 +593,18 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
         durs.push(s.totalMs);
     }
     const tWallEnd = Task.now();
-    stopSampler.store(1);
-    let mon: MonitorSample = {
-        liveTps: 0.0, peakTps: 0.0, slotsRunning: 0, waiting: 0,
-        vramUsedMib: 0, vramTotalMib: 0, watts: 0, kvPos: 0, genTokens: 0
-    };
-    try {
-        mon = Task.join(samplerTask);
-    } catch (f) {
-        sys.printError(`Warning: background monitor sampler exited early: ${f.described()}`);
-    }
+    const mon = finishSampler();
     if (okCount === 0) {
         throw `workload ${spec.id} failed across all ${spec.slots} streams: ${firstErr}`;
     }
     const wallMs = Math.maxI64(1, tWallEnd - tWallStart);
     const aggTps = f64(totalOut) / (f64(wallMs) / 1000.0);
     const soloTps = aggTps / f64(okCount);
-    const peakAggTps = Math.max(aggTps, Math.max(mon.liveTps, mon.peakTps));
+    const peakAggTps = Math.max(aggTps, mon.liveTps);
     const activeSlotsPeak = mon.slotsRunning > 0 ? mon.slotsRunning : okCount;
     const avgTtft = ttftSum / okCount;
     const avgDecode = decodeSum / okCount;
-    const watts = mon.watts > 0 ? mon.watts : i64(Math.round(Probe.samplePower().watts));
+    const watts = mon.watts;
     const tokPerW = watts > 0 && aggTps > 0.0 ? aggTps / f64(watts) : 0.0;
     const vramUsed = mon.vramUsedMib > 0 ? mon.vramUsedMib : fallbackVramMib;
     return {
