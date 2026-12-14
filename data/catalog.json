@@ -79,6 +79,19 @@
       "updated": 1797217200000
     },
     {
+      "slug": "deepseek-v4.1-flash-1214",
+      "name": "DeepSeek-V4.1-Flash-1214",
+      "family": "DeepSeek",
+      "architecture": "40-layer MoE (384 routed experts, top-6, CSA2, mHC, Engram)",
+      "params_total_m": 552000,
+      "params_active_m": 16000,
+      "hf_repo": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "context_max": 1048576,
+      "notes": "December 14 release. Backbone counts exclude the Engram tables.",
+      "created": 1797253200000,
+      "updated": 1797253200000
+    },
+    {
       "slug": "deepseek-r1",
       "name": "DeepSeek-R1",
       "family": "DeepSeek",

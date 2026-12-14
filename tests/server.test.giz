@@ -66,6 +66,10 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         const meta = Query.catalogMeta(snap);
         expect(meta.verifiedRuns >= 40).toBe(true);
         expect(meta.models.length >= 6).toBe(true);
+        expect(snap.models.has("deepseek-v4.1-flash-1214")).toBe(true);
+        expect(Store.canonicalModelSlug("deepseek-ai/DeepSeek-V4.1-Flash-1214")).toBe("deepseek-v4.1-flash-1214");
+        expect(Store.canonicalModelSlug("deepseek_v41_flash_1214-Q2")).toBe("deepseek-v4.1-flash-1214");
+        expect(Store.canonicalModelSlug("DeepSeek-V4.1-Flash-1017")).toBe("deepseek-v4.1-flash");
         expect(meta.engines.length >= 7).toBe(true);
         expect(meta.allEngines.length).toBe(engineSpecs().length);
         for (const spec of engineSpecs()) {

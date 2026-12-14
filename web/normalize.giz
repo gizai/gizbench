@@ -148,6 +148,9 @@ export function canonicalModelSlug(raw: string): string {
     if (lo.includes("qwen2.5-coder-7b")) { return "qwen2.5-coder-7b"; }
     if (lo.includes("gpt-oss-120b") || lo.includes("gpt_oss_120b")) { return "gpt-oss-120b"; }
     if (lo.includes("gpt-oss-20b") || lo.includes("gpt_oss_20b")) { return "gpt-oss-20b"; }
+    if (lo.includes("deepseek-v4.1-flash-1214") || lo.includes("deepseek_v41_flash_1214")) {
+        return "deepseek-v4.1-flash-1214";
+    }
     if (lo.includes("deepseek-v4.1-flash") || lo.includes("deepseek_v41_flash")) { return "deepseek-v4.1-flash"; }
     if (lo === "deepseek-r1" || lo.endsWith("/deepseek-r1")) { return "deepseek-r1"; }
     if (lo.includes("llama-3.1-8b") || lo.includes("llama3.1:8b")) { return "llama-3.1-8b"; }
