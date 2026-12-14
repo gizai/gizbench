@@ -110,7 +110,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
             allVersions: false, scope: "", track: "comparable", bestMode: "", engineKind: "core", sort: "agg", view: "table"
         });
         expect(vlStdRuns.length >= 10).toBe(true);
-        expect(vlStdRuns[0].run.decodeAggX10).toBe(9434); // Stock vLLM V2 + b12x C8 (unpolluted by FlashSpec 2701 or 16K text-only 1345)
+        expect(vlStdRuns[0].run.decodeAggX10).toBe(9656); // Full-capability 262K vLLM (hyudryu 965.6 / stock 943.4; unpolluted by 16K text-only restricted runs)
 
         // Referential integrity, modern-only curation, clickable source URLs, and zero duplicate curated slots.
         let seenCurated = new Set<string>();
@@ -158,14 +158,18 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         expect(q38AdvAll[0].recommended).toBe(true);
 
         // Qwen3.8-Flash-Next fair Matrix:
-        // - Default Best: Standard includes In-Process unmodified engines (Basalt 472 wins Best on RTX 5090!) while Specialized FlashSpec (2,701) stays disclosed separately on RTX PRO 6000.
-        // - With best=all (No Exclusions), FlashSpec (2,701) wins Best on RTX PRO 6000 and vLLM shows raw peak 1,345!
+        // - Default Standard filters out Restricted profiles (FlashSpec unified & stock 16K text-only/no-prefix-cache/private-suite),
+        //   while keeping full-capability patched builds (hyudryu 262K vLLM = 965.6 tok/s wins PRO 6000) and In-Process benches (Basalt 472 wins RTX 5090)!
+        // - With best=all (+6 Restricted), FlashSpec (2,701) appears and wins Best on RTX PRO 6000 and vLLM shows restricted peak 1,345!
         const q38AggRows = Query.filterRuns(snap, {
             q: "", model: "qwen3.8-flash-next", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "agg", view: "matrix"
         });
         const q38AggMat = Query.buildMatrix(q38AggRows, "agg", "", snap, "");
+        expect(q38AggMat.restrictedTotal).toBe(6);
+        expect(q38AggMat.restrictedHidden).toBe(6);
+        expect(q38AggMat.engines.some(e => e.slug === "flashspec")).toBe(false);
         let proRowIdx: i64 = -1;
         let rtx5090RowIdx: i64 = -1;
         for (const i of range(0, q38AggMat.rows.length)) {
@@ -177,16 +181,11 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
             const es = q38AggMat.engines[i].slug;
             const proCell = q38AggMat.rows[proRowIdx].cells[i];
             const cell5090 = q38AggMat.rows[rtx5090RowIdx].cells[i];
-            if (es === "flashspec") {
-                expect(proCell.hasRun).toBe(true);
-                expect(proCell.aggX10).toBe(27010);
-                expect(proCell.track).toBe("custom");
-                expect(proCell.isBest).toBe(false);
-            }
             if (es === "vllm") {
                 expect(proCell.hasRun).toBe(true);
-                expect(proCell.aggX10).toBe(9434);
+                expect(proCell.aggX10).toBe(9656);
                 expect(proCell.track).toBe("serving");
+                expect(proCell.conditions.includes("custom-patch")).toBe(true);
                 expect(proCell.isBest).toBe(true);
             }
             if (es === "basalt") {
@@ -197,6 +196,8 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
             }
         }
         const q38AllBestMat = Query.buildMatrix(q38AggRows, "agg", "", snap, "all");
+        expect(q38AllBestMat.restrictedTotal).toBe(6);
+        expect(q38AllBestMat.restrictedHidden).toBe(0);
         let proAllIdx: i64 = -1;
         for (const i of range(0, q38AllBestMat.rows.length)) {
             if (q38AllBestMat.rows[i].hw.slug === "nvidia-rtx-pro-6000-blackwell-server-edition-1x-96g-linux-cuda") { proAllIdx = i; break; }
@@ -207,6 +208,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
             const proCell = q38AllBestMat.rows[proAllIdx].cells[i];
             if (es === "flashspec") {
                 expect(proCell.aggX10).toBe(27010);
+                expect(proCell.track).toBe("custom");
                 expect(proCell.isBest).toBe(true);
             }
             if (es === "vllm") {
@@ -216,10 +218,12 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         }
         const q38Pareto = Query.buildPareto(q38AggRows, "", snap, "");
         expect(q38Pareto.points.length >= 10).toBe(true);
+        expect(q38Pareto.restrictedHidden).toBe(6);
         expect(q38Pareto.frontierPoints.length >= 2).toBe(true);
         expect(q38Pareto.frontierPath.startsWith("M")).toBe(true);
-        expect(q38Pareto.frontierPoints.some(p => p.engineSlug === "flashspec")).toBe(false);
+        expect(q38Pareto.points.some(p => p.engineSlug === "flashspec")).toBe(false);
         const q38ParetoAll = Query.buildPareto(q38AggRows, "", snap, "all");
+        expect(q38ParetoAll.restrictedHidden).toBe(0);
         expect(q38ParetoAll.frontierPoints.some(p => p.engineSlug === "flashspec")).toBe(true);
 
         // Qwen3.8-Flash-Next same-hardware multi-engine H2H matrix (1x RTX PRO 6000 & 1x RTX 5090).
@@ -540,7 +544,7 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
             command: "giz serve model --no-vision --kv 8", notes: "100% VRAM resident", submitter: "@test", submitterId: "github:55",
             submitterAvatar: "", sourceKind: "cli", sourceLabel: "", sourceUrl: "", attested: true, measuredDay: "2026-12-14", verified: true
         }, sys.time(), true);
-        expect(noVisPro.run.track).toBe("suite");
+        expect(noVisPro.run.track).toBe("custom");
         expect(noVisPro.run.conditions.includes("text-only")).toBe(true);
         expect(noVisPro.run.conditions.includes("ram-offload")).toBe(false);
 
@@ -555,7 +559,7 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
             command: "giz serve model --no-vision --kv 4", notes: "194/513 hot experts in VRAM and 319 in pinned host RAM", submitter: "@test", submitterId: "github:55",
             submitterAvatar: "", sourceKind: "cli", sourceLabel: "", sourceUrl: "", attested: true, measuredDay: "2026-12-14", verified: true
         }, sys.time(), true);
-        expect(noVis5090.run.track).toBe("suite");
+        expect(noVis5090.run.track).toBe("custom");
         expect(noVis5090.run.conditions.includes("text-only")).toBe(true);
         expect(noVis5090.run.conditions.includes("ram-offload")).toBe(true);
 
@@ -568,12 +572,14 @@ test("GizApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         const gi4070 = snapCheck.runs.filter(r => r.id === "seed-gi-q4-4070tis-solo")[0];
         expect(gi4070.conditions.includes("ram-offload")).toBe(true);
 
-        // Matrix uses unified .b-cond-chip styling for In-Process, RAM Offload, and Text-Only (no special-case b-track-kernel pill!).
+        // Matrix uses unified .b-cond-chip styling; Standard hides Text-Only restricted runs, All reveals them!
         const matHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=qwen3.8-flash-next", [], b"")).body);
         expect(matHtml.includes("b-track-kernel")).toBe(false);
         expect(matHtml.includes("b-cond-chip\">In-Process</span>")).toBe(true);
         expect(matHtml.includes("b-cond-chip\">RAM Offload</span>")).toBe(true);
-        expect(matHtml.includes("b-cond-chip\">Text-Only</span>")).toBe(true);
+        expect(matHtml.includes("b-cond-chip\">Text-Only</span>")).toBe(false);
+        const matAllHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=qwen3.8-flash-next&best=all", [], b"")).body);
+        expect(matAllHtml.includes("b-cond-chip\">Text-Only</span>")).toBe(true);
 
         // Entity pages carry their own facts and keep their filters on their own path.
         const eng = string(WebHttp.handleRequest(ctx, Request("GET", "/engines/llama.cpp", [], b"")).body);
@@ -669,43 +675,70 @@ test("CSRF origin/fetch-site guard, POST-only logout, chunk_count check, and mon
     }
 });
 
-test("DeepSeek-V4.1-Flash curated catalog spans multi-engine Standard and Specialized tiers with H2H overlap", () => {
+test("DeepSeek-V4.1-Flash separates practical full-cap runs from Restricted profiles cleanly", () => {
     const { ctx, dbPath } = freshContext("dsv41-curated");
     try {
         const rows = ctx.db.from<BenchRun>().filter((it) => it.modelSlug === "deepseek-v4.1-flash").rows();
-        expect(rows.length >= 40).toBe(true);
+        expect(rows.length >= 50).toBe(true);
         let engines = new Set<string>();
         let standardEngines = new Set<string>();
-        let spark4Engines = new Set<string>();
-        let spark2Engines = new Set<string>();
+        let restrictedCount: i64 = 0;
         for (const r of rows) {
             engines.add(r.engineSlug);
             if (r.track !== "custom") { standardEngines.add(r.engineSlug); }
-            if (r.hardwareSlug === "nvidia-dgx-spark-gb10-4x-512g-linux-cuda") { spark4Engines.add(r.engineSlug); }
-            if (r.hardwareSlug === "nvidia-dgx-spark-gb10-2x-256g-linux-cuda") { spark2Engines.add(r.engineSlug); }
+            else { restrictedCount += 1; }
             expect(r.sourceUrl.startsWith("https://")).toBe(true);
         }
-        // 9 engines total (GizStack, vLLM, SGLang, TensorFold, Basalt, MLX, Strata, llama.cpp, RustingStrata).
-        expect(engines.size >= 8).toBe(true);
-        // Unmodified Standard track spans >= 5 engines (GizStack, vLLM, Basalt, MLX, TensorFold, RustingStrata).
-        expect(standardEngines.size >= 5).toBe(true);
-        // Same-hardware multi-engine H2H on 4x DGX Spark (vLLM vs SGLang) and 2x DGX Spark (TensorFold vs vLLM).
-        expect(spark4Engines.size >= 2).toBe(true);
-        expect(spark2Engines.size >= 2).toBe(true);
-        // Official Lambda 4x B200 vLLM stays in Standard serving track with text-only + short-ctx + ext-drafter disclosures.
+        // 9 engines total; full-capability patched engines compete in Standard!
+        expect(engines.size).toBe(9);
+        expect(standardEngines.size).toBe(9);
+        // Only capability-restricted runs (Lambda B200 text-only+16K, M5 Max text-only, M3 Ultra text-only = 7) are Restricted.
+        expect(restrictedCount).toBe(7);
+
+        // Patched full-capability 1M server (spark-ds41f) stays in Standard serving track with Custom Patch chip!
+        const spark4 = ctx.db.from<BenchRun>().filter((it) => it.id === "cur-vl-dsv41-4xgb10-c32").first()!;
+        expect(spark4.track).toBe("serving");
+        expect(spark4.conditions.includes("custom-patch")).toBe(true);
+
+        // Capability-restricted Lambda 4x B200 (text-only + 16K cap on 1M model) is classified Restricted ("custom").
         const b200 = ctx.db.from<BenchRun>().filter((it) => it.id === "cur-vl-dsv41-4xb200-c256").first()!;
-        expect(b200.track).toBe("serving");
+        expect(b200.track).toBe("custom");
         expect(b200.conditions.includes("text-only")).toBe(true);
         expect(b200.conditions.includes("short-ctx")).toBe(true);
-        expect(b200.conditions.includes("ext-drafter")).toBe(true);
         expect(b200.conditions.includes("ram-offload")).toBe(false);
-        // Matrix page renders cleanly for DeepSeek-V4.1-Flash in both Standard and All modes.
+
+        // Matrix Standard hides all 7 Restricted runs, awards Best cleanly on 2x/3x/4x DGX Spark (incl. TensorFold 154 on 2x!).
+        const snap = Query.loadSnapshot(ctx.db);
+        const dsRows = Query.filterRuns(snap, {
+            q: "", model: "deepseek-v4.1-flash", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
+            os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
+            allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "agg", view: "matrix"
+        });
+        const matStd = Query.buildMatrix(dsRows, "agg", "", snap, "");
+        expect(matStd.restrictedTotal).toBe(7);
+        expect(matStd.restrictedHidden).toBe(7);
+        let sawTfBest = false;
+        let sawSpark4Best = false;
+        for (const mr of matStd.rows) {
+            expect(mr.hw.slug !== "nvidia-b200-4x-768g-linux-cuda").toBe(true);
+            for (const cell of mr.cells) {
+                if (cell.hasRun) { expect(cell.track !== "custom").toBe(true); }
+                if (cell.runId === "cur-tf-dsv41-2xgb10-c4" && cell.isBest) { sawTfBest = true; }
+                if (cell.runId === "cur-vl-dsv41-4xgb10-c32" && cell.isBest) { sawSpark4Best = true; }
+            }
+        }
+        expect(sawTfBest).toBe(true);
+        expect(sawSpark4Best).toBe(true);
+
+        // Standard HTML hides Restricted B200 and exposes "All (+7 Restricted)"; best=all reveals B200 with Restricted badge.
         const htmlStd = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=deepseek-v4.1-flash", [], b"")).body);
-        expect(htmlStd.includes("NVIDIA B200 (192 GB)")).toBe(true);
-        expect(htmlStd.includes("Apple M5 Ultra")).toBe(true);
+        expect(htmlStd.includes("NVIDIA GB10 (DGX Spark)")).toBe(true);
+        expect(htmlStd.includes("All (+7 Restricted)")).toBe(true);
+        expect(htmlStd.includes("/runs/cur-vl-dsv41-4xb200-c256")).toBe(false);
+        expect(htmlStd.includes("b-track-custom")).toBe(false);
         const htmlAll = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=deepseek-v4.1-flash&best=all", [], b"")).body);
-        expect(htmlAll.includes("NVIDIA GB10 (DGX Spark)")).toBe(true);
-        expect(htmlAll.includes("NVIDIA RTX PRO 6000D (84 GB)")).toBe(true);
+        expect(htmlAll.includes("/runs/cur-vl-dsv41-4xb200-c256")).toBe(true);
+        expect(htmlAll.includes("b-track-custom")).toBe(true);
     } finally {
         cleanupDb(dbPath);
     }

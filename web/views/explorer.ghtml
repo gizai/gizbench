@@ -78,11 +78,11 @@ import {
                 <a class={f.scope === "batched" ? "active" : ""} href={filterHref(x, f.sort, f.view, "batched")} data-keep-scroll="">Batched (4×+)</a>
             </div>
             <div class="b-seg" role="group" aria-label="Comparability track">
-                <a class={f.track === "" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "")} data-keep-scroll="" title="All benchmark tracks (Standardized, HTTP Serving, In-Process, and Specialized)">All Tracks</a>
-                <a class={f.track === "comparable" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "comparable")} data-keep-scroll="" title="HTTP serving only (suite-v1 + unmodified HTTP serving; excludes in-process benches and specialized overlays/patches)">HTTP Serving</a>
+                <a class={f.track === "" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "")} data-keep-scroll="" title="All benchmark tracks (Standardized, HTTP Serving, In-Process, and Restricted)">All Tracks</a>
+                <a class={f.track === "comparable" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "comparable")} data-keep-scroll="" title="HTTP serving only (suite-v1 + practical HTTP serving; excludes in-process benches and restricted profiles)">HTTP Serving</a>
                 <a class={f.track === "suite" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "suite")} data-keep-scroll="" title="Open-source gizbench suite-v1 over HTTP SSE with dynamic correctness gates">suite-v1</a>
                 <a class={f.track === "kernel" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "kernel")} data-keep-scroll="" title="Engine-native in-process CLI benchmarks (no HTTP server)">In-Process</a>
-                <a class={f.track === "custom" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "custom")} data-keep-scroll="" title="Runtime overlays, custom kernel patches, stripped-modality, or restricted-profile runs">Specialized</a>
+                <a class={f.track === "custom" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "custom")} data-keep-scroll="" title="Restricted profiles (text-only, no prefix cache, short context cap, or private prompt suite)">Restricted</a>
             </div>
         </div>
         <div class="muted small">
@@ -205,20 +205,25 @@ import {
                 <div class="b-matrix-bar-text">
                     <span if={f.model !== ""}>Comparing <strong>{modelNameForSlug(meta, f.model)}</strong></span>
                     <span if={f.model === ""}>Showing <strong>all models</strong> · Pick one model for strict apples-to-apples comparisons</span>
-                    <span if={f.track === "" && f.bestMode === "all"}>{" · "}<code>Best</code> ranks <strong>all runs (no exclusions)</strong></span>
-                    <span if={f.track === "" && f.bestMode !== "all" && matrix.hasSpecialized}>{" · "}<code>Best</code> ranks unmodified engines (Specialized shown separately)</span>
-                    <span if={f.track === "comparable"}>{" · "}HTTP Serving only (<code>suite-v1</code> + unmodified HTTP serving)</span>
+                    <span if={f.track === "" && f.bestMode !== "all" && matrix.restrictedHidden > 0}>{" · "}Practical full-capability runs ({string(matrix.restrictedHidden)} restricted hidden)</span>
+                    <span if={f.track === "" && f.bestMode === "all" && matrix.restrictedTotal > 0}>{" · "}Showing <strong>all runs</strong> incl. {string(matrix.restrictedTotal)} restricted (no exclusions)</span>
+                    <span if={f.track === "comparable"}>{" · "}HTTP Serving only (<code>suite-v1</code> + practical HTTP serving)</span>
                     <span if={f.track !== "" && f.track !== "comparable"}>{" · "}Track: <strong>{trackLabel(f.track)}</strong></span>
                 </div>
-                <div if={f.track === ""} class="b-matrix-bar-actions">
-                    <div class="b-seg b-seg-sm" role="group" aria-label="Best ranking mode">
-                        <a class={f.bestMode !== "all" ? "active" : ""} href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "")} data-keep-scroll="" title="Rank unmodified engines (HTTP Serving + In-Process); keep Specialized overlays/patches disclosed separately">Best: Standard</a>
-                        <a class={f.bestMode === "all" ? "active" : ""} href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "all")} data-keep-scroll="" title="Include every run in Best with zero exclusions (includes Specialized overlays &amp; custom patches)">All (No Exclusions)</a>
+                <div if={f.track === "" && matrix.restrictedTotal > 0} class="b-matrix-bar-actions">
+                    <div class="b-seg b-seg-sm" role="group" aria-label="Restricted run filter">
+                        <a class={f.bestMode !== "all" ? "active" : ""} href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "")} data-keep-scroll="" title="Practical full-capability runs only (hides text-only, no-prefix-cache, short-context, and private-suite profiles; patched engines with full capabilities stay included)">Standard</a>
+                        <a class={f.bestMode === "all" ? "active" : ""} href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "all")} data-keep-scroll="" title="Show and rank all runs including restricted profiles (text-only, no prefix cache, short context cap, private suite)">{"All (+" + string(matrix.restrictedTotal) + " Restricted)"}</a>
                     </div>
                 </div>
             </div>
-            <div class="b-scroll-hint">Swipe horizontally to compare engines →</div>
-            <div class="scrollx">
+            <div if={matrix.rows.length === 0 && matrix.restrictedHidden > 0} class="card-in b-empty">
+                <h3>All {string(matrix.restrictedHidden)} matching runs use a Restricted profile</h3>
+                <p class="hint">These runs disable vision (text-only), disable prefix caching, cap context at ≤16K, or use a private suite. Switch to All to inspect them.</p>
+                <p><a class="btn pri" href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "all")} data-keep-scroll="">{"Show all " + string(matrix.restrictedHidden) + " restricted runs →"}</a></p>
+            </div>
+            <div if={matrix.rows.length > 0} class="b-scroll-hint">Swipe horizontally to compare engines →</div>
+            <div if={matrix.rows.length > 0} class="scrollx">
                 <table class="b-matrix" aria-label="Hardware by Engine comparison matrix">
                     <thead>
                         <tr>
@@ -248,7 +253,7 @@ import {
                                         <span class="b-mcell-val">{cellPrimaryValue(cell, matrix.metricKind)}</span>
                                         <span if={cell.isBest || cell.track === "custom"} class="b-mcell-pills">
                                             <span if={cell.isBest} class="b-pill b-verified">Best</span>
-                                            <span if={cell.track === "custom"} class="b-pill b-track-custom">Specialized</span>
+                                            <span if={cell.track === "custom"} class="b-pill b-track-custom">Restricted</span>
                                         </span>
                                     </div>
                                     <div if={f.model === "" && cell.modelName !== ""} class="b-mcell-model">{cell.modelName}</div>
@@ -257,7 +262,7 @@ import {
                                         {matrix.metricKind === "newest" && cell.measuredDay !== "" ? " · " + cell.measuredDay : (cell.tokPerWX10 > 0 ? " · " + fmtTokPerW(cell.tokPerWX10) : "")}
                                     </div>
                                     {conditionChips(cell.conditions, 3)}
-                                    <div if={cell.pct > 0 && mr.populatedCount >= 2 && (f.bestMode === "all" || isStandardRankTrack(cell.track))} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(cell.pct) + "%"}></span></div>
+                                    <div if={cell.pct > 0 && mr.populatedCount >= 2} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(cell.pct) + "%"}></span></div>
                                 </a>
                                 <div if={!cell.hasRun} class="b-mcell-empty">—</div>
                             </td>
@@ -273,17 +278,22 @@ import {
                 <div class="b-matrix-bar-text">
                     <span if={f.model !== ""}><strong>{modelNameForSlug(meta, f.model)}</strong> · Interactivity (Per-User tok/s) vs Total Throughput (Aggregate tok/s{pareto.logY ? ", log scale" : ""})</span>
                     <span if={f.model === ""}><strong>All models</strong> · Pick a single model and GPU for strict Pareto comparisons</span>
-                    <span if={f.bestMode === "all"}>{" · "}Solid dot = Unmodified · Hollow diamond = Specialized · Dashed = All-Tracks Frontier</span>
-                    <span if={f.bestMode !== "all"}>{" · "}Solid dot = Unmodified · Hollow diamond = Specialized · Dashed = Standard Frontier</span>
+                    <span if={f.track === "" && f.bestMode !== "all" && pareto.restrictedHidden > 0}>{" · "}Practical runs ({string(pareto.restrictedHidden)} restricted hidden) · Dashed = Frontier</span>
+                    <span if={f.track === "" && f.bestMode === "all" && pareto.restrictedTotal > 0}>{" · "}Solid dot = Standard · Hollow diamond = Restricted · Dashed = All-Runs Frontier</span>
                 </div>
-                <div if={f.track === ""} class="b-matrix-bar-actions">
-                    <div class="b-seg b-seg-sm" role="group" aria-label="Pareto frontier mode">
-                        <a class={f.bestMode !== "all" ? "active" : ""} href={filterHref(x, f.sort, "pareto", "__keep", "__keep", "")} data-keep-scroll="" title="Compute Pareto frontier over unmodified engines (HTTP Serving + In-Process)">Frontier: Standard</a>
-                        <a class={f.bestMode === "all" ? "active" : ""} href={filterHref(x, f.sort, "pareto", "__keep", "__keep", "all")} data-keep-scroll="" title="Compute Pareto frontier over all runs with zero exclusions">All (No Exclusions)</a>
+                <div if={f.track === "" && pareto.restrictedTotal > 0} class="b-matrix-bar-actions">
+                    <div class="b-seg b-seg-sm" role="group" aria-label="Pareto restricted filter">
+                        <a class={f.bestMode !== "all" ? "active" : ""} href={filterHref(x, f.sort, "pareto", "__keep", "__keep", "")} data-keep-scroll="" title="Plot practical full-capability runs only (hides restricted profiles)">Standard</a>
+                        <a class={f.bestMode === "all" ? "active" : ""} href={filterHref(x, f.sort, "pareto", "__keep", "__keep", "all")} data-keep-scroll="" title="Plot and rank all runs including restricted profiles">{"All (+" + string(pareto.restrictedTotal) + " Restricted)"}</a>
                     </div>
                 </div>
             </div>
-            <div if={pareto.points.length === 0} class="card-in b-empty">
+            <div if={pareto.points.length === 0 && pareto.restrictedHidden > 0} class="card-in b-empty">
+                <h3>All {string(pareto.restrictedHidden)} matching points use a Restricted profile</h3>
+                <p class="hint">Switch to All to plot runs that disable vision, disable prefix caching, cap context, or use a private suite.</p>
+                <p><a class="btn pri" href={filterHref(x, f.sort, "pareto", "__keep", "__keep", "all")} data-keep-scroll="">{"Show all " + string(pareto.restrictedHidden) + " restricted points →"}</a></p>
+            </div>
+            <div if={pareto.points.length === 0 && pareto.restrictedHidden === 0} class="card-in b-empty">
                 <h3>No decode throughput points for this filter</h3>
                 <p class="hint">Pareto Frontier plots runs with both per-user (solo) and aggregate decode speeds. Try clearing a prefill-only workload filter.</p>
             </div>
@@ -348,7 +358,7 @@ import {
                                     <td class="num mono"><strong><a class="b-metric-link" href={"/runs/" + fp.runId}>{fmtTpsShort(fp.soloX10)}</a></strong></td>
                                     <td class="num mono"><strong><a class="b-metric-link" href={"/runs/" + fp.runId}>{fmtTpsShort(fp.aggX10)}</a></strong></td>
                                     <td>
-                                        <span if={fp.track === "custom"} class="b-pill b-track-custom">Specialized</span>
+                                        <span if={fp.track === "custom"} class="b-pill b-track-custom">Restricted</span>
                                         <span if={fp.track === "suite"} class="b-pill b-track-suite">suite-v1</span>
                                         <span if={fp.track === "serving" && fp.conditions === ""} class="muted small">HTTP Serving</span>
                                         {conditionChips(fp.conditions, 3)}
@@ -397,7 +407,7 @@ import {
                                     <span if={r.run.kvFormat !== "" && r.run.kvFormat !== "auto"} class="b-chip">{"KV " + r.run.kvFormat}</span>
                                     <span if={r.run.draftMethod !== "" && r.run.draftMethod !== "none" && r.run.draftMethod !== "auto"} class="b-chip">{r.run.draftMethod}</span>
                                     <a if={r.run.exactPass > 0} class="b-pill b-exact b-pill-link" href={patchFilter(x, "exact", "1")} data-keep-scroll="" title="Filter exact-pass runs">Exact</a>
-                                    <a if={r.run.track === "custom"} class="b-pill b-track-custom b-pill-link" href={patchFilter(x, "track", "custom")} data-keep-scroll="" title={conditionTooltip(r.run.conditions)}>Specialized</a>
+                                    <a if={r.run.track === "custom"} class="b-pill b-track-custom b-pill-link" href={patchFilter(x, "track", "custom")} data-keep-scroll="" title={conditionTooltip(r.run.conditions)}>Restricted</a>
                                 </div>
                                 {conditionChips(r.run.conditions, 3)}
                             </td>

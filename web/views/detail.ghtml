@@ -176,7 +176,7 @@ import * as Explorer from "./explorer.ghtml";
                                     <span if={pr.run.id === r.id} class="b-chip">This run</span>
                                 </td>
                                 <td>
-                                    <span if={pr.run.track === "custom"} class="b-pill b-track-custom">Specialized</span>
+                                    <span if={pr.run.track === "custom"} class="b-pill b-track-custom">Restricted</span>
                                     <span if={pr.run.track === "suite"} class="b-pill b-track-suite">suite-v1</span>
                                     <span if={pr.run.track === "serving" && pr.run.conditions === ""} class="muted small">HTTP Serving</span>
                                     {Explorer.conditionChips(pr.run.conditions, 3)}

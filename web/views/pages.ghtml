@@ -90,8 +90,8 @@ import {
                 </div>
                 <ul class="b-guide-list b-top-gap">
                     <li><strong>Engine lineage (<code>Core</code> / <code>Overlay</code> / <code>Fork</code>):</strong> runtime overlays (such as <a href="/engines/flashspec">FlashSpec</a> on <a href="/engines/vllm">vLLM</a>) and forks (such as <a href="/engines/strata">Strata</a> and <a href="/engines/polystrata">PolyStrata</a> on <a href="/engines/llama.cpp">llama.cpp</a>) are tracked as distinct engines with clickable lineage so they never distort their upstream engine's baseline numbers.</li>
-                    <li><strong>Fair Matrix <code>Best</code> rule:</strong> by default (<code>Best: Standard</code>), green <code>Best</code> ranks unmodified engines across HTTP Serving (<code>suite</code>, <code>serving</code>) and engine-native CLI benches (<code>kernel</code>, tagged <code>In-Process</code>) while keeping <code>Specialized</code> overlays and custom patches disclosed separately. Toggle <strong>All (No Exclusions)</strong> (<code>?best=all</code>) to include every track in <code>Best</code> and on the Pareto Frontier with zero exclusions.</li>
-                    <li><strong>Pareto Frontier:</strong> the <a href="/?view=pareto">Pareto Frontier view</a> plots interactivity (per-user tok/s) against system throughput (aggregate tok/s), highlighting non-dominated unmodified engines by default or every run under <code>?best=all</code>.</li>
+                    <li><strong>Fair Matrix &amp; Pareto filter (<code>Standard</code> vs <code>All</code>):</strong> by default (<code>Standard</code>), Matrix and Pareto compare practical full-capability runs — including community-patched builds and overlays as long as they keep vision, prefix caching, long context, and public prompts — while hiding <code>Restricted</code> profiles (<code>Text-Only</code>, <code>No Prefix Cache</code>, <code>Short Ctx</code>, <code>Private Suite</code>). Toggle <strong>All (+N Restricted)</strong> (<code>?best=all</code>) to show and rank every run with zero exclusions.</li>
+                    <li><strong>Pareto Frontier:</strong> the <a href="/?view=pareto">Pareto Frontier view</a> plots interactivity (per-user tok/s) against system throughput (aggregate tok/s), filtering out restricted profiles by default or plotting every run under <code>?best=all</code>.</li>
                 </ul>
             </div>
         </section>
@@ -121,7 +121,7 @@ import {
                 <ul class="b-guide-list">
                     <li><strong>Current models:</strong> curated defaults focus on 2025–2026 architectures (MoE, GQA/MLA, modern dense).</li>
                     <li><strong>Primary sources only:</strong> citations accept official engine benchmark docs/blogs or structured multi-metric benchmark repositories with exact commands and permalinks — never bug reports or estimated midpoints.</li>
-                    <li><strong>Apples-to-apples views:</strong> the Hardware × Engine Matrix and Pareto Frontier default to one model; Engine Advisor defaults to unmodified engines (<code>track=standard</code>) and anchors every card to one hardware profile.</li>
+                    <li><strong>Apples-to-apples views:</strong> the Hardware × Engine Matrix and Pareto Frontier default to one model and hide restricted profiles; Engine Advisor defaults to practical full-capability runs (<code>track=standard</code>) and anchors every card to one hardware profile.</li>
                 </ul>
             </div>
         </section>

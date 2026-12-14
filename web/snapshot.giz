@@ -5,6 +5,7 @@
 // and version-collapsed run filtering for GizBench.
 import * as Data from "@giz/model/data";
 import * as Http from "gizlang/http";
+import * as Task from "gizlang/task";
 import * as Text from "gizlang/text";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
@@ -246,6 +247,7 @@ export function loadSnapshot(db: Data.Db): Snapshot {
         for (const m of db.from<BenchModel>().rows()) { models.set(m.slug, m); }
         for (const e of db.from<BenchEngine>().rows()) { engines.set(e.slug, e); }
         for (const h of db.from<BenchHardware>().rows()) { hardware.set(h.slug, h); }
+        Task.pause();
         runs = db.from<BenchRun>().rows();
     } catch (e) {
         sys.printError(`[gizbench] snapshot read failed: ${e.message}`);
@@ -518,7 +520,7 @@ export function entityPage(snap: Snapshot, kind: string, rawKey: string): Option
 
 function versionGroupKey(r: BenchRun): string {
     const who = r.submitterId !== "" ? r.submitterId : (r.submitter !== "" ? r.submitter : r.sourceKind);
-    // Keep standard-serving releases (suite + serving) in one version lineage while never collapsing Specialized or In-Process runs over them.
+    // Keep practical serving releases (suite + serving) in one version lineage while never collapsing Restricted or In-Process runs over them.
     const tier = isComparableTrack(r.track) || r.track === "" ? "std" : r.track;
     return `${who.toLowerCase()}|${r.modelSlug}|${r.engineSlug}|${r.hardwareSlug}|${r.quant.toLowerCase()}|${r.workload.toLowerCase()}|${r.slots}|${tier}`;
 }
@@ -538,7 +540,10 @@ export function filterRuns(snap: Snapshot, f: Filter): Vec<RunView> {
     const trackLo = f.track.trim().toLowerCase();
     const ekLo = f.engineKind.trim().toLowerCase();
     let matched: Vec<RunView> = [];
+    let scanned: i64 = 0;
     for (const r of snap.runs) {
+        scanned += 1;
+        if ((scanned & 31) === 0) { Task.pause(); }
         if (r.status === "removed") { continue; }
         if (f.verifiedOnly && r.status !== "verified") { continue; }
         if (f.exactOnly && r.exactPass <= 0) { continue; }

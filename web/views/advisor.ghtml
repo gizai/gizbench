@@ -38,7 +38,7 @@ import * as Explorer from "./explorer.ghtml";
                 <div>
                     <p class="b-eyebrow">Hardware &amp; Engine Advisor</p>
                     <h1>Find the Best Inference Engine for Your Hardware</h1>
-                    <p class="b-lede">Pick a target model, GPU or VRAM budget, OS, and workload priority. By default Advisor compares unmodified engines (HTTP Serving + native engine benches) anchored to one consistent hardware profile — excluding Specialized overlays and patched builds unless you switch to All (No Exclusions).</p>
+                    <p class="b-lede">Pick a target model, GPU or VRAM budget, OS, and workload priority. By default Advisor compares practical full-capability runs (HTTP Serving + native engine benches, including patched builds without capability cuts) — excluding Restricted profiles (text-only, no prefix cache, short context cap, or private suites) unless you switch to All (Include Restricted).</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn" href="/engines">All Engines</a>
@@ -72,10 +72,10 @@ import * as Explorer from "./explorer.ghtml";
                     <option each={uc of useCaseOptions()} value={uc.id} selected={uc.id === useCase}>{uc.label}</option>
                 </select>
                 <select name="track" aria-label="Select comparability track" data-send="">
-                    <option value="standard" selected={advTrack === "standard"}>Standard (Unmodified Engines)</option>
+                    <option value="standard" selected={advTrack === "standard"}>Standard (Practical Full-Cap)</option>
                     <option value="comparable" selected={advTrack === "comparable"}>HTTP Serving Only</option>
                     <option value="suite" selected={advTrack === "suite"}>suite-v1 Only</option>
-                    <option value="all" selected={advTrack === "all"}>All (No Exclusions)</option>
+                    <option value="all" selected={advTrack === "all"}>All (Include Restricted)</option>
                 </select>
                 <button class="btn pri" type="submit">Compare</button>
             </div>
@@ -87,7 +87,7 @@ import * as Explorer from "./explorer.ghtml";
 
         <section if={cards.length === 0} class="card b-empty">
             <h3>No runs match this exact combination yet</h3>
-            <p class="hint">Try a broader VRAM budget, switching Comparability to All (No Exclusions), or submitting an attested benchmark from your machine.</p>
+            <p class="hint">Try a broader VRAM budget, switching Comparability to All (Include Restricted), or submitting an attested benchmark from your machine.</p>
             <p><a class="btn" href="/advisor?model=qwen4-35b-a3b" data-keep-scroll="">Compare Qwen4-35B-A3B</a> <a class="btn pri" href="/submit">Submit via Tool</a></p>
         </section>
 
@@ -101,7 +101,7 @@ import * as Explorer from "./explorer.ghtml";
                                 <h3><a class="b-cell-link" href={entityHref("engine", c.engine.slug)}>{c.engine.name}</a></h3>
                                 <span if={c.lineage !== ""} class="b-lineage-tag">{c.lineage}</span>
                                 <span if={c.recommended} class="b-pill b-verified">Recommended</span>
-                                <span if={c.bestTrack === "custom"} class="b-pill b-track-custom">Specialized</span>
+                                <span if={c.bestTrack === "custom"} class="b-pill b-track-custom">Restricted</span>
                                 <span class="b-pill b-src-internal">{plural(c.totalCount, "run")}</span>
                             </div>
                             <p class="muted small">{c.engine.runtimeStack !== "" ? c.engine.runtimeStack : c.engine.license}</p>

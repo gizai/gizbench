@@ -54,7 +54,8 @@ export type HardwareMatrix = {
     metricKind: string;
     activeTrack: string;
     bestMode: string;
-    hasSpecialized: bool;
+    restrictedTotal: i64;
+    restrictedHidden: i64;
 };
 
 export type AxisTick = {
@@ -103,6 +104,8 @@ export type ParetoChart = {
     padTop: i64;
     padBottom: i64;
     logY: bool;
+    restrictedTotal: i64;
+    restrictedHidden: i64;
     xTicks: Vec<AxisTick>;
     yTicks: Vec<AxisTick>;
     points: Vec<ParetoPoint>;
@@ -215,9 +218,10 @@ function matrixBetter(a: BenchRun, b: BenchRun, metricKind: string, preferStanda
 }
 
 /** Builds the apples-to-apples Hardware × Engine comparison pivot matrix from filtered runs.
- * By default (`bestMode === ""`), unmodified engines (`suite`, `serving`, and native `kernel` benches like basalt-bench/llm-bench/llama-bench)
- * compete cleanly for green `Best` (preferring HTTP serving over in-process when the same engine has both), while `Specialized` (`custom`)
- * overlays/patched/restricted runs stay disclosed separately. Setting `bestMode === "all"` removes every exclusion so raw peaks compete for `Best`. */
+ * By default (`bestMode === ""`), practical full-capability runs (`suite`, `serving`, and native `kernel` benches — including patched
+ * builds that keep full vision, prefix caching, and context) compete cleanly while `Restricted` (`custom`) profiles (text-only, no prefix
+ * cache, short context cap, or private prompt suite) are filtered out and counted in `restrictedHidden`.
+ * Setting `bestMode === "all"` includes every run with zero exclusions so raw peaks compete for `Best`. */
 export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: string = "", snap: Option<Snapshot> = undefined, bestMode: string = ""): HardwareMatrix {
     const metricKind = sort === "solo" ? "solo"
         : (sort === "prefill" ? "prefill"
@@ -225,21 +229,29 @@ export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: strin
         : (sort === "ttft" ? "ttft"
         : (sort === "newest" ? "newest" : "agg"))));
     const allInBest = bestMode === "all";
-    const preferStandard = (activeTrack === "" || activeTrack === "standard") && !allInBest;
+    const hideRestricted = (activeTrack === "" || activeTrack === "standard") && !allInBest;
+    const preferStandard = hideRestricted;
     let engMap = new Map<string, BenchEngine>();
     let engBest = new Map<string, i64>();
     let engHasStd = new Map<string, bool>();
     let engCount = new Map<string, i64>();
     let hwMap = new Map<string, BenchHardware>();
     let cellMap = new Map<string, RunView>();
-    let hasSpecialized = false;
+    let restrictedTotal: i64 = 0;
+    let restrictedHidden: i64 = 0;
 
     for (const v of rows) {
         if (v.run.status === "flagged") { continue; }
         const val = metricValue(v.run, metricKind);
         if (val <= 0) { continue; }
         const isStdRank = isStandardRankTrack(v.run.track);
-        if (!isStdRank) { hasSpecialized = true; }
+        if (!isStdRank) {
+            restrictedTotal += 1;
+            if (hideRestricted) {
+                restrictedHidden += 1;
+                continue;
+            }
+        }
         engMap.set(v.engine.slug, v.engine);
         hwMap.set(v.hw.slug, v.hw);
         engCount.set(v.engine.slug, (engCount.get(v.engine.slug) ?? 0) + 1);
@@ -326,10 +338,9 @@ export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: strin
                 }
             }
         }
-        // In Standard Best mode (`!allInBest`), award green `Best` strictly among unmodified runs (`suite`/`serving`/`kernel`)
-        // when >=2 compete; in `best=all` mode, every cell competes with zero exclusions!
-        const useStdCrown = preferStandard && comparableCount >= 2;
-        const barAnchor = useStdCrown && stdBest > 0 ? stdBest : rowBest;
+        // Every displayed cell in the active mode competes fairly for green `Best` when >=2 engines share the hardware row.
+        const canRankRow = populatedCount >= 2;
+        const barAnchor = rowBest;
 
         let cells: Vec<MatrixCell> = [];
         for (const e of engines) {
@@ -344,37 +355,30 @@ export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: strin
             } else {
                 const r = hit!.run;
                 const val = metricValue(r, metricKind);
-                const isStd = isStandardRankTrack(r.track);
                 let pct: i64 = 0;
                 let isBest = false;
-                let isRawPeak = false;
-                const canRank = useStdCrown ? isStd : (populatedCount >= 2 && (!preferStandard || comparableCount === 0));
-                const crownVal = useStdCrown ? stdBest : rowBest;
-                const crownDay = useStdCrown ? stdBestDay : rowBestDay;
                 if (metricKind === "ttft") {
                     pct = barAnchor > 0 && val > 0 ? Math.maxI64(12, Math.minI64(100, (barAnchor * 100) / val)) : 0;
-                    isBest = canRank && crownVal > 0 && val === crownVal;
-                    isRawPeak = useStdCrown && !isStd && rowBest > 0 && val === rowBest && (stdBest === 0 || val < stdBest);
+                    isBest = canRankRow && rowBest > 0 && val === rowBest;
                 } else if (metricKind === "newest") {
                     pct = 0;
-                    isBest = canRank && crownDay !== "" && r.measuredDay === crownDay && val === crownVal;
+                    isBest = canRankRow && rowBestDay !== "" && r.measuredDay === rowBestDay && val === rowBest;
                 } else {
                     pct = barAnchor > 0 && val > 0 ? Math.maxI64(8, Math.minI64(100, (val * 100) / barAnchor)) : 0;
-                    isBest = canRank && crownVal > 0 && val === crownVal;
-                    isRawPeak = useStdCrown && !isStd && rowBest > 0 && val === rowBest && val > stdBest;
+                    isBest = canRankRow && rowBest > 0 && val === rowBest;
                 }
                 cells.push({
                     hasRun: true, runId: r.id, modelName: hit!.model.name, soloX10: r.decodeSoloX10, aggX10: r.decodeAggX10,
                     prefillX10: r.prefillX10, ttftMs: r.ttftMs, watts: r.watts, tokPerWX10: r.tokPerWX10,
                     slots: r.slots, contextLen: r.contextLen, workload: r.workload, quant: r.quant,
                     track: r.track, conditions: r.conditions, status: r.status,
-                    exactPass: r.exactPass, measuredDay: r.measuredDay, pct, isBest, isRawPeak
+                    exactPass: r.exactPass, measuredDay: r.measuredDay, pct, isBest, isRawPeak: false
                 });
             }
         }
         matrixRows.push({
             hw, hwLabel: gpuShortLabel(hw), vramLabel: fmtVram(hw.vramPerGpuMib, hw.gpuCount),
-            populatedCount, comparableCount, bestVal: useStdCrown ? stdBest : rowBest, cells
+            populatedCount, comparableCount, bestVal: rowBest, cells
         });
     }
     // Multi-engine head-to-head rows always sort first; single-engine rows trail cleanly below.
@@ -390,7 +394,7 @@ export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: strin
         }
         return a.hw.vramTotalMib > b.hw.vramTotalMib;
     });
-    return { engines, engineLineages, rows: matrixRows, metricKind, activeTrack, bestMode, hasSpecialized };
+    return { engines, engineLineages, rows: matrixRows, metricKind, activeTrack, bestMode, restrictedTotal, restrictedHidden };
 }
 
 function paretoPalette(): Vec<string> {
@@ -417,6 +421,9 @@ export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: 
     const plotW = width - padLeft - padRight;
     const plotH = height - padTop - padBottom;
 
+    const hideRestricted = (activeTrack === "" || activeTrack === "standard") && bestMode !== "all";
+    let restrictedTotal: i64 = 0;
+    let restrictedHidden: i64 = 0;
     let valid: Vec<RunView> = [];
     let minSolo = 1.0e12;
     let maxSolo = 0.0;
@@ -425,6 +432,14 @@ export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: 
     for (const v of rows) {
         if (v.run.status === "flagged") { continue; }
         if (v.run.decodeSoloX10 <= 0 || v.run.decodeAggX10 <= 0) { continue; }
+        const isStd = isStandardRankTrack(v.run.track);
+        if (!isStd) {
+            restrictedTotal += 1;
+            if (hideRestricted) {
+                restrictedHidden += 1;
+                continue;
+            }
+        }
         valid.push(v);
         const sx = f64(v.run.decodeSoloX10) / 10.0;
         const ay = f64(v.run.decodeAggX10) / 10.0;
@@ -434,7 +449,7 @@ export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: 
         if (ay > maxAgg) { maxAgg = ay; }
     }
     if (valid.length === 0) {
-        return { width, height, padLeft, padRight, padTop, padBottom, logY: false, xTicks: [], yTicks: [], points: [], frontierPoints: [], frontierPath: "", legend: [] };
+        return { width, height, padLeft, padRight, padTop, padBottom, logY: false, restrictedTotal, restrictedHidden, xTicks: [], yTicks: [], points: [], frontierPoints: [], frontierPath: "", legend: [] };
     }
 
     // Assign deterministic colors per engine sorted by coverage then peak throughput.
@@ -516,11 +531,7 @@ export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: 
         }
     }
 
-    // Build points & compute Pareto frontier over Standard unmodified runs (or ALL runs when bestMode === "all" / homogeneous track).
-    let stdCount: i64 = 0;
-    for (const v of valid) { if (isStandardRankTrack(v.run.track)) { stdCount += 1; } }
-    const frontierOnStd = activeTrack === "" && bestMode !== "all" && stdCount > 0;
-
+    // Build points & compute Pareto frontier across all visible points (Standard excludes Restricted; best=all includes all).
     let points: Vec<ParetoPoint> = [];
     for (const v of valid) {
         const r = v.run;
@@ -540,16 +551,14 @@ export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: 
         });
     }
 
-    // Non-dominated frontier points: no peer in the frontier pool has both solo >= p.solo AND agg >= p.agg with one strict.
+    // Non-dominated frontier points: no peer in the active plot has both solo >= p.solo AND agg >= p.agg with one strict.
     let frontierPoints: Vec<ParetoPoint> = [];
     for (const i of range(0, points.length)) {
         const p = points[i];
-        if (frontierOnStd && !p.isStandard) { continue; }
         let dominated = false;
         for (const j of range(0, points.length)) {
             if (i === j) { continue; }
             const q = points[j];
-            if (frontierOnStd && !q.isStandard) { continue; }
             if (q.soloX10 >= p.soloX10 && q.aggX10 >= p.aggX10 && (q.soloX10 > p.soloX10 || q.aggX10 > p.aggX10)) {
                 dominated = true;
                 break;
@@ -567,7 +576,7 @@ export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: 
         pathParts.push(`${i === 0 ? "M" : "L"}${p.cx} ${p.cy}`);
     }
     return {
-        width, height, padLeft, padRight, padTop, padBottom, logY,
+        width, height, padLeft, padRight, padTop, padBottom, logY, restrictedTotal, restrictedHidden,
         xTicks, yTicks, points, frontierPoints, frontierPath: pathParts.join(" "), legend
     };
 }

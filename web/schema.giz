@@ -7,7 +7,7 @@ import {Table, Key, Index, Column} from "@giz/model/model";
 export const VERSION = "0.2.0";
 export const USER_AGENT = "gizbench/0.2.0";
 export const MAX_SLOTS: i64 = 1024;
-export const SEED_VERSION = "2026-12-14-dsv41-curated-3";
+export const SEED_VERSION = "2026-12-14-practical-standard-4";
 
 export function trimTrailingSlash(url: string): string {
     let out = url.trim();
@@ -423,8 +423,8 @@ export function tracks(): Vec<TrackInfo> {
             summary: "Engine-native CLI microbenchmark (llm-bench, llama-bench, basalt-bench, rustingstrata bench, trtllm-bench) without an HTTP/SSE server."
         },
         {
-            id: "custom", label: "Specialized / Patched", shortLabel: "Specialized",
-            summary: "Runtime overlay, non-upstream kernel patch, restricted serving profile, or unpublished prompt suite (see disclosed condition tags)."
+            id: "custom", label: "Restricted Profile", shortLabel: "Restricted",
+            summary: "Disables core serving capabilities (text-only, no prefix cache, short context cap) or uses an unpublished private prompt suite."
         }
     ];
 }
@@ -437,7 +437,7 @@ export function isComparableTrack(t: string): bool {
     return t === "suite" || t === "serving";
 }
 
-/** True for unmodified engine measurements (HTTP serving + native in-process engine benches); false only for Specialized overlays/patches/restricted profiles. */
+/** True for practical full-capability runs (HTTP serving + native engine benches, including patched builds without capability cuts); false for Restricted profiles. */
 export function isStandardRankTrack(t: string): bool {
     return t !== "custom";
 }
@@ -457,8 +457,8 @@ export type ConditionInfo = { id: string; label: string; summary: string; restri
 
 export function conditionSpecs(): Vec<ConditionInfo> {
     return [
-        { id: "overlay", label: "Runtime Overlay", summary: "Custom CUDA/Triton/scheduler runtime layered over a base inference engine.", restrictsParity: true },
-        { id: "custom-patch", label: "Custom Patch", summary: "Non-upstream source-level kernel, draft-head, or scheduler patch applied to the engine.", restrictsParity: true },
+        { id: "overlay", label: "Runtime Overlay", summary: "Custom CUDA/Triton/scheduler runtime layered over a base inference engine.", restrictsParity: false },
+        { id: "custom-patch", label: "Custom Patch", summary: "Non-upstream source-level kernel, draft-head, or scheduler patch applied to the engine.", restrictsParity: false },
         { id: "in-process", label: "In-Process", summary: "Executed inside the engine's own CLI bench binary with no HTTP/SSE serving path.", restrictsParity: false },
         { id: "text-only", label: "Text-Only", summary: "Vision/multimodal encoder disabled (--language-model-only / --no-vision).", restrictsParity: true },
         { id: "no-prefix-cache", label: "No Prefix Cache", summary: "Prefix caching explicitly disabled to unlock specialized decode graphs or kernels.", restrictsParity: true },
@@ -469,6 +469,16 @@ export function conditionSpecs(): Vec<ConditionInfo> {
         { id: "low-bit-kv", label: "2-Bit KV", summary: "Uses 2-bit quantized KV cache (e.g. Q2-RHT or SealKV-2) to maximize context length.", restrictsParity: false },
         { id: "ram-offload", label: "RAM Offload", summary: "Streams MoE experts or n-gram/PLE tables from host RAM or NVMe.", restrictsParity: false }
     ];
+}
+
+/** True when a run carries any practical capability or verifiability restriction (`restrictsParity: true` in conditionSpecs).
+ *  Patched/overlay engines that preserve full serving capabilities are NOT restricted — they simply disclose their patch/overlay chip. */
+export function hasRestrictedCondition(conditions: string): bool {
+    for (const cid of parseConditions(conditions)) {
+        const info = conditionInfo(cid);
+        if (info !== undefined && info!.restrictsParity) { return true; }
+    }
+    return false;
 }
 
 export function conditionInfo(id: string): Option<ConditionInfo> {
@@ -579,18 +589,15 @@ export function inferConditions(
     return out.join(",");
 }
 
-/** Symmetrically resolves a run's canonical comparability track ("suite", "serving", "kernel", or "custom"). */
+/** Symmetrically resolves a run's canonical comparability track ("suite", "serving", "kernel", or "custom" for Restricted profiles). */
 export function inferTrack(
     explicit: string, engineKind: string, suiteVersion: string, conditions: string, command: string
 ): string {
     const lo = explicit.trim().toLowerCase();
     if (validTrack(lo)) { return lo; }
-    const conds = parseConditions(conditions);
-    if (engineKind === "overlay" || conds.includes("overlay") || conds.includes("custom-patch") || conds.includes("private-suite")) {
-        return "custom";
-    }
+    if (hasRestrictedCondition(conditions)) { return "custom"; }
     if (suiteVersion === "suite-v1") { return "suite"; }
-    if (suiteVersion === ENGINE_BENCH || conds.includes("in-process") || isInProcessCommand(command)) {
+    if (suiteVersion === ENGINE_BENCH || parseConditions(conditions).includes("in-process") || isInProcessCommand(command)) {
         return "kernel";
     }
     return "serving";
