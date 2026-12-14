@@ -17,11 +17,6 @@ import * as PagesView from "./views/pages.ghtml";
 export const MAX_BODY_BYTES: i64 = 131072;
 export const RENDER_CACHE_BYTES: i64 = 16 * 1024 * 1024;
 export const RENDER_CACHE_SECONDS: i64 = 60;
-export const API_CORS_ORIGIN = "*";
-export const API_CORS_METHODS = "GET, POST, OPTIONS";
-export const API_CORS_HEADERS = "content-type, authorization";
-
-export type AppRoute = Http.Route<Server.Handle<AppContext>>;
 export type AppHandler = (ctx: AppContext, request: Request, params: Http.Params) => Response;
 export type CachedSnapshot = { version: i64; snap: Option<Query.Snapshot>; };
 export type RequestSession = { user: Option<User>; admin: bool; };
@@ -34,7 +29,7 @@ export type AppContext = {
     dataVersion: Task.Atomic;
     snapCache: Ref<CachedSnapshot>;
     renderCache: Server.RenderCache<AppContext>;
-    router: Http.Router<Server.Handle<AppContext>>;
+    service: Server.Compiled<AppContext>;
     logoLightAsset: Asset;
     logoDarkAsset: Asset;
     markAsset: Asset;
@@ -68,12 +63,7 @@ export function cacheableJson<T>(value: T): Response {
 
 export function ssrPage(ctx: AppContext, request: Request, title: string, body: bytes, status: i64 = Http.STATUS_OK): Response {
     const resp = Server.page(request, ctx.shell, title, body, "private, no-cache");
-    let hs = resp.headers;
-    hs.push(Header("x-content-type-options", "nosniff"));
-    hs.push(Header("x-frame-options", "DENY"));
-    hs.push(Header("content-security-policy", "frame-ancestors 'none'"));
-    hs.push(Header("referrer-policy", "strict-origin-when-cross-origin"));
-    return Response(status === Http.STATUS_OK ? resp.status : status, hs, resp.body);
+    return status === Http.STATUS_OK ? resp : Response(status, resp.headers, resp.body);
 }
 
 export function notFoundPage(ctx: AppContext, request: Request, user: Option<User>, admin: bool, heading: string, detail: string): Response {
@@ -112,26 +102,10 @@ export function sessionOf(ctx: AppContext, request: Request): RequestSession {
     return { user, admin: Auth.isAdmin(ctx.auth, request, user) };
 }
 
-export function withApiCors(res: Response): Response {
-    const cors: Vec<Header> = [
-        Header("access-control-allow-origin", API_CORS_ORIGIN),
-        Header("access-control-allow-methods", API_CORS_METHODS),
-        Header("access-control-allow-headers", API_CORS_HEADERS),
-        Header("access-control-max-age", "86400")
-    ];
-    let merged = res.headers;
-    for (const ch of cors) {
-        if (Http.header(res.headers, ch.name) === undefined) { merged = merged.concat([ch]); }
+/** Route guard: enforces admin authentication on protected API endpoints. */
+export function requireAdminApi(ctx: AppContext, request: Request, _params: Http.Params): Option<Response> {
+    if (!sessionOf(ctx, request).admin) {
+        return errJson(Http.STATUS_FORBIDDEN, "Admin authentication is required.");
     }
-    return Response(res.status, merged, res.body);
-}
-
-/** Middleware: enforces admin authentication on protected API endpoints. */
-export function requireAdminApi(routes: Vec<AppRoute>): Vec<AppRoute> {
-    return Server.before<AppContext>(routes, (ctx, request, _params) => {
-        if (!sessionOf(ctx, request).admin) {
-            return errJson(Http.STATUS_FORBIDDEN, "Admin authentication is required.");
-        }
-        return undefined;
-    });
+    return undefined;
 }

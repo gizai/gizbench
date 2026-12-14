@@ -3,7 +3,7 @@
 
 // Reference GizApp (@giz/app/server) HTTP server entrypoint for GizBench:
 // wires modular styles (`web/styles/*.css`), `Server.renderCache`, declarative `routes_web` + `routes_api`,
-// and `Server.dispatch` in one minimal composition root.
+// and `Server.service` in one minimal composition root.
 import * as Http from "gizlang/http";
 import {Request, Response} from "gizlang/http";
 import * as Server from "@giz/app/server";
@@ -13,7 +13,7 @@ import * as Data from "@giz/model/data";
 import {AuthConfig} from "./auth.giz";
 import {
     AppContext, CachedSnapshot, RENDER_CACHE_BYTES,
-    errJson, notFoundPage, sessionOf, withApiCors
+    errJson, notFoundPage, sessionOf
 } from "./context.giz";
 import {apiRoutes} from "./routes_api.giz";
 import {webRoutes} from "./routes_web.giz";
@@ -52,7 +52,23 @@ export function createContext(db: Data.Db, auth: AuthConfig): AppContext {
     sh = Server.head(sh, PAGE_COUNT);
     const dataVersion = Task.atomic(1);
     const renderCache = Server.renderCache<AppContext>((c) => c.dataVersion.load(), RENDER_CACHE_BYTES);
-    const router = Http.router<Server.Handle<AppContext>>(webRoutes(renderCache).concat(apiRoutes(renderCache)))!;
+    const service = Server.service<AppContext>({
+        compress: true,
+        origin: auth.origin,
+        security: { denyFrame: true }
+    })
+        .merge(webRoutes(renderCache))
+        .nest("/api/v1", apiRoutes(renderCache))
+        .notFound((c, r) => {
+            if (Http.pathOf(r).startsWith("/api/")) { return errJson(Http.STATUS_NOT_FOUND, "Unknown GizBench API endpoint."); }
+            const s = sessionOf(c, r);
+            return notFoundPage(c, r, s.user, s.admin, "Page not found", "The page you requested does not exist on GizBench.");
+        })
+        .methodNotAllowed((_c, r) => {
+            if (Http.pathOf(r).startsWith("/api/")) { return errJson(Http.STATUS_METHOD_NOT_ALLOWED, "Method not allowed."); }
+            return Http.text(Http.STATUS_METHOD_NOT_ALLOWED, "Method Not Allowed");
+        })
+        .build()!;
     return {
         db,
         auth,
@@ -61,29 +77,16 @@ export function createContext(db: Data.Db, auth: AuthConfig): AppContext {
         dataVersion,
         snapCache: Memory.create<CachedSnapshot>({ version: -1, snap: undefined }),
         renderCache,
-        router,
+        service,
         logoLightAsset: Http.assetAt("/assets/logo-light.svg", "image/svg+xml; charset=utf-8", utf8(LOGO_LIGHT_SVG)),
         logoDarkAsset: Http.assetAt("/assets/logo-dark.svg", "image/svg+xml; charset=utf-8", utf8(LOGO_DARK_SVG)),
         markAsset: Http.assetAt("/assets/mark.svg", "image/svg+xml; charset=utf-8", utf8(MARK_SVG))
     };
 }
 
-/** Main HTTP request handler: serves content-hashed shell assets and dispatches through GizApp's Server.dispatch. */
+/** Main HTTP request handler: serves content-hashed shell assets and dispatches through GizApp's compiled Server.Service. */
 export function handleRequest(ctx: AppContext, request: Request): Response {
     const gizAsset = Server.served(ctx.shell, request);
     if (gizAsset !== undefined) { return gizAsset!; }
-
-    const path = Http.pathOf(request);
-    const req = request.origin === undefined && ctx.auth.origin !== ""
-        ? { ...request, origin: ctx.auth.origin }
-        : request;
-    const res = Server.dispatch<AppContext>(ctx.router, ctx, req, (c, r) => {
-        if (path.startsWith("/api/")) { return withApiCors(errJson(Http.STATUS_NOT_FOUND, "Unknown GizBench API endpoint.")); }
-        const s = sessionOf(c, r);
-        return notFoundPage(c, r, s.user, s.admin, "Page not found", "The page you requested does not exist on GizBench.");
-    });
-    if (path.startsWith("/api/") && res.status === Http.STATUS_METHOD_NOT_ALLOWED) {
-        return withApiCors(errJson(Http.STATUS_METHOD_NOT_ALLOWED, "Method not allowed."));
-    }
-    return res;
+    return ctx.service.handle(ctx, request);
 }

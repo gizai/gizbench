@@ -816,7 +816,12 @@ test("Gzip response compression, RenderCache 304 ETag, version invalidation, and
         expect(flagRes.status).toBe(200);
         expect(ctx.dataVersion.load() > verBefore).toBe(true);
 
-        // 3. Automatic 204 CORS OPTIONS preflight via Server.withCors + CORS headers on API 404/405.
+        // 3. Server-level security headers, automatic 204 CORS OPTIONS preflight via .cors(...), and CORS on API 404/405.
+        expect(Http.header(rawRes.headers, "x-content-type-options") ?? "").toBe("nosniff");
+        expect(Http.header(rawRes.headers, "x-frame-options") ?? "").toBe("DENY");
+        expect(Http.header(rawRes.headers, "content-security-policy") ?? "").toBe("frame-ancestors 'none'");
+        expect(Http.header(rawRes.headers, "referrer-policy") ?? "").toBe("strict-origin-when-cross-origin");
+
         const opt = WebHttp.handleRequest(ctx, Request("OPTIONS", "/api/v1/runs", [], b""));
         expect(opt.status).toBe(204);
         expect(Http.header(opt.headers, "access-control-allow-origin") ?? "").toBe("*");
@@ -825,6 +830,8 @@ test("Gzip response compression, RenderCache 304 ETag, version invalidation, and
         const api404 = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/does-not-exist", [], b""));
         expect(api404.status).toBe(404);
         expect(Http.header(api404.headers, "access-control-allow-origin") ?? "").toBe("*");
+        expect(Http.header(api404.headers, "x-content-type-options") ?? "").toBe("nosniff");
+        expect(Http.header(api404.headers, "x-frame-options") ?? "").toBe("DENY");
 
         const api405 = WebHttp.handleRequest(ctx, Request("DELETE", "/api/v1/runs", [], b""));
         expect(api405.status).toBe(405);

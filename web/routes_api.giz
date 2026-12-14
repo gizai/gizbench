@@ -13,8 +13,7 @@ import * as Auth from "./auth.giz";
 import * as Attest from "./attest.giz";
 import * as Input from "./input.giz";
 import {
-    AppContext, AppRoute, MAX_BODY_BYTES, RENDER_CACHE_SECONDS,
-    API_CORS_ORIGIN, API_CORS_METHODS, API_CORS_HEADERS,
+    AppContext, MAX_BODY_BYTES, RENDER_CACHE_SECONDS,
     getSnapshot, bumpDataVersion, errJson, noStoreJson, cacheableJson,
     clientHash, throttle, requireAdminApi, sessionOf
 } from "./context.giz";
@@ -110,10 +109,10 @@ function handleAttestedSubmission(ctx: AppContext, request: Request, defaultSour
     }, first.updated ? Http.STATUS_OK : Http.STATUS_CREATED);
 }
 
-function cachedApiReads(cache: Server.RenderCache<AppContext>): Vec<AppRoute> {
-    return cache.routes(Server.withGzip<AppContext>([
-        Server.get<AppContext>("/summary", (ctx, _r, _p) => cacheableJson(Query.inferenceSummaryWireFrom(getSnapshot(ctx)))),
-        Server.get<AppContext>("/runs", (ctx, request, _p) => {
+function cachedApiReads(cache: Server.RenderCache<AppContext>): Server.Routes<AppContext> {
+    return Server.routes<AppContext>()
+        .get("/summary", (ctx, _r, _p) => cacheableJson(Query.inferenceSummaryWireFrom(getSnapshot(ctx))))
+        .get("/runs", (ctx, request, _p) => {
             const snap = getSnapshot(ctx);
             const q = Server.queryOf(request);
             const f = Input.filterFromQuery(q, ctx.db);
@@ -121,8 +120,8 @@ function cachedApiReads(cache: Server.RenderCache<AppContext>): Vec<AppRoute> {
             const rows = Query.filterRuns(snap, f);
             const sliced = rows.length > limit ? rows.slice(0, limit) : rows;
             return cacheableJson({ total: rows.length, count: sliced.length, runs: sliced.map(Query.runWire) });
-        }),
-        Server.get<AppContext>("/meta", (ctx, _r, _p) => {
+        })
+        .get("/meta", (ctx, _r, _p) => {
             const meta = Query.catalogMeta(getSnapshot(ctx));
             const out: MetaWire = {
                 total_runs: meta.totalRuns, verified_runs: meta.verifiedRuns,
@@ -141,36 +140,36 @@ function cachedApiReads(cache: Server.RenderCache<AppContext>): Vec<AppRoute> {
                 conditions: conditionSpecs().map((c): MetaConditionWire => ({ id: c.id, label: c.label, summary: c.summary, restricts_parity: c.restrictsParity }))
             };
             return cacheableJson(out);
-        }),
-        Server.get<AppContext>("/advisor", (ctx, request, _p) => {
+        })
+        .get("/advisor", (ctx, request, _p) => {
             const snap = getSnapshot(ctx);
             const a = Input.advisorQueryFrom(Server.queryOf(request), "");
             const cards = Query.advise(snap, a.model, a.gpu, a.vram, a.os, a.backend, a.useCase, a.track);
             return cacheableJson({ count: cards.length, recommendations: cards.map(Query.advisorCardWire) });
         })
-    ]), RENDER_CACHE_SECONDS, ["catalog"]);
+        .cached(cache, RENDER_CACHE_SECONDS, ["catalog"]);
 }
 
-function authAndSubmissionApi(): Vec<AppRoute> {
-    return Server.withGzip<AppContext>([
-        Server.get<AppContext>("/auth/me", (ctx, request, _p) => {
+function authAndSubmissionApi(): Server.Routes<AppContext> {
+    return Server.routes<AppContext>()
+        .get("/auth/me", (ctx, request, _p) => {
             const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
             if (user === undefined) { return noStoreJson({ authenticated: false }); }
             const u = user!;
             return noStoreJson({ authenticated: true, login: u.login, name: u.name, avatar_url: u.avatarUrl, admin: u.admin });
-        }),
-        Server.post<AppContext>("/auth/cli/start", (ctx, request, _p) => {
+        })
+        .post("/auth/cli/start", (ctx, request, _p) => {
             if (!throttle(ctx, request, "chl", 120, 600)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many login attempts."); }
             try {
                 const s = Auth.startCliAuth(ctx.db, ctx.auth, sys.time());
                 return noStoreJson({ device_code: s.deviceCode, user_code: s.userCode, verify_url: s.verifyUrl, expires_in: s.expiresInSec });
             } catch (why) { return errJson(Http.STATUS_INTERNAL_ERROR, why); }
-        }),
-        Server.get<AppContext>("/auth/cli/poll", (ctx, request, _p) => {
+        })
+        .get("/auth/cli/poll", (ctx, request, _p) => {
             const p = Auth.pollCliAuth(ctx.db, Server.queryOf(request).get("code"), sys.time());
             return noStoreJson({ status: p.status, token: p.token, login: p.login, name: p.name, avatar_url: p.avatarUrl });
-        }),
-        Server.post<AppContext>("/auth/github-token", (ctx, request, _p) => {
+        })
+        .post("/auth/github-token", (ctx, request, _p) => {
             if (!throttle(ctx, request, "chl", 120, 600)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many login attempts."); }
             let body: GithubTokenBody;
             try { body = Server.jsonBody<GithubTokenBody>(request, MAX_BODY_BYTES); } catch (errResp: Response) { return errResp; }
@@ -179,20 +178,20 @@ function authAndSubmissionApi(): Vec<AppRoute> {
                 const issued = Auth.issueApiToken(ctx.db, ghUser, "CLI (GitHub token)", sys.time());
                 return noStoreJson({ ok: true, token: issued.token, login: ghUser.login, name: ghUser.name, avatar_url: ghUser.avatarUrl });
             } catch (why) { return errJson(Http.STATUS_UNAUTHORIZED, why); }
-        }),
-        Server.post<AppContext>("/auth/revoke", (ctx, request, _p) => {
+        })
+        .post("/auth/revoke", (ctx, request, _p) => {
             return noStoreJson({ ok: Auth.revokeRawToken(ctx.db, Http.bearer(request)) });
-        }),
-        Server.post<AppContext>("/challenge", (ctx, request, _p) => {
+        })
+        .post("/challenge", (ctx, request, _p) => {
             if (!throttle(ctx, request, "chl", 120, 600)) {
                 return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many challenge requests. Try again shortly.");
             }
             try { return noStoreJson(Attest.challengeWire(Attest.issueChallenge(ctx.auth.secret, sys.time()))); }
             catch (why) { return errJson(Http.STATUS_INTERNAL_ERROR, why); }
-        }),
-        Server.post<AppContext>("/ingest/monitor", (ctx, request, _p) => handleAttestedSubmission(ctx, request, "monitor")),
-        Server.post<AppContext>("/runs", (ctx, request, _p) => handleAttestedSubmission(ctx, request, "cli")),
-        Server.get<AppContext>("/runs/{id}", (ctx, request, params) => {
+        })
+        .post("/ingest/monitor", (ctx, request, _p) => handleAttestedSubmission(ctx, request, "monitor"))
+        .post("/runs", (ctx, request, _p) => handleAttestedSubmission(ctx, request, "cli"))
+        .get("/runs/{id}", (ctx, request, params) => {
             const runId = params.get("id");
             const s = sessionOf(ctx, request);
             const snap = getSnapshot(ctx);
@@ -202,19 +201,18 @@ function authAndSubmissionApi(): Vec<AppRoute> {
                 }
             }
             return errJson(Http.STATUS_NOT_FOUND, "Benchmark run not found.");
-        })
-    ]);
+        });
 }
 
-function adminApiRoutes(): Vec<AppRoute> {
-    return Server.withGzip<AppContext>(requireAdminApi([
-        Server.get<AppContext>("/admin/catalog", (ctx, request, _p) => {
+function adminApiRoutes(): Server.Routes<AppContext> {
+    return Server.routes<AppContext>()
+        .get("/admin/catalog", (ctx, request, _p) => {
             const q = Server.queryOf(request);
             const includeAll = q.get("all") === "1" || q.get("all") === "true";
             try { return noStoreJson(Store.exportCatalogWire(ctx.db, includeAll)); }
             catch (why) { return errJson(Http.STATUS_INTERNAL_ERROR, why); }
-        }),
-        Server.post<AppContext>("/admin/catalog", (ctx, request, _p) => {
+        })
+        .post("/admin/catalog", (ctx, request, _p) => {
             if (request.body.length > 1048576) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Catalog payload too large (max 1 MiB)."); }
             const parsed = JsonMod.parse(string(request.body)).maybe();
             if (parsed === undefined || !parsed!.isObject()) { return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON object."); }
@@ -226,8 +224,8 @@ function adminApiRoutes(): Vec<AppRoute> {
                     runs_created: r.runsCreated, runs_updated: r.runsUpdated, runs_removed: r.runsRemoved
                 });
             } catch (why) { return errJson(Http.STATUS_BAD_REQUEST, why); }
-        }),
-        Server.post<AppContext>("/runs/{id}/moderate", (ctx, request, params) => {
+        })
+        .post("/runs/{id}/moderate", (ctx, request, params) => {
             const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
             const moderator = user !== undefined ? `@${user!.login}` : "bearer-admin";
             let body: ModerateBody;
@@ -237,8 +235,8 @@ function adminApiRoutes(): Vec<AppRoute> {
                 bumpDataVersion(ctx);
                 return noStoreJson({ ok: true, id: updated.id, status: updated.status, moderation_note: updated.moderationNote });
             } catch (why) { return errJson(Http.STATUS_BAD_REQUEST, why); }
-        }),
-        Server.post<AppContext>("/ingest", (ctx, request, _p) => {
+        })
+        .post("/ingest", (ctx, request, _p) => {
             if (request.body.length > 262144) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Payload too large."); }
             const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
             const parsed = JsonMod.parse(string(request.body)).maybe();
@@ -255,12 +253,12 @@ function adminApiRoutes(): Vec<AppRoute> {
             bumpDataVersion(ctx);
             return noStoreJson({ ok: true, ingested: ids.length, ids }, Http.STATUS_CREATED);
         })
-    ]));
+        .before(requireAdminApi);
 }
 
-export function apiRoutes(cache: Server.RenderCache<AppContext>): Vec<AppRoute> {
-    const sameOriginApi = Server.protectOrigin<AppContext>([
-        Server.post<AppContext>("/runs/{id}/flag", (ctx, request, params) => {
+export function apiRoutes(cache: Server.RenderCache<AppContext>): Server.Routes<AppContext> {
+    const sameOriginApi = Server.routes<AppContext>()
+        .post("/runs/{id}/flag", (ctx, request, params) => {
             if (!throttle(ctx, request, "flg", 30, 150)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many reports. Try again later."); }
             let body: FlagBody;
             try { body = Server.jsonBody<FlagBody>(request, MAX_BODY_BYTES); } catch (errResp: Response) { return errResp; }
@@ -270,12 +268,10 @@ export function apiRoutes(cache: Server.RenderCache<AppContext>): Vec<AppRoute> 
                 return noStoreJson({ ok: true, flag_count: res.flagCount, status: res.status });
             } catch (why) { return errJson(Http.STATUS_BAD_REQUEST, why); }
         })
-    ]);
-    return Server.withCors<AppContext>(
-        Server.group<AppContext>(
-            "/api/v1",
-            cachedApiReads(cache).concat(authAndSubmissionApi()).concat(sameOriginApi).concat(adminApiRoutes())
-        ),
-        API_CORS_ORIGIN, API_CORS_METHODS, API_CORS_HEADERS
-    );
+        .protectOrigin();
+    return cachedApiReads(cache)
+        .merge(authAndSubmissionApi())
+        .merge(sameOriginApi)
+        .merge(adminApiRoutes())
+        .cors({ origin: "*", methods: "GET, POST, OPTIONS", headers: "content-type, authorization" });
 }
