@@ -133,12 +133,12 @@ import * as Explorer from "./explorer.ghtml";
 
                     <div class="b-adv-facts">
                         <span><strong>Fastest TTFT:</strong> {c.bestTtftMs > 0 ? string(c.bestTtftMs) + " ms" : "—"}</span>
-                        <span if={c.bestTokPerWX10 > 0}><strong>Best Eff:</strong> {fmtTokPerW(c.bestTokPerWX10)}</span>
                         <span><strong>Min VRAM:</strong> {fmtMib(c.minVramMib)}</span>
-                        <span><strong>License:</strong> {c.engine.license !== "" ? c.engine.license : "—"}</span>
+                        <span><strong>Best Eff:</strong> {c.bestTokPerWX10 > 0 ? fmtTokPerW(c.bestTokPerWX10) : "—"}</span>
+                        <span class="b-adv-license" title={c.engine.license !== "" ? c.engine.license : "—"}><strong>License:</strong> {c.engine.license !== "" ? c.engine.license : "—"}</span>
                     </div>
 
-                    <div if={c.pros.length > 0 || c.cons.length > 0}>{Explorer.tradeoffs(c.pros, c.cons)}</div>
+                    <div if={c.pros.length > 0 || c.cons.length > 0} class="b-adv-tradeoffs">{Explorer.tradeoffs(c.pros, c.cons)}</div>
 
                     <div if={c.bestCommand !== ""} class="b-adv-cmd">
                         <div class="ui-code"><div class="bar"><span>command</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{c.bestCommand}</code></pre></div>
