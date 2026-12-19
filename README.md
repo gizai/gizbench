@@ -1,6 +1,6 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/vok-logo-dark.svg">
-  <img src="docs/images/vok-logo-light.svg" alt="Vok" width="220">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/vokbench-logo-dark.svg">
+  <img src="docs/images/vokbench-logo-light.svg" alt="VokBench" width="320">
 </picture>
 
 # VokBench

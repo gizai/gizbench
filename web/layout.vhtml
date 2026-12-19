@@ -26,8 +26,8 @@ function formatStars(n: i64): string {
         <div class="gb-nav-in">
             <div class="gb-nav-top">
                 <a class="gb-brand" href="/" aria-label="VokBench Home">
-                    <img class="gb-logo-img gb-logo-light" src="/assets/logo-light.svg" alt="VokBench" width="124" height="22"/>
-                    <img class="gb-logo-img gb-logo-dark" src="/assets/logo-dark.svg" alt="VokBench" width="124" height="22"/>
+                    <img class="gb-logo-img gb-logo-light" src="/assets/logo-light.svg" alt="VokBench" width="148" height="22"/>
+                    <img class="gb-logo-img gb-logo-dark" src="/assets/logo-dark.svg" alt="VokBench" width="148" height="22"/>
                 </a>
                 <div class="gb-nav-right">
                     <a class="gb-star-badge" href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener" aria-label="Star vok-sh/vokbench on GitHub" title="Star vok-sh/vokbench on GitHub">
