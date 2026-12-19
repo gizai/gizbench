@@ -75,7 +75,7 @@ import {
         <section class="card b-section">
             <div class="card-in">
                 <h3>Comparability Tracks &amp; Engine Taxonomy</h3>
-                <p class="hint">Inspired by MLPerf Inference divisions, VokBench separates measurement methodologies and engine lineage symmetrically across every vendor — including first-party VokCloud runs:</p>
+                <p class="hint">Inspired by MLPerf Inference divisions, VokBench separates measurement methodologies and engine lineage symmetrically across every vendor — including first-party Vok runs:</p>
                 <div class="scrollx">
                     <table class="b-table b-table-plain">
                         <thead><tr><th>Track</th><th>Filter Value</th><th>Definition</th></tr></thead>
@@ -164,7 +164,7 @@ import {
                             <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/summary" data-hard="">/api/v1/summary</a></td><td>Best result per hardware, model, and engine.</td></tr>
                             <tr><td class="mono">POST</td><td class="mono">/api/v1/challenge</td><td>Issue a fresh single-use HMAC-signed challenge for official-tool attestation.</td></tr>
                             <tr><td class="mono">POST</td><td class="mono">/api/v1/runs</td><td>Submit an attested CLI batch (GitHub <code>Bearer gb_*</code> token + live challenge proof).</td></tr>
-                            <tr><td class="mono">POST</td><td class="mono">/api/v1/ingest/monitor</td><td>Submit an attested VokCloud <code>/monitor</code> run (GitHub auth + live challenge proof).</td></tr>
+                            <tr><td class="mono">POST</td><td class="mono">/api/v1/ingest/monitor</td><td>Submit an attested Vok <code>/monitor</code> run (GitHub auth + live challenge proof).</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -184,7 +184,7 @@ import {
                 <div>
                     <p class="b-eyebrow">GitHub-Authenticated · Challenge-Attested Submissions</p>
                     <h1>Submit Benchmarks via Official Tools</h1>
-                    <p class="b-lede">To keep the leaderboard trustworthy there is no manual number entry. Sign in with GitHub and submit live, server-attested runs with the <code>vokbench</code> CLI (any engine) or VokCloud <code>/monitor</code>.</p>
+                    <p class="b-lede">To keep the leaderboard trustworthy there is no manual number entry. Sign in with GitHub and submit live, server-attested runs with the <code>vokbench</code> CLI (any engine) or Vok <code>/monitor</code>.</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="btn" href="/methodology">How Runs Are Verified</a>
@@ -198,7 +198,7 @@ import {
         <div if={freshToken !== ""} class="callout good" role="status">
             <p><strong>Personal CLI token created — copy it now (it will not be shown again):</strong></p>
             <div class="ui-code"><div class="bar"><span>token</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{freshToken}</code></pre></div>
-            <p class="small muted">Use with <code>export VOKBENCH_TOKEN=&lt;token&gt;</code> or paste into VokCloud <code>/monitor</code>.</p>
+            <p class="small muted">Use with <code>export VOKBENCH_TOKEN=&lt;token&gt;</code> or paste into Vok <code>/monitor</code>.</p>
         </div>
 
         <div class="b-submit-layout">
@@ -258,7 +258,7 @@ import {
                         <p class="hint"><code>vokbench</code> auto-discovers engine, version, model, quantization, KV format, slots, GPU/CPU hardware, and live power draw. Add <code>--suite full</code> for C=1…32 plus 2K/16K cold/warm prefill.</p>
                         <div class="b-engine-grid">
                             <div class="b-engine-box">
-                                <h4><a class="b-cell-link" href="/engines/vokcloud">VokCloud</a></h4>
+                                <h4><a class="b-cell-link" href="/engines/vok">Vok</a></h4>
                                 <p>Auto-reads <code>/monitor/data</code> (version, KV bits, drafter, VRAM) — or use 1-click Submit inside <code>/monitor</code>.</p>
                                 <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench run --url http://127.0.0.1:8000 --submit"}</code></pre></div>
                             </div>
@@ -347,7 +347,7 @@ import {
     </section>
 </template>
 
-<!-- VokCloud /monitor GitHub Token Handoff Page (/auth/monitor-token) -->
+<!-- Vok /monitor GitHub Token Handoff Page (/auth/monitor-token) -->
 <template fn="monitorTokenPage(user: Option<User>, isAdmin: bool, issuedToken: string, login: string, targetOrigin: string, rejectedOrigin: bool)" export>
     {Layout.chrome("submit", user, isAdmin, monitorTokenBody(user, issuedToken, login, targetOrigin, rejectedOrigin))}
 </template>
@@ -355,7 +355,7 @@ import {
 <template fn="monitorTokenBody(user: Option<User>, issuedToken: string, login: string, targetOrigin: string, rejectedOrigin: bool)">
     <section class="card b-auth-card">
         <div class="card-in">
-            <p class="b-eyebrow">VokCloud /monitor Connection</p>
+            <p class="b-eyebrow">Vok /monitor Connection</p>
             <h1 class="b-auth-h1">Connect /monitor to VokBench</h1>
             <div if={rejectedOrigin} class="callout warn" role="alert">
                 <p><strong>Automatic token handoff blocked:</strong> only local loopback origins (<code>127.0.0.1</code>, <code>localhost</code>, <code>[::1]</code>) or <code>vok.sh</code> can receive tokens via popup messaging. You can still copy the token manually below.</p>
@@ -363,14 +363,14 @@ import {
             <div if={issuedToken !== ""}>
                 <div class="callout good">
                     <p if={targetOrigin !== ""}><strong>Connected as {"@" + login}!</strong> Sending token strictly to <code>{targetOrigin}</code>…</p>
-                    <p if={targetOrigin === ""}><strong>Token created as {"@" + login}!</strong> Copy this token into your VokCloud <code>/monitor</code> tab:</p>
+                    <p if={targetOrigin === ""}><strong>Token created as {"@" + login}!</strong> Copy this token into your Vok <code>/monitor</code> tab:</p>
                 </div>
                 <p if={targetOrigin !== ""} class="hint">If the window did not close automatically, copy this token into <code>/monitor</code>:</p>
                 <div class="ui-code"><div class="bar"><span>token</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code id="monitor-issued-token">{issuedToken}</code></pre></div>
             </div>
             <div if={issuedToken === "" && user !== undefined}>
-                <p if={targetOrigin !== ""} class="hint">Allow <code>{targetOrigin}</code> (your local VokCloud <code>/monitor</code>) to submit live challenge-attested benchmarks under your GitHub identity <strong>{"@" + user!.login}</strong>?</p>
-                <p if={targetOrigin === ""} class="hint">Create a personal VokBench token for VokCloud <code>/monitor</code> under your GitHub identity <strong>{"@" + user!.login}</strong>? (No automatic popup handoff will run without a verified local origin.)</p>
+                <p if={targetOrigin !== ""} class="hint">Allow <code>{targetOrigin}</code> (your local Vok <code>/monitor</code>) to submit live challenge-attested benchmarks under your GitHub identity <strong>{"@" + user!.login}</strong>?</p>
+                <p if={targetOrigin === ""} class="hint">Create a personal VokBench token for Vok <code>/monitor</code> under your GitHub identity <strong>{"@" + user!.login}</strong>? (No automatic popup handoff will run without a verified local origin.)</p>
                 <form method="post" action="/auth/monitor-token" data-hard="">
                     <input if={targetOrigin !== ""} type="hidden" name="origin" value={targetOrigin}/>
                     <div class="b-submit-actions">

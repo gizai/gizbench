@@ -536,12 +536,12 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         expect(paretoHtml.includes("Pareto Frontier Points")).toBe(true);
 
         // Symmetric flag + VRAM physics disclosure:
-        // - VokCloud RTX PRO 6000 (96 GB, 100% VRAM resident) gets text-only ONLY (NO ram-offload).
-        // - VokCloud RTX 5090 (32 GB running 180B Qwen3.8-Flash-Next) gets text-only AND ram-offload automatically!
+        // - Vok RTX PRO 6000 (96 GB, 100% VRAM resident) gets text-only ONLY (NO ram-offload).
+        // - Vok RTX 5090 (32 GB running 180B Qwen3.8-Flash-Next) gets text-only AND ram-offload automatically!
         // - Basalt RTX 5090 (cur-ba-q38fn-5090-json) gets BOTH in-process AND ram-offload!
         // - DFlash 2 runs symmetrically get ext-drafter across all engines!
         const noVisPro = Store.submit(ctx.db, {
-            modelName: "Qwen3.8-Flash-Next", modelHfRepo: "", engineName: "VokCloud", engineVersion: "test-1",
+            modelName: "Qwen3.8-Flash-Next", modelHfRepo: "", engineName: "Vok", engineVersion: "test-1",
             quant: "NVFP4", kvFormat: "Q8", draftMethod: "MTP", os: "Linux", osVersion: "", backend: "CUDA",
             gpuVendor: "NVIDIA", gpuModel: "NVIDIA RTX PRO 6000 Blackwell Server Edition", gpuArch: "sm_120",
             gpuCount: 1, vramPerGpuMib: 97887, cpuModel: "", hostRamMib: 0, topology: "",
@@ -556,7 +556,7 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         expect(noVisPro.run.conditions.includes("ram-offload")).toBe(false);
 
         const noVis5090 = Store.submit(ctx.db, {
-            modelName: "Qwen3.8-Flash-Next", modelHfRepo: "", engineName: "VokCloud", engineVersion: "test-1",
+            modelName: "Qwen3.8-Flash-Next", modelHfRepo: "", engineName: "Vok", engineVersion: "test-1",
             quant: "NVFP4", kvFormat: "Q4", draftMethod: "none", os: "Linux", osVersion: "", backend: "CUDA",
             gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5090", gpuArch: "sm_120",
             gpuCount: 1, vramPerGpuMib: 32607, cpuModel: "", hostRamMib: 0, topology: "",
@@ -595,7 +595,7 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         expect(eng.includes("href=\"/engines/llama.cpp?sort=solo\"")).toBe(true);
         const gpu = string(WebHttp.handleRequest(ctx, Request("GET", "/gpus/nvidia-geforce-rtx-5090", [], b"")).body);
         expect(gpu.includes("NVIDIA GeForce RTX 5090")).toBe(true);
-        expect(gpu.includes("href=\"/engines/vokcloud\"")).toBe(true);
+        expect(gpu.includes("href=\"/engines/vok\"")).toBe(true);
 
         // Unknown entities and retired paths answer 404.
         for (const p of ["/models/no-such-model", "/gpus/no-such-gpu", "/users/nobody", "/cli", "/benchmarks", "/u/alice", "/api/benchmarks", "/api/inference/benchmarks"]) {
@@ -670,7 +670,7 @@ test("CSRF origin/fetch-site guard, POST-only logout, chunk_count check, and mon
         // 4. rename: keep (monitor tool id). tool:"gizstack-monitor" cannot bypass JSON/NIAH gates to earn exactPass=1.
         const chMon = JsonMod.parseBytes(WebHttp.handleRequest(ctx, Request("POST", "/api/v1/challenge", [Header("authorization", bearer)], b"")).body)!;
         const aM = chMon.field("arith_a").integerOr(0) * chMon.field("arith_b").integerOr(0) + chMon.field("arith_c").integerOr(0);
-        const monBody = `{"attestation":{"tool":"gizstack-monitor","version":"0.2.9","challenge_token":${JSON.stringify(chMon.field("token").text())},"gate_answers":{"arithmetic":"${aM}","json":"","niah":""}},"model":"Qwen4-35B-A3B","engine":"VokCloud","engine_version":"0.2.9","quant":"NVFP4","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":50,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
+        const monBody = `{"attestation":{"tool":"gizstack-monitor","version":"0.2.9","challenge_token":${JSON.stringify(chMon.field("token").text())},"gate_answers":{"arithmetic":"${aM}","json":"","niah":""}},"model":"Qwen4-35B-A3B","engine":"Vok","engine_version":"0.2.9","quant":"NVFP4","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":50,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
         const monRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", [Header("authorization", bearer)], utf8(monBody)));
         expect(monRes.status).toBe(201);
         const monDoc = JsonMod.parseBytes(monRes.body)!;

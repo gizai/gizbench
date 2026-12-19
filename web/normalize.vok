@@ -113,7 +113,7 @@ export function canonicalVendor(rawVendor: string, gpuModel: string, backend: st
 
 export function canonicalEngineSlug(raw: string, db: Option<Data.Db> = undefined): string {
     const trimmed = raw.trim();
-    if (trimmed === "") { return "vokcloud"; }
+    if (trimmed === "") { return "vok"; }
     const lo = trimmed.toLowerCase();
     for (const spec of engineSpecs()) {
         if (lo === spec.slug || lo === spec.name.toLowerCase()) { return spec.slug; }

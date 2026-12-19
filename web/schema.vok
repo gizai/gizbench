@@ -7,7 +7,7 @@ import {Table, Key, Index, Column} from "@vok/model/model";
 export const VERSION = "0.2.0";
 export const USER_AGENT = "vokbench/0.2.0";
 export const MAX_SLOTS: i64 = 1024;
-export const SEED_VERSION = "2026-12-14-practical-standard-5";
+export const SEED_VERSION = "2026-12-19-vok-engine-1";
 
 export function trimTrailingSlash(url: string): string {
     let out = url.trim();

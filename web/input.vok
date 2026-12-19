@@ -49,7 +49,7 @@ export function hasQueryKey(q: Http.Params, key: string): bool {
     return false;
 }
 
-/** Validates an explicit `postMessage` targetOrigin for VokCloud `/monitor` token handoff.
+/** Validates an explicit `postMessage` targetOrigin for Vok `/monitor` token handoff.
  *  Allows ONLY loopback hosts (`127.0.0.1`, `localhost`, `[::1]` with optional numeric port),
  *  `https://vok.sh`, or the server's own origin — rejecting wildcards, paths, userinfo,
  *  subdomain spoofs (`127.0.0.1.evil.com`), and arbitrary third-party origins. */
@@ -249,7 +249,7 @@ export function submitInputFromJson(
     return {
         modelName: pickText("model"),
         modelHfRepo: pickText("hf_repo"),
-        engineName: pickText("engine") !== "" ? pickText("engine") : "VokCloud",
+        engineName: pickText("engine") !== "" ? pickText("engine") : "Vok",
         engineVersion: pickText("engine_version"),
         quant: pickText("quant") !== "" ? pickText("quant") : (defaultSource === "monitor" ? "NVFP4" : "Unknown"),
         kvFormat: pickText("kv_format") !== "" ? pickText("kv_format") : "auto",

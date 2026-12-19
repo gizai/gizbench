@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Cross-engine OpenAI-compatible HTTP/HTTPS streaming SSE benchmark runner.
-// Auto-discovers VokCloud, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt, Strata, ExLlamaV2, and TensorRT-LLM,
+// Auto-discovers Vok, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt, Strata, ExLlamaV2, and TensorRT-LLM,
 // measures TTFT, solo & concurrent decode tok/s, cold & warm prefill tok/s, GPU watts & tok/s/W,
 // and executes live challenge-attested correctness gates.
 import * as Http from "vok/http";
@@ -597,7 +597,7 @@ function runWorkload(opts: RunOptions, model: string, spec: WorkloadSpec, fallba
     };
 }
 
-/** HW with the GPUs the server reports (VokCloud's /monitor/data names its own cards): the probe reads the machine
+/** HW with the GPUs the server reports (Vok's /monitor/data names its own cards): the probe reads the machine
  * vokbench runs on, so a run against another machine's server (an ssh tunnel, a LAN box) named this machine's GPU. */
 function servedHardware(hw: Probe.HardwareProfile, doc: Json): Probe.HardwareProfile {
     const gpus = doc.field("gpus").list();

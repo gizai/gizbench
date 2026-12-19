@@ -103,7 +103,7 @@ export function computeGrid(totalSlots: i64): { cols: i64; rows: i64; } {
 
 function emptyState(): StudioState {
     return {
-        model: "", engine: "VokCloud", engineVersion: "", quant: "", kvFormat: "", draftMethod: "",
+        model: "", engine: "Vok", engineVersion: "", quant: "", kvFormat: "", draftMethod: "",
         gpuModel: "", gpuCount: 1, vramTotalMib: 0, vramUsedMib: 0, watts: 0, kvPos: 0,
         command: "", promptSet: "systems", noThinking: false,
         workloadId: "", workloadLabel: "", totalSlots: 1, maxTokens: 0, promptPreview: "",

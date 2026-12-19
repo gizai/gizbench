@@ -120,9 +120,11 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
     try {
         const applied = db.from<BenchMeta>().filter((it) => it.key === "seed_version").first();
         if (applied === undefined || applied!.value !== SEED_VERSION) {
-            // Migrate legacy gizinfer engine slug to vokcloud (brand unification) and retire pre-separation FlashSpec-under-vLLM IDs. // rename: keep (legacy key)
-            void(db.from<BenchRun>().filter((it) => it.engineSlug === "gizinfer").update(() => ({ engineSlug: "vokcloud" })));
-            void(db.from<BenchEngine>().filter((it) => it.slug === "gizinfer").remove());
+            // Move the engine's former slugs to vok and retire pre-separation FlashSpec-under-vLLM IDs.
+            for (const former of ["gizinfer", "gizstack", "vokcloud"]) { // rename: keep (stored slugs)
+                void(db.from<BenchRun>().filter((it) => it.engineSlug === former).update(() => ({ engineSlug: "vok" })));
+                void(db.from<BenchEngine>().filter((it) => it.slug === former).remove());
+            }
             for (const oldFsId of [
                 "cur-vl-q38fn-pro6000-flashspec-c1", "cur-vl-q38fn-pro6000-flashspec-c16",
                 "cur-vl-q38fn-pro6000-flashspec-c32", "cur-vl-q38fn-pro6000-flashspec-c64"
@@ -178,7 +180,7 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
     const modelSlug = cleanText(r.field("model_slug").text(), 72) !== ""
         ? cleanText(r.field("model_slug").text(), 72)
         : canonicalModelSlug(modelRaw);
-    const engineName = cleanText(r.field("engine").text() !== "" ? r.field("engine").text() : "VokCloud", 60);
+    const engineName = cleanText(r.field("engine").text() !== "" ? r.field("engine").text() : "Vok", 60);
     const engineSlug = cleanText(r.field("engine_slug").text(), 72) !== ""
         ? cleanText(r.field("engine_slug").text(), 72)
         : canonicalEngineSlug(engineName);
@@ -382,7 +384,7 @@ function isStatisticalOutlier(
  * a different `engine_version` is stored as a separate version row. */
 export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bool): SubmitResult throws string {
     const modelName = cleanText(raw.modelName, 120);
-    const engineName = cleanText(raw.engineName === "" ? "VokCloud" : raw.engineName, 60);
+    const engineName = cleanText(raw.engineName === "" ? "Vok" : raw.engineName, 60);
     const gpuModel = cleanText(raw.gpuModel, 96);
     if (modelName === "" || gpuModel === "" || engineName === "") {
         throw "Model, engine, and GPU model are required.";

@@ -1,17 +1,18 @@
 [
   {
-    "slug": "vokcloud",
-    "name": "VokCloud",
+    "slug": "vok",
+    "name": "Vok",
     "aliases": [
+      "vokcloud",
+      "gizstack",
       "gizinfer",
-      "vok",
       "giz",
       "@vok/llm"
     ],
     "model_hints": [],
     "license": "Free binary (Apache-2.0 CLI & VokHW)",
     "website": "https://vok.sh/inference",
-    "runtime_stack": "Single static giz binary + .so plugins (0 Python)",
+    "runtime_stack": "Single static vok binary + .so plugins (0 Python)",
     "backends": "CUDA,ROCm/HIP,Metal,CPU",
     "os_list": "Linux,Windows,macOS",
     "pros": "Single static CLI with zero Python or CUDA toolkit setup and built-in /monitor + OpenAI/Anthropic/MCP API\nNative NVFP4, OCP MXFP4, Q2, DFlash 2 + Wide-64 lossless speculative decoding, and high-concurrency batching\nAutomatic LFU VRAM + pinned RAM expert tiering for 8–16 GB GPUs",

@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/vok-logo-dark.svg">
+  <img src="docs/images/vok-logo-light.svg" alt="Vok" width="220">
+</picture>
+
 # VokBench
 
 **VokBench is an open-source, cross-engine local LLM benchmark runner, hardware probe, correctness verifier, and public leaderboard**, live at [bench.vok.sh](https://bench.vok.sh).
@@ -6,7 +11,7 @@ Written end-to-end in [Vok](https://github.com/vok-sh/vok) (Apache-2.0) as a sin
 
 ## Features
 
-- **Cross-Engine CLI Runner (`vokbench run`)**: Auto-discovers engine, version, model, quantization, KV cache, drafter, slots, context, and VRAM across **VokCloud**, **llama.cpp**, **Ollama**, **vLLM**, **SGLang**, **MLX**, **Basalt**, **seppia**, **PolyStrata**, **RustingStrata**, **Strata**, **ExLlamaV2/V3**, **TensorFold**, **Infernix**, and **TensorRT-LLM**, then runs standardized OpenAI SSE workloads (`suite-v1`: `quick`, `full`, or auto-scaling `swarm` up to `1,024` concurrent agents) with automatic `stream_options` fallback, live `/monitor/data` sampling, and TTFT/duration percentiles.
+- **Cross-Engine CLI Runner (`vokbench run`)**: Auto-discovers engine, version, model, quantization, KV cache, drafter, slots, context, and VRAM across **Vok**, **llama.cpp**, **Ollama**, **vLLM**, **SGLang**, **MLX**, **Basalt**, **seppia**, **PolyStrata**, **RustingStrata**, **Strata**, **ExLlamaV2/V3**, **TensorFold**, **Infernix**, and **TensorRT-LLM**, then runs standardized OpenAI SSE workloads (`suite-v1`: `quick`, `full`, or auto-scaling `swarm` up to `1,024` concurrent agents) with automatic `stream_options` fallback, live `/monitor/data` sampling, and TTFT/duration percentiles.
 - **Native Live Studio, 1.0× Real-Time Video & Thumbnails (`--ui`, `--record`, `--thumb`)**: Zero-dependency live adaptive browser dashboard (auto-scales grid layout from `1×1` to `32×32` for any concurrency), 1.0× real-time 1080p H.264 MP4 recording via Chrome CDP + `ffmpeg`, and 1280×720 publication thumbnails rendered directly from verified run metrics.
 - **Attested Official-Tool Submissions**: No manual raw-number web form. Every submission to the public leaderboard requires **GitHub authentication** (`read:user`, zero repository access) and a **4-layer live challenge attestation** (`POST /api/v1/challenge` single-use HMAC nonce, server wall-clock elapsed check, dynamic arithmetic/JSON/NIAH correctness gates, and SSE telemetry coherence), paired with **3× outlier auto-quarantine** and moderation review.
 - **Automatic Config Deduplication & Version History**: Re-running the same configuration on the same `engine_version` updates the existing row in place (slot-key upsert). Upgrading to a new `engine_version` creates a distinct row, while the default leaderboard shows the latest version per config with an optional `"Show older versions"` view.
@@ -72,7 +77,7 @@ vok build --release main.vok -o vokbench
 # with live 1.0x real-time 1080p MP4 recording + 1280x720 thumbnail in one command
 ./vokbench run --url http://127.0.0.1:8000 --suite swarm --record demo.mp4 --thumb thumb.png --out report.json --md
 
-# Works out of the box with Ollama, llama.cpp, vLLM, SGLang, MLX, VokCloud, etc.
+# Works out of the box with Ollama, llama.cpp, vLLM, SGLang, MLX, Vok, etc.
 ./vokbench run --url http://127.0.0.1:11434 --suite quick --submit
 ```
 

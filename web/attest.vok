@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Live challenge-response telemetry verification for VokBench tools (`vokbench` CLI & VokCloud `/monitor`).
+// Live challenge-response telemetry verification for VokBench tools (`vokbench` CLI & Vok `/monitor`).
 // Deters low-effort scripting, replay, and inconsistent numbers via 4 automated server checks
 // (paired with 3x outlier quarantine and curator moderation — note that a malicious local client still owns its own host):
 //   1. HMAC-SHA256 signed, single-use, time-bounded server challenge (`POST /api/v1/challenge`, replay blocked in SQLite)
@@ -241,7 +241,7 @@ export function verifyAndConsume(
     allowFastTest: bool = false
 ): VerifiedAttestation throws string {
     if (!attestJson.isObject()) {
-        throw "Official tool attestation is required. Run `vokbench run --url <server> --submit` or submit from VokCloud /monitor.";
+        throw "Official tool attestation is required. Run `vokbench run --url <server> --submit` or submit from Vok /monitor.";
     }
     const token = attestJson.field("challenge_token").text().trim();
     const clientTool = attestJson.field("tool").text().trim().toLowerCase();
@@ -249,9 +249,9 @@ export function verifyAndConsume(
     if (token === "") {
         throw "Missing server challenge_token. Obtain a fresh challenge from POST /api/v1/challenge before running the benchmark.";
     }
-    // rename: keep (tool ids that the VokCloud /monitor client sends)
+    // rename: keep (tool ids that the Vok /monitor client sends)
     if (clientTool !== "vokbench-cli" && clientTool !== "gizstack-monitor" && clientTool !== "gizinfer-monitor") {
-        throw "Unrecognized attestation client tool. Use the official vokbench CLI or VokCloud /monitor.";
+        throw "Unrecognized attestation client tool. Use the official vokbench CLI or Vok /monitor.";
     }
     const verified = Security.verifyClaims<ChallengeClaims>(challengeKey(secret), token);
     if (verified === undefined) {

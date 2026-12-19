@@ -3,7 +3,7 @@
 
 // Multi-engine auto-discovery adapters for local & remote LLM inference servers.
 // Queries engine-native metadata endpoints cleanly so developers can run `vokbench run --url ...` with zero extra flags:
-//   - VokCloud (/monitor/data)
+//   - Vok (/monitor/data)
 //   - RustingStrata (/health)
 //   - llama.cpp / llama-server (/props)
 //   - Ollama (/api/version, /api/ps, /api/show)
@@ -129,7 +129,7 @@ export function discoverTarget(baseUrl: string, apiKey: string, requested: strin
         }
     }
 
-    const vokCloudName = engineDisplayName("vokcloud");
+    const vokName = engineDisplayName("vok");
     const rustingStrataName = engineDisplayName("rustingstrata");
     const strataName = engineDisplayName("strata");
     const llamaCppName = engineDisplayName("llama.cpp");
@@ -137,8 +137,8 @@ export function discoverTarget(baseUrl: string, apiKey: string, requested: strin
     const vllmName = engineDisplayName("vllm");
     const sglangName = engineDisplayName("sglang");
 
-    // 2. VokCloud native /monitor/data
-    if (out.engine === "" || out.engine === vokCloudName) {
+    // 2. Vok native /monitor/data
+    if (out.engine === "" || out.engine === vokName) {
         const j = snapshot ?? monitor(baseUrl, apiKey);
         if (j.isObject()) {
             const selected = modelRow(j.field("models").list(), requested !== "" ? requested : out.model);
@@ -147,7 +147,7 @@ export function discoverTarget(baseUrl: string, apiKey: string, requested: strin
             const hasGiFields = j.get("slots") !== undefined || j.get("kv_capacity") !== undefined
                 || j.get("vram_used_mb") !== undefined || j.get("models") !== undefined || mdl !== "";
             if (hasGiFields) {
-                out.engine = vokCloudName;
+                out.engine = vokName;
                 if (out.model === "" && mdl !== "") { out.model = mdl; }
                 const ver = j.field("version").text().trim();
                 const rev = j.field("commit").text().trim();
@@ -158,7 +158,7 @@ export function discoverTarget(baseUrl: string, apiKey: string, requested: strin
                 if (kvFmt !== "") { out.kvFormat = kvFmt; }
                 else if (kvBits > 0) { out.kvFormat = `Q${kvBits}`; }
                 const draft = j.field("draft_method").text().trim();
-                // VokCloud names each model's draft mode (DFlash 2, MTP, Self-Spec, AR) in its "models" rows.
+                // Vok names each model's draft mode (DFlash 2, MTP, Self-Spec, AR) in its "models" rows.
                 const mode = selected.field("draft_mode").text().trim();
                 if (draft !== "") { out.draftMethod = draft; }
                 else if (j.field("drafter").text().trim() !== "") { out.draftMethod = j.field("drafter").text().trim(); }

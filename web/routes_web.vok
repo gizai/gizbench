@@ -79,8 +79,8 @@ function indexRoute(kind: string): AppHandler {
 function entityRoute(kind: string): AppHandler {
     return (ctx, request, params) => {
         const key = params.get("key");
-        if (kind === "engine" && key.toLowerCase() === "gizinfer") { // rename: keep (legacy engine link)
-            return Http.redirect(Http.STATUS_MOVED_PERMANENTLY, "/engines/vokcloud");
+        if (kind === "engine" && ["gizinfer", "gizstack", "vokcloud"].includes(key.toLowerCase())) { // rename: keep (former engine links)
+            return Http.redirect(Http.STATUS_MOVED_PERMANENTLY, "/engines/vok");
         }
         return explorerPage(ctx, request, kind, key);
     };
@@ -184,7 +184,7 @@ function dynamicWebRoutes(): Server.Routes<AppContext> {
         })
         .post("/submit", (_c, _r, _p) => Http.text(
             Http.STATUS_METHOD_NOT_ALLOWED,
-            "Manual web form submission is disabled. Sign in with GitHub and submit via `vokbench run --url <server> --submit` or VokCloud /monitor."
+            "Manual web form submission is disabled. Sign in with GitHub and submit via `vokbench run --url <server> --submit` or Vok /monitor."
         ))
         .get("/moderate", (ctx, request, _p) => {
             const s = sessionOf(ctx, request);
@@ -231,7 +231,7 @@ function protectedWebPosts(): Server.Routes<AppContext> {
                 return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode(nextPath)}`);
             }
             try {
-                const issued = Auth.issueApiToken(ctx.db, s.user!, "VokCloud /monitor", sys.time());
+                const issued = Auth.issueApiToken(ctx.db, s.user!, "Vok /monitor", sys.time());
                 const script = targetOrigin !== ""
                     ? `<script>(function(){try{if(window.opener){window.opener.postMessage({type:"vokbench-token",token:${JSON.stringify(issued.token)},login:${JSON.stringify(s.user!.login)}},${JSON.stringify(targetOrigin)});window.close();}}catch(e){}})();</script>`
                     : "";

@@ -838,7 +838,7 @@
     {
       "id": "seed-gi-q4-5090-ffed-c256",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview.20261210.7 (ffed05960)",
       "quant": "NVFP4",
@@ -876,7 +876,7 @@
     {
       "id": "seed-gi-q4-5090-3597-c32-jsonl",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview.20261210.6 (35976fdf2)",
       "quant": "NVFP4",
@@ -914,7 +914,7 @@
     {
       "id": "seed-gi-q4-5090-c32-jsonl",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview (ca6a6b112)",
       "quant": "NVFP4",
@@ -952,7 +952,7 @@
     {
       "id": "seed-gi-q4-5090-3597-c32-distinct",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview.20261210.6 (35976fdf2)",
       "quant": "NVFP4",
@@ -990,7 +990,7 @@
     {
       "id": "seed-gi-q4-5090-3597-c16",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview.20261210.6 (35976fdf2)",
       "quant": "NVFP4",
@@ -1028,7 +1028,7 @@
     {
       "id": "seed-gi-q4-5090-3597-c8",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview.20261210.6 (35976fdf2)",
       "quant": "NVFP4",
@@ -1066,7 +1066,7 @@
     {
       "id": "seed-gi-q4-5090-3597-c4",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview.20261210.6 (35976fdf2)",
       "quant": "NVFP4",
@@ -1104,7 +1104,7 @@
     {
       "id": "seed-gi-q4-5090-3597-solo-json",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview.20261210.6 (35976fdf2)",
       "quant": "NVFP4",
@@ -1142,7 +1142,7 @@
     {
       "id": "seed-gi-q4-5090-3597-solo-conv",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview.20261210.6 (35976fdf2)",
       "quant": "NVFP4",
@@ -1180,7 +1180,7 @@
     {
       "id": "seed-gi-q4-5090-3597-solo-prose",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview.20261210.6 (35976fdf2)",
       "quant": "NVFP4",
@@ -1218,7 +1218,7 @@
     {
       "id": "seed-gi-q4-5090-solo-code",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview (ca6a6b112)",
       "quant": "NVFP4",
@@ -1256,7 +1256,7 @@
     {
       "id": "seed-gi-q4-5090-solo-ar",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview (ca6a6b112)",
       "quant": "NVFP4",
@@ -1294,7 +1294,7 @@
     {
       "id": "seed-gi-q4-5090-3597-prefill-16k",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview.20261210.6 (35976fdf2)",
       "quant": "NVFP4",
@@ -1332,7 +1332,7 @@
     {
       "id": "seed-gi-q4-5090-3597-prefill-40k",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview.20261210.6 (35976fdf2)",
       "quant": "NVFP4",
@@ -1370,7 +1370,7 @@
     {
       "id": "seed-gi-q4-5090-h2h-c32",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview (ca6a6b112)",
       "quant": "NVFP4",
@@ -1484,7 +1484,7 @@
     {
       "id": "seed-gi-q4-5090-c16",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview (ca6a6b112)",
       "quant": "NVFP4",
@@ -1750,7 +1750,7 @@
     {
       "id": "seed-gi-q4-4090-c20a-solo-code",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-4090-1x-24g-linux-cuda",
       "engine_version": "0.1.0-preview (e301db9f9)",
       "quant": "NVFP4",
@@ -1788,7 +1788,7 @@
     {
       "id": "seed-gi-q4-4090-c20a-solo-json",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-4090-1x-24g-linux-cuda",
       "engine_version": "0.1.0-preview (e301db9f9)",
       "quant": "NVFP4",
@@ -1826,7 +1826,7 @@
     {
       "id": "seed-gi-q4-4090-c20a-solo-prose",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-4090-1x-24g-linux-cuda",
       "engine_version": "0.1.0-preview (e301db9f9)",
       "quant": "NVFP4",
@@ -1864,7 +1864,7 @@
     {
       "id": "seed-gi-q4-4090-c20a-solo-ar",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-4090-1x-24g-linux-cuda",
       "engine_version": "0.1.0-preview (c20a843f3)",
       "quant": "NVFP4",
@@ -1902,7 +1902,7 @@
     {
       "id": "seed-gi-q4-4090-c20a-prefill-16k",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-4090-1x-24g-linux-cuda",
       "engine_version": "0.1.0-preview (e301db9f9)",
       "quant": "NVFP4",
@@ -1940,7 +1940,7 @@
     {
       "id": "seed-gi-q4-4090-c20a-prefill-40k",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-4090-1x-24g-linux-cuda",
       "engine_version": "0.1.0-preview (e301db9f9)",
       "quant": "NVFP4",
@@ -1978,7 +1978,7 @@
     {
       "id": "seed-gi-q4-4090-solo-json",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-4090-1x-24g-linux-cuda",
       "engine_version": "0.1.0-preview",
       "quant": "NVFP4",
@@ -2016,7 +2016,7 @@
     {
       "id": "seed-gi-q4-4090-solo-ar",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-4090-1x-24g-linux-cuda",
       "engine_version": "0.1.0-preview",
       "quant": "NVFP4",
@@ -2054,7 +2054,7 @@
     {
       "id": "seed-gi-q4-4090-6a9d-context-1m",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-4090-1x-24g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "NVFP4",
@@ -2092,7 +2092,7 @@
     {
       "id": "seed-gi-q4-h100-79db-solo-code",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-nvl-1x-94g-linux-cuda",
       "engine_version": "0.1.0-preview (79db77d6f)",
       "quant": "NVFP4",
@@ -2130,7 +2130,7 @@
     {
       "id": "seed-gi-q4-h100-79db-prefill-40k",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-nvl-1x-94g-linux-cuda",
       "engine_version": "0.1.0-preview (79db77d6f)",
       "quant": "NVFP4",
@@ -2168,7 +2168,7 @@
     {
       "id": "seed-gi-q4-4070tis-solo",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-4070-ti-super-1x-16g-linux-cuda",
       "engine_version": "0.1.0-preview",
       "quant": "NVFP4",
@@ -2206,7 +2206,7 @@
     {
       "id": "seed-gi-q4-4070tis-c32",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-4070-ti-super-1x-16g-linux-cuda",
       "engine_version": "0.1.0-preview",
       "quant": "NVFP4",
@@ -2244,7 +2244,7 @@
     {
       "id": "seed-gi-q4-4070tis-c16",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-4070-ti-super-1x-16g-linux-cuda",
       "engine_version": "0.1.0-preview",
       "quant": "NVFP4",
@@ -2282,7 +2282,7 @@
     {
       "id": "seed-gi-q4-strix-solo",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "amd-radeon-8060s-strix-halo-1x-uma-linux-hip",
       "engine_version": "0.1.0-preview",
       "quant": "NVFP4",
@@ -2320,7 +2320,7 @@
     {
       "id": "seed-gi-q4-strix-c8",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "amd-radeon-8060s-strix-halo-1x-uma-linux-hip",
       "engine_version": "0.1.0-preview",
       "quant": "NVFP4",
@@ -2358,7 +2358,7 @@
     {
       "id": "seed-gi-q4-strix-prefill-2k",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "amd-radeon-8060s-strix-halo-1x-uma-linux-hip",
       "engine_version": "0.1.0-preview",
       "quant": "NVFP4",
@@ -2396,7 +2396,7 @@
     {
       "id": "seed-gi-q4-4060m-solo",
       "model_slug": "qwen4-35b-a3b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-4060-laptop-1x-8g-linux-cuda",
       "engine_version": "0.1.0-preview",
       "quant": "NVFP4",
@@ -2434,7 +2434,7 @@
     {
       "id": "seed-gi-q38-5090-solo-code",
       "model_slug": "qwen3.8-27b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview",
       "quant": "NVFP4",
@@ -2472,7 +2472,7 @@
     {
       "id": "seed-gi-q38-5090-c8",
       "model_slug": "qwen3.8-27b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-rtx-5090-1x-32g-linux-cuda",
       "engine_version": "0.1.0-preview",
       "quant": "NVFP4",
@@ -2510,7 +2510,7 @@
     {
       "id": "seed-gi-gptoss20-h100-c64",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-nvl-1x-94g-linux-cuda",
       "engine_version": "0.1.0-preview (970cb44ac)",
       "quant": "MX4",
@@ -2548,7 +2548,7 @@
     {
       "id": "seed-gi-gptoss20-strix-prefill",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "amd-radeon-8060s-strix-halo-1x-uma-linux-hip",
       "engine_version": "0.1.0-preview (970cb44ac)",
       "quant": "MX4",
@@ -2586,7 +2586,7 @@
     {
       "id": "seed-gi-gptoss120-h100-c64",
       "model_slug": "gpt-oss-120b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-nvl-1x-94g-linux-cuda",
       "engine_version": "0.1.0-preview (970cb44ac)",
       "quant": "MX4",
@@ -2624,7 +2624,7 @@
     {
       "id": "seed-gi-gptoss120-h100-solo",
       "model_slug": "gpt-oss-120b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-nvl-1x-94g-linux-cuda",
       "engine_version": "0.1.0-preview (970cb44ac)",
       "quant": "MX4",
@@ -2662,7 +2662,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-solo-conv",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",
@@ -2700,7 +2700,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-solo-prose",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",
@@ -2738,7 +2738,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-solo-code",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",
@@ -2776,7 +2776,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-solo-json",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",
@@ -2814,7 +2814,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-prefill-2k",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",
@@ -2852,7 +2852,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-prefill-16k",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",
@@ -2890,7 +2890,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-c4",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",
@@ -2928,7 +2928,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-c8",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",
@@ -2966,7 +2966,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-c16",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",
@@ -3004,7 +3004,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-c32",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",
@@ -3042,7 +3042,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-c64",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",
@@ -3080,7 +3080,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-prefill-1k",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",
@@ -3118,7 +3118,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-solo-ar",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",
@@ -3156,7 +3156,7 @@
     {
       "id": "seed-gi-gptoss20-h100p-prefill-40k",
       "model_slug": "gpt-oss-20b",
-      "engine_slug": "vokcloud",
+      "engine_slug": "vok",
       "hardware_slug": "nvidia-h100-pcie-1x-80g-linux-cuda",
       "engine_version": "0.1.0-preview (6a9dcac9f)",
       "quant": "MX4",

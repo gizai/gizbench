@@ -41,7 +41,7 @@ function printHelp(): void {
         "  vokbench submit <report.json> [--endpoint https://bench.vok.sh] [--token TOKEN]\n" +
         "  vokbench sync   <catalog.json> | --pull [--all] [--out FILE] [--endpoint URL] [--token TOKEN]\n" +
         "  vokbench help\n\n" +
-        "Run options (all metadata auto-detected from VokCloud, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt…):\n" +
+        "Run options (all metadata auto-detected from Vok, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt…):\n" +
         "  --url URL            Target OpenAI-compatible server base URL (required)\n" +
         "  --model ID           Override auto-detected model identifier\n" +
         "  --engine NAME        Override auto-detected engine name\n" +
