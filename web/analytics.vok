@@ -1,0 +1,813 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Comparative benchmark analytics: Hardware × Engine pivot matrix, Interactivity vs Throughput
+// Pareto frontier chart, same-hardware peer lookups, and Engine Advisor ranking.
+import * as Task from "vok/task";
+import {
+    BenchEngine, BenchHardware, BenchRun,
+    workloadLabel, isComparableTrack, isStandardRankTrack, trackShortLabel,
+    parseConditions, conditionLabel, engineLineageShort, canonicalEngineKind
+} from "./schema.vok";
+import {
+    RunView, Filter, Snapshot,
+    fmtTpsX10, fmtVram, fmtCtxShort, engineBaseName, gpuShortLabel, gpuSlug, filterRuns
+} from "./snapshot.vok";
+
+export type MatrixCell = {
+    hasRun: bool;
+    runId: string;
+    modelName: string;
+    soloX10: i64;
+    aggX10: i64;
+    prefillX10: i64;
+    ttftMs: i64;
+    watts: i64;
+    tokPerWX10: i64;
+    slots: i64;
+    contextLen: i64;
+    workload: string;
+    quant: string;
+    track: string;
+    conditions: string;
+    status: string;
+    exactPass: i64;
+    measuredDay: string;
+    pct: i64;
+    isBest: bool;
+    isRawPeak: bool;
+};
+
+export type MatrixRow = {
+    hw: BenchHardware;
+    hwLabel: string;
+    vramLabel: string;
+    populatedCount: i64;
+    comparableCount: i64;
+    bestVal: i64;
+    cells: Vec<MatrixCell>;
+};
+
+export type HardwareMatrix = {
+    engines: Vec<BenchEngine>;
+    engineLineages: Vec<string>;
+    rows: Vec<MatrixRow>;
+    metricKind: string;
+    activeTrack: string;
+    bestMode: string;
+    restrictedTotal: i64;
+    restrictedHidden: i64;
+};
+
+export type AxisTick = {
+    pos: i64;
+    label: string;
+};
+
+export type ParetoPoint = {
+    runId: string;
+    engineSlug: string;
+    engineName: string;
+    engineKind: string;
+    modelName: string;
+    hwLabel: string;
+    workloadLabel: string;
+    quant: string;
+    slots: i64;
+    contextLen: i64;
+    soloX10: i64;
+    aggX10: i64;
+    track: string;
+    conditions: string;
+    cx: i64;
+    cy: i64;
+    color: string;
+    isStandard: bool;
+    isFrontier: bool;
+    tooltip: string;
+};
+
+export type ParetoLegend = {
+    engineSlug: string;
+    engineName: string;
+    lineage: string;
+    color: string;
+    count: i64;
+    bestSoloX10: i64;
+    bestAggX10: i64;
+};
+
+export type ParetoChart = {
+    width: i64;
+    height: i64;
+    padLeft: i64;
+    padRight: i64;
+    padTop: i64;
+    padBottom: i64;
+    logY: bool;
+    restrictedTotal: i64;
+    restrictedHidden: i64;
+    xTicks: Vec<AxisTick>;
+    yTicks: Vec<AxisTick>;
+    points: Vec<ParetoPoint>;
+    frontierPoints: Vec<ParetoPoint>;
+    frontierPath: string;
+    legend: Vec<ParetoLegend>;
+};
+
+export type AdvisorCard = {
+    rank: i64;
+    engine: BenchEngine;
+    lineage: string;
+    recommended: bool;
+    bestSoloX10: i64;
+    bestAggX10: i64;
+    bestAggSlots: i64;
+    bestPrefillX10: i64;
+    bestTtftMs: i64;
+    bestTokPerWX10: i64;
+    minVramMib: i64;
+    soloPct: i64;
+    aggPct: i64;
+    prefillPct: i64;
+    verifiedCount: i64;
+    totalCount: i64;
+    bestCommand: string;
+    bestRunId: string;
+    bestQuant: string;
+    bestTrack: string;
+    bestConditions: string;
+    bestContextLen: i64;
+    bestHwLabel: string;
+    bestGpu: string;
+    pros: Vec<string>;
+    cons: Vec<string>;
+};
+
+export type AdvisorCardWire = {
+    rank: i64;
+    recommended: bool;
+    engine_slug: string;
+    engine: string;
+    engine_kind: string;
+    base_engine: string;
+    license: string;
+    runtime_stack: string;
+    best_solo_tps: f64;
+    best_agg_tps: f64;
+    best_agg_slots: i64;
+    best_prefill_tps: f64;
+    best_ttft_ms: i64;
+    best_tok_per_w: f64;
+    min_vram_mib: i64;
+    solo_pct: i64;
+    agg_pct: i64;
+    prefill_pct: i64;
+    verified_count: i64;
+    total_count: i64;
+    best_command: string;
+    best_run_id: string;
+    best_quant: string;
+    best_track: string;
+    best_conditions: Vec<string>;
+    best_context_len: i64;
+    best_hardware: string;
+    best_gpu: string;
+    pros: Vec<string>;
+    cons: Vec<string>;
+};
+
+function metricValue(r: BenchRun, sort: string): i64 {
+    if (sort === "solo") { return r.decodeSoloX10; }
+    if (sort === "prefill") { return r.prefillX10; }
+    if (sort === "tok_per_w") { return r.tokPerWX10; }
+    if (sort === "ttft") { return r.ttftMs; }
+    if (sort === "newest") { return r.updated > 0 ? r.updated : r.created; }
+    // Never mix prefill-only runs into decode throughput modes.
+    return r.decodeAggX10 > 0 ? r.decodeAggX10 : r.decodeSoloX10;
+}
+
+function trackPriority(track: string): i64 {
+    if (track === "suite" || track === "serving") { return 2; }
+    if (track === "kernel") { return 1; }
+    return 0;
+}
+
+function matrixBetter(a: BenchRun, b: BenchRun, metricKind: string, preferStandard: bool): bool {
+    if (preferStandard) {
+        const ap = trackPriority(a.track);
+        const bp = trackPriority(b.track);
+        if (ap !== bp) { return ap > bp; }
+    }
+    const av = metricValue(a, metricKind);
+    const bv = metricValue(b, metricKind);
+    if (metricKind === "ttft") {
+        const aOk = av > 0;
+        const bOk = bv > 0;
+        if (aOk !== bOk) { return aOk; }
+        if (aOk && av !== bv) { return av < bv; }
+        return a.decodeAggX10 > b.decodeAggX10;
+    }
+    if (metricKind === "newest") {
+        if (a.measuredDay !== b.measuredDay) { return a.measuredDay > b.measuredDay; }
+        if (av !== bv) { return av > bv; }
+        return a.decodeAggX10 > b.decodeAggX10;
+    }
+    if (av !== bv) { return av > bv; }
+    if ((a.status === "verified") !== (b.status === "verified")) { return a.status === "verified"; }
+    return a.decodeAggX10 > b.decodeAggX10;
+}
+
+/** Builds the apples-to-apples Hardware × Engine comparison pivot matrix from filtered runs.
+ * By default (`bestMode === ""`), practical full-capability runs (`suite`, `serving`, and native `kernel` benches — including patched
+ * builds that keep full vision, prefix caching, and context) compete cleanly while `Restricted` (`custom`) profiles (text-only, no prefix
+ * cache, short context cap, or private prompt suite) are filtered out and counted in `restrictedHidden`.
+ * Setting `bestMode === "all"` includes every run with zero exclusions so raw peaks compete for `Best`. */
+export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: string = "", snap: Option<Snapshot> = undefined, bestMode: string = ""): HardwareMatrix {
+    const metricKind = sort === "solo" ? "solo"
+        : (sort === "prefill" ? "prefill"
+        : (sort === "tok_per_w" ? "tok_per_w"
+        : (sort === "ttft" ? "ttft"
+        : (sort === "newest" ? "newest" : "agg"))));
+    const allInBest = bestMode === "all";
+    const hideRestricted = (activeTrack === "" || activeTrack === "standard") && !allInBest;
+    const preferStandard = hideRestricted;
+    let engMap = new Map<string, BenchEngine>();
+    let engBest = new Map<string, i64>();
+    let engHasStd = new Map<string, bool>();
+    let engCount = new Map<string, i64>();
+    let hwMap = new Map<string, BenchHardware>();
+    let cellMap = new Map<string, RunView>();
+    let restrictedTotal: i64 = 0;
+    let restrictedHidden: i64 = 0;
+
+    let nMat: i64 = 0;
+    for (const v of rows) {
+        nMat += 1;
+        if ((nMat & 31) === 0) { Task.pause(); }
+        if (v.run.status === "flagged") { continue; }
+        const val = metricValue(v.run, metricKind);
+        if (val <= 0) { continue; }
+        const isStdRank = isStandardRankTrack(v.run.track);
+        if (!isStdRank) {
+            restrictedTotal += 1;
+            if (hideRestricted) {
+                restrictedHidden += 1;
+                continue;
+            }
+        }
+        engMap.set(v.engine.slug, v.engine);
+        hwMap.set(v.hw.slug, v.hw);
+        engCount.set(v.engine.slug, (engCount.get(v.engine.slug) ?? 0) + 1);
+        if (isStdRank) { engHasStd.set(v.engine.slug, true); }
+        const key = `${v.hw.slug}|${v.engine.slug}`;
+        const prev = cellMap.get(key);
+        if (prev === undefined || matrixBetter(v.run, prev!.run, metricKind, preferStandard)) {
+            cellMap.set(key, v);
+        }
+    }
+
+    // Derive engine column ranking strictly from winning cell values (zero hardcoded engine pinning).
+    for (const key of cellMap.keys()) {
+        const v = cellMap.get(key)!;
+        const val = metricValue(v.run, metricKind);
+        const curEng = engBest.get(v.engine.slug) ?? 0;
+        if (metricKind === "ttft") {
+            if (curEng === 0 || val < curEng) { engBest.set(v.engine.slug, val); }
+        } else if (val > curEng) {
+            engBest.set(v.engine.slug, val);
+        }
+    }
+
+    let engines: Vec<BenchEngine> = [];
+    for (const k of engMap.keys()) { engines.push(engMap.get(k)!); }
+    engines.sort((a, b) => {
+        if (preferStandard) {
+            const aStd = (engHasStd.get(a.slug) ?? false) ? 1 : 0;
+            const bStd = (engHasStd.get(b.slug) ?? false) ? 1 : 0;
+            if (aStd !== bStd) { return aStd > bStd; }
+        }
+        const av = engBest.get(a.slug) ?? 0;
+        const bv = engBest.get(b.slug) ?? 0;
+        if (metricKind === "ttft") {
+            if (av !== bv) { return av < bv; }
+        } else if (metricKind === "newest") {
+            const ac = engCount.get(a.slug) ?? 0;
+            const bc = engCount.get(b.slug) ?? 0;
+            if (ac !== bc) { return ac > bc; }
+            if (av !== bv) { return av > bv; }
+        } else if (av !== bv) {
+            return av > bv;
+        }
+        return a.name < b.name;
+    });
+
+    let engineLineages: Vec<string> = [];
+    for (const e of engines) {
+        const parentName = snap !== undefined ? engineBaseName(snap!, e) : e.baseEngine;
+        engineLineages.push(engineLineageShort(e.engineKind, parentName));
+    }
+
+    let matrixRows: Vec<MatrixRow> = [];
+    for (const hwSlug of hwMap.keys()) {
+        const hw = hwMap.get(hwSlug)!;
+        let rowBest: i64 = 0;
+        let rowBestDay = "";
+        let stdBest: i64 = 0;
+        let stdBestDay = "";
+        let populatedCount: i64 = 0;
+        let comparableCount: i64 = 0;
+        for (const e of engines) {
+            const hit = cellMap.get(`${hwSlug}|${e.slug}`);
+            if (hit !== undefined) {
+                populatedCount += 1;
+                const val = metricValue(hit!.run, metricKind);
+                const isStd = isStandardRankTrack(hit!.run.track);
+                if (isStd) { comparableCount += 1; }
+                if (metricKind === "ttft") {
+                    if (val > 0 && (rowBest === 0 || val < rowBest)) { rowBest = val; }
+                    if (isStd && val > 0 && (stdBest === 0 || val < stdBest)) { stdBest = val; }
+                } else if (metricKind === "newest") {
+                    if (hit!.run.measuredDay > rowBestDay || (hit!.run.measuredDay === rowBestDay && val > rowBest)) {
+                        rowBestDay = hit!.run.measuredDay;
+                        rowBest = val;
+                    }
+                    if (isStd && (hit!.run.measuredDay > stdBestDay || (hit!.run.measuredDay === stdBestDay && val > stdBest))) {
+                        stdBestDay = hit!.run.measuredDay;
+                        stdBest = val;
+                    }
+                } else {
+                    if (val > rowBest) { rowBest = val; }
+                    if (isStd && val > stdBest) { stdBest = val; }
+                }
+            }
+        }
+        // Every displayed cell in the active mode competes fairly for green `Best` when >=2 engines share the hardware row.
+        const canRankRow = populatedCount >= 2;
+        const barAnchor = rowBest;
+
+        let cells: Vec<MatrixCell> = [];
+        for (const e of engines) {
+            const hit = cellMap.get(`${hwSlug}|${e.slug}`);
+            if (hit === undefined) {
+                cells.push({
+                    hasRun: false, runId: "", modelName: "", soloX10: 0, aggX10: 0, prefillX10: 0,
+                    ttftMs: 0, watts: 0, tokPerWX10: 0, slots: 0, contextLen: 0, workload: "",
+                    quant: "", track: "", conditions: "", status: "", exactPass: 0, measuredDay: "",
+                    pct: 0, isBest: false, isRawPeak: false
+                });
+            } else {
+                const r = hit!.run;
+                const val = metricValue(r, metricKind);
+                let pct: i64 = 0;
+                let isBest = false;
+                if (metricKind === "ttft") {
+                    pct = barAnchor > 0 && val > 0 ? Math.maxI64(12, Math.minI64(100, (barAnchor * 100) / val)) : 0;
+                    isBest = canRankRow && rowBest > 0 && val === rowBest;
+                } else if (metricKind === "newest") {
+                    pct = 0;
+                    isBest = canRankRow && rowBestDay !== "" && r.measuredDay === rowBestDay && val === rowBest;
+                } else {
+                    pct = barAnchor > 0 && val > 0 ? Math.maxI64(8, Math.minI64(100, (val * 100) / barAnchor)) : 0;
+                    isBest = canRankRow && rowBest > 0 && val === rowBest;
+                }
+                cells.push({
+                    hasRun: true, runId: r.id, modelName: hit!.model.name, soloX10: r.decodeSoloX10, aggX10: r.decodeAggX10,
+                    prefillX10: r.prefillX10, ttftMs: r.ttftMs, watts: r.watts, tokPerWX10: r.tokPerWX10,
+                    slots: r.slots, contextLen: r.contextLen, workload: r.workload, quant: r.quant,
+                    track: r.track, conditions: r.conditions, status: r.status,
+                    exactPass: r.exactPass, measuredDay: r.measuredDay, pct, isBest, isRawPeak: false
+                });
+            }
+        }
+        matrixRows.push({
+            hw, hwLabel: gpuShortLabel(hw), vramLabel: fmtVram(hw.vramPerGpuMib, hw.gpuCount),
+            populatedCount, comparableCount, bestVal: rowBest, cells
+        });
+    }
+    // Multi-engine head-to-head rows always sort first; single-engine rows trail cleanly below.
+    matrixRows.sort((a, b) => {
+        const aMulti = a.populatedCount >= 2 ? 1 : 0;
+        const bMulti = b.populatedCount >= 2 ? 1 : 0;
+        if (aMulti !== bMulti) { return aMulti > bMulti; }
+        if (a.populatedCount !== b.populatedCount) { return a.populatedCount > b.populatedCount; }
+        if (metricKind === "ttft") {
+            if (a.bestVal !== b.bestVal) { return a.bestVal < b.bestVal; }
+        } else if (a.bestVal !== b.bestVal) {
+            return a.bestVal > b.bestVal;
+        }
+        return a.hw.vramTotalMib > b.hw.vramTotalMib;
+    });
+    return { engines, engineLineages, rows: matrixRows, metricKind, activeTrack, bestMode, restrictedTotal, restrictedHidden };
+}
+
+function paretoPalette(): Vec<string> {
+    return ["#6061cd", "#059669", "#d97706", "#db2777", "#0891b2", "#7c3aed", "#dc2626", "#2563eb", "#65a30d", "#ea580c"];
+}
+
+function fmtAxisNum(v: f64): string {
+    if (v >= 10000.0) { return `${i64(Math.round(v / 1000.0))}k`; }
+    if (v >= 1000.0) {
+        const t = i64(Math.round(v / 100.0));
+        return t % 10 === 0 ? `${t / 10}k` : `${t / 10}.${t % 10}k`;
+    }
+    return `${i64(Math.round(v))}`;
+}
+
+/** Builds an InferenceMAX-style Interactivity (per-user tok/s) vs Throughput (aggregate tok/s) Pareto Frontier chart. */
+export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: Option<Snapshot> = undefined, bestMode: string = ""): ParetoChart {
+    const width: i64 = 880;
+    const height: i64 = 400;
+    const padLeft: i64 = 66;
+    const padRight: i64 = 24;
+    const padTop: i64 = 22;
+    const padBottom: i64 = 46;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+
+    const hideRestricted = (activeTrack === "" || activeTrack === "standard") && bestMode !== "all";
+    let restrictedTotal: i64 = 0;
+    let restrictedHidden: i64 = 0;
+    let valid: Vec<RunView> = [];
+    let minSolo = 1.0e12;
+    let maxSolo = 0.0;
+    let minAgg = 1.0e12;
+    let maxAgg = 0.0;
+    let nPar: i64 = 0;
+    for (const v of rows) {
+        nPar += 1;
+        if ((nPar & 31) === 0) { Task.pause(); }
+        if (v.run.status === "flagged") { continue; }
+        if (v.run.decodeSoloX10 <= 0 || v.run.decodeAggX10 <= 0) { continue; }
+        const isStd = isStandardRankTrack(v.run.track);
+        if (!isStd) {
+            restrictedTotal += 1;
+            if (hideRestricted) {
+                restrictedHidden += 1;
+                continue;
+            }
+        }
+        valid.push(v);
+        const sx = f64(v.run.decodeSoloX10) / 10.0;
+        const ay = f64(v.run.decodeAggX10) / 10.0;
+        if (sx < minSolo) { minSolo = sx; }
+        if (sx > maxSolo) { maxSolo = sx; }
+        if (ay < minAgg) { minAgg = ay; }
+        if (ay > maxAgg) { maxAgg = ay; }
+    }
+    if (valid.length === 0) {
+        return { width, height, padLeft, padRight, padTop, padBottom, logY: false, restrictedTotal, restrictedHidden, xTicks: [], yTicks: [], points: [], frontierPoints: [], frontierPath: "", legend: [] };
+    }
+
+    // Assign deterministic colors per engine sorted by coverage then peak throughput.
+    let engCount = new Map<string, i64>();
+    let engSolo = new Map<string, i64>();
+    let engAgg = new Map<string, i64>();
+    let engObj = new Map<string, BenchEngine>();
+    for (const v of valid) {
+        const s = v.engine.slug;
+        engObj.set(s, v.engine);
+        engCount.set(s, (engCount.get(s) ?? 0) + 1);
+        if (v.run.decodeSoloX10 > (engSolo.get(s) ?? 0)) { engSolo.set(s, v.run.decodeSoloX10); }
+        if (v.run.decodeAggX10 > (engAgg.get(s) ?? 0)) { engAgg.set(s, v.run.decodeAggX10); }
+    }
+    let engOrder: Vec<string> = [];
+    for (const s of engObj.keys()) { engOrder.push(s); }
+    engOrder.sort((a, b) => {
+        const aa = engAgg.get(a) ?? 0;
+        const ba = engAgg.get(b) ?? 0;
+        return aa !== ba ? aa > ba : a < b;
+    });
+    const pal = paretoPalette();
+    let colorMap = new Map<string, string>();
+    let legend: Vec<ParetoLegend> = [];
+    for (const i of range(0, engOrder.length)) {
+        const s = engOrder[i];
+        const e = engObj.get(s)!;
+        const col = pal[i % pal.length];
+        colorMap.set(s, col);
+        const parentName = snap !== undefined ? engineBaseName(snap!, e) : e.baseEngine;
+        legend.push({
+            engineSlug: s, engineName: e.name, lineage: engineLineageShort(e.engineKind, parentName),
+            color: col, count: engCount.get(s) ?? 0, bestSoloX10: engSolo.get(s) ?? 0, bestAggX10: engAgg.get(s) ?? 0
+        });
+    }
+
+    const xMax = Math.max(10.0, maxSolo * 1.12);
+    const logY = minAgg > 0.0 && (maxAgg / minAgg) >= 10.0;
+    const yMinLin = 0.0;
+    const yMaxLin = Math.max(10.0, maxAgg * 1.12);
+    const yLogMin = logY ? Math.floor(Math.log10(Math.max(1.0, minAgg * 0.8))) : 0.0;
+    const yLogMax = logY ? Math.ceil(Math.log10(Math.max(10.0, maxAgg * 1.15))) : 1.0;
+
+    const mapX = (val: f64): i64 => padLeft + i64(Math.round((val / xMax) * f64(plotW)));
+    const mapY = (val: f64): i64 => {
+        if (logY) {
+            const lv = Math.log10(Math.max(1.0, val));
+            const frac = yLogMax > yLogMin ? (lv - yLogMin) / (yLogMax - yLogMin) : 0.5;
+            return padTop + plotH - i64(Math.round(Math.max(0.0, Math.min(1.0, frac)) * f64(plotH)));
+        }
+        const frac = (val - yMinLin) / (yMaxLin - yMinLin);
+        return padTop + plotH - i64(Math.round(Math.max(0.0, Math.min(1.0, frac)) * f64(plotH)));
+    };
+
+    let xTicks: Vec<AxisTick> = [];
+    for (const step of range(0, 6)) {
+        const v = (xMax * f64(step)) / 5.0;
+        xTicks.push({ pos: mapX(v), label: fmtAxisNum(v) });
+    }
+    let yTicks: Vec<AxisTick> = [];
+    if (logY) {
+        let p = i64(yLogMin);
+        const pMax = i64(yLogMax);
+        while (p <= pMax) {
+            const base = Math.pow(10.0, f64(p));
+            yTicks.push({ pos: mapY(base), label: fmtAxisNum(base) });
+            if (p < pMax) {
+                const mid = base * 3.0;
+                if (mid <= Math.pow(10.0, f64(pMax))) {
+                    yTicks.push({ pos: mapY(mid), label: fmtAxisNum(mid) });
+                }
+            }
+            p += 1;
+        }
+    } else {
+        for (const step of range(0, 6)) {
+            const v = (yMaxLin * f64(step)) / 5.0;
+            yTicks.push({ pos: mapY(v), label: fmtAxisNum(v) });
+        }
+    }
+
+    // Build points & compute Pareto frontier across all visible points (Standard excludes Restricted; best=all includes all).
+    let points: Vec<ParetoPoint> = [];
+    for (const v of valid) {
+        const r = v.run;
+        const sx = f64(r.decodeSoloX10) / 10.0;
+        const ay = f64(r.decodeAggX10) / 10.0;
+        const isStd = isStandardRankTrack(r.track);
+        const ctxStr = fmtCtxShort(r.contextLen);
+        const conds = parseConditions(r.conditions).map(conditionLabel).join(", ");
+        const tip = `${v.engine.name} · ${v.model.name} on ${gpuShortLabel(v.hw)} · ${workloadLabel(r.workload)} (C=${r.slots}) · ${r.quant}${ctxStr !== "" ? ` · ${ctxStr} ctx` : ""} — ${fmtTpsX10(r.decodeSoloX10)}/user, ${fmtTpsX10(r.decodeAggX10)} agg [${trackShortLabel(r.track)}${conds !== "" ? `: ${conds}` : ""}]`;
+        points.push({
+            runId: r.id, engineSlug: v.engine.slug, engineName: v.engine.name, engineKind: v.engine.engineKind,
+            modelName: v.model.name, hwLabel: gpuShortLabel(v.hw), workloadLabel: workloadLabel(r.workload),
+            quant: r.quant, slots: r.slots, contextLen: r.contextLen,
+            soloX10: r.decodeSoloX10, aggX10: r.decodeAggX10, track: r.track, conditions: r.conditions,
+            cx: mapX(sx), cy: mapY(ay), color: colorMap.get(v.engine.slug) ?? "#6061cd",
+            isStandard: isStd, isFrontier: false, tooltip: tip
+        });
+    }
+
+    // Non-dominated frontier points: no peer in the active plot has both solo >= p.solo AND agg >= p.agg with one strict.
+    let frontierPoints: Vec<ParetoPoint> = [];
+    for (const i of range(0, points.length)) {
+        const p = points[i];
+        let dominated = false;
+        for (const j of range(0, points.length)) {
+            if (i === j) { continue; }
+            const q = points[j];
+            if (q.soloX10 >= p.soloX10 && q.aggX10 >= p.aggX10 && (q.soloX10 > p.soloX10 || q.aggX10 > p.aggX10)) {
+                dominated = true;
+                break;
+            }
+        }
+        if (!dominated) {
+            points[i].isFrontier = true;
+            frontierPoints.push(points[i]);
+        }
+    }
+    frontierPoints.sort((a, b) => a.soloX10 !== b.soloX10 ? a.soloX10 < b.soloX10 : a.aggX10 > b.aggX10);
+    let pathParts: Vec<string> = [];
+    for (const i of range(0, frontierPoints.length)) {
+        const p = frontierPoints[i];
+        pathParts.push(`${i === 0 ? "M" : "L"}${p.cx} ${p.cy}`);
+    }
+    return {
+        width, height, padLeft, padRight, padTop, padBottom, logY, restrictedTotal, restrictedHidden,
+        xTicks, yTicks, points, frontierPoints, frontierPath: pathParts.join(" "), legend
+    };
+}
+
+/** Same-hardware peer comparison for one run detail page: best run per competing engine on the identical model + GPU. */
+export function peerRuns(snap: Snapshot, target: RunView): Vec<RunView> {
+    const f: Filter = {
+        q: "", model: target.model.slug, engine: "", gpu: "", gpuCountMin: 0,
+        vramMinGb: 0, vramMaxGb: 0, os: "", backend: "", quant: "", workload: "",
+        source: "", user: "", verifiedOnly: false, exactOnly: false, allVersions: false,
+        scope: target.run.slots > 1 ? "batched" : (target.run.prefillX10 > 0 && target.run.decodeAggX10 === 0 ? "" : "solo"),
+        track: "", bestMode: "", engineKind: "", sort: target.run.prefillX10 > 0 && target.run.decodeAggX10 === 0 ? "prefill" : (target.run.slots > 1 ? "agg" : "solo"),
+        view: "table"
+    };
+    const all = filterRuns(snap, f);
+    let byKey = new Map<string, RunView>();
+    const sortKind = f.sort;
+    for (const v of all) {
+        if (v.hw.slug !== target.hw.slug) { continue; }
+        if (v.run.status === "flagged") { continue; }
+        if (metricValue(v.run, sortKind) <= 0) { continue; }
+        const k = `${v.engine.slug}|${isComparableTrack(v.run.track) ? "std" : v.run.track}`;
+        const prev = byKey.get(k);
+        if (prev === undefined || matrixBetter(v.run, prev!.run, sortKind, false)) {
+            byKey.set(k, v);
+        }
+    }
+    let out: Vec<RunView> = [];
+    for (const k of byKey.keys()) { out.push(byKey.get(k)!); }
+    out.sort((a, b) => {
+        const aStd = isComparableTrack(a.run.track) ? 1 : 0;
+        const bStd = isComparableTrack(b.run.track) ? 1 : 0;
+        if (aStd !== bStd) { return aStd > bStd; }
+        return metricValue(a.run, sortKind) > metricValue(b.run, sortKind);
+    });
+    return out.length > 12 ? out.slice(0, 12) : out;
+}
+
+function anchorScore(runs: Vec<RunView>, useCase: string): i64 {
+    let bestSolo: i64 = 0;
+    let bestAgg: i64 = 0;
+    let bestBatchAgg: i64 = 0;
+    let bestPre: i64 = 0;
+    for (const v of runs) {
+        const r = v.run;
+        if (r.slots === 1 && r.decodeSoloX10 > bestSolo) { bestSolo = r.decodeSoloX10; }
+        else if (bestSolo === 0 && r.decodeSoloX10 > bestSolo) { bestSolo = r.decodeSoloX10; }
+        if (r.decodeAggX10 > bestAgg) { bestAgg = r.decodeAggX10; }
+        if (r.slots > 1 && r.decodeAggX10 > bestBatchAgg) { bestBatchAgg = r.decodeAggX10; }
+        if (r.prefillX10 > bestPre) { bestPre = r.prefillX10; }
+    }
+    if (useCase === "solo") { return bestSolo > 0 ? bestSolo * 100 + bestPre / 100 : bestAgg; }
+    if (useCase === "batched") { return bestBatchAgg > 0 ? bestBatchAgg * 100 + bestSolo : bestAgg; }
+    if (useCase === "prefill") { return bestPre > 0 ? bestPre * 100 + bestSolo : bestSolo; }
+    return bestAgg + bestSolo * 4 + bestPre / 10;
+}
+
+/** Hardware & Model Advisor: compares engines anchored to a single consistent hardware profile per card (zero cross-GPU mixing).
+ * Defaults to `trackFilter = "standard"` (unmodified engines: suite-v1 + HTTP serving + native engine benches) so restricted overlays/patches
+ * never distort general recommendations unless the user selects `trackFilter = "all"` (no exclusions). */
+export function advise(
+    snap: Snapshot, modelSlug: string, gpuFilter: string, vramBudgetGb: i64, osFilter: string, backendFilter: string,
+    useCase: string = "balanced", trackFilter: string = "standard"
+): Vec<AdvisorCard> {
+    const uc = useCase === "solo" || useCase === "batched" || useCase === "prefill" ? useCase : "balanced";
+    const tf = trackFilter === "all" || trackFilter === "" ? ""
+        : (trackFilter === "comparable" || trackFilter === "suite" ? trackFilter : "standard");
+    const allowAllRecommended = tf === "";
+    const f: Filter = {
+        q: "", model: modelSlug, engine: "", gpu: gpuFilter, gpuCountMin: 0,
+        vramMinGb: 0, vramMaxGb: vramBudgetGb, os: osFilter, backend: backendFilter,
+        quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false, allVersions: false,
+        scope: "", track: tf, bestMode: "", engineKind: "", sort: "agg", view: ""
+    };
+    const matched = filterRuns(snap, f);
+    let byEngine = new Map<string, Vec<RunView>>();
+    for (const v of matched) {
+        if (v.run.status === "flagged") { continue; }
+        let list = byEngine.get(v.engine.slug) ?? [];
+        list.push(v);
+        byEngine.set(v.engine.slug, list);
+    }
+    let cards: Vec<AdvisorCard> = [];
+    let globalSolo: i64 = 1;
+    let globalAgg: i64 = 1;
+    let globalPre: i64 = 1;
+    for (const slug of byEngine.keys()) {
+        const list = byEngine.get(slug)!;
+        const eng = list[0].engine;
+        let verifiedCount: i64 = 0;
+        for (const v of list) { if (v.run.status === "verified") { verifiedCount += 1; } }
+        const metricPool = verifiedCount > 0
+            ? list.filter((v) => v.run.status === "verified")
+            : list;
+
+        // Group runs by exact hardware profile so Solo, Aggregate, and Prefill on one card NEVER mix different GPUs.
+        let byHw = new Map<string, Vec<RunView>>();
+        for (const v of metricPool) {
+            let hwRuns = byHw.get(v.hw.slug) ?? [];
+            hwRuns.push(v);
+            byHw.set(v.hw.slug, hwRuns);
+        }
+        let anchorRuns = metricPool;
+        let bestHwScore: i64 = -1;
+        for (const hwSlug of byHw.keys()) {
+            const hwRuns = byHw.get(hwSlug)!;
+            const sc = anchorScore(hwRuns, uc);
+            if (sc > bestHwScore) {
+                bestHwScore = sc;
+                anchorRuns = hwRuns;
+            }
+        }
+
+        let bestSolo: i64 = 0;
+        let bestAgg: i64 = 0;
+        let bestAggSlots: i64 = 1;
+        let bestPre: i64 = 0;
+        let bestTtft: i64 = 0;
+        let bestTokPerW: i64 = 0;
+        let minVram: i64 = 0;
+        let bestCmd = eng.installCmd;
+        let bestRunId = anchorRuns[0].run.id;
+        let bestQuant = anchorRuns[0].run.quant;
+        let bestTrack = anchorRuns[0].run.track;
+        let bestConditions = anchorRuns[0].run.conditions;
+        let bestContextLen = anchorRuns[0].run.contextLen;
+        let bestHw = gpuShortLabel(anchorRuns[0].hw);
+        let bestGpu = gpuSlug(anchorRuns[0].hw.gpuModel);
+        let bestScore: i64 = -1;
+        for (const v of anchorRuns) {
+            const r = v.run;
+            if (r.slots === 1 && r.decodeSoloX10 > bestSolo) { bestSolo = r.decodeSoloX10; }
+            else if (bestSolo === 0 && r.decodeSoloX10 > bestSolo) { bestSolo = r.decodeSoloX10; }
+            if (r.decodeAggX10 > bestAgg) { bestAgg = r.decodeAggX10; bestAggSlots = r.slots; }
+            if (r.prefillX10 > bestPre) { bestPre = r.prefillX10; }
+            if (r.tokPerWX10 > bestTokPerW) { bestTokPerW = r.tokPerWX10; }
+            if (r.ttftMs > 0 && (bestTtft === 0 || r.ttftMs < bestTtft)) { bestTtft = r.ttftMs; }
+            const mem = r.vramUsedMib > 0 ? r.vramUsedMib : v.hw.vramTotalMib;
+            if (mem > 0 && (minVram === 0 || mem < minVram)) { minVram = mem; }
+            const score = uc === "solo" ? (r.slots === 1 ? r.decodeSoloX10 * 10 : r.decodeSoloX10)
+                : (uc === "prefill" ? r.prefillX10 * 10 + r.decodeSoloX10
+                : (uc === "batched" ? r.decodeAggX10 * 10 + r.slots : r.decodeAggX10 + r.decodeSoloX10 * 2));
+            if (score > bestScore) {
+                bestScore = score;
+                bestRunId = r.id;
+                bestQuant = r.quant;
+                bestTrack = r.track;
+                bestConditions = r.conditions;
+                bestContextLen = r.contextLen;
+                bestHw = gpuShortLabel(v.hw);
+                bestGpu = gpuSlug(v.hw.gpuModel);
+                if (r.command !== "") { bestCmd = r.command; }
+            }
+        }
+        if (bestSolo > globalSolo) { globalSolo = bestSolo; }
+        if (bestAgg > globalAgg) { globalAgg = bestAgg; }
+        if (bestPre > globalPre) { globalPre = bestPre; }
+        const pros = eng.pros.split("\n").map(s => s.trim()).filter(s => s !== "");
+        const cons = eng.cons.split("\n").map(s => s.trim()).filter(s => s !== "");
+        const lineage = engineLineageShort(eng.engineKind, engineBaseName(snap, eng));
+        cards.push({
+            rank: 0, engine: eng, lineage, recommended: false,
+            bestSoloX10: bestSolo, bestAggX10: bestAgg, bestAggSlots, bestPrefillX10: bestPre,
+            bestTtftMs: bestTtft, bestTokPerWX10: bestTokPerW, minVramMib: minVram,
+            soloPct: 0, aggPct: 0, prefillPct: 0,
+            verifiedCount, totalCount: list.length,
+            bestCommand: bestCmd, bestRunId, bestQuant, bestTrack, bestConditions, bestContextLen,
+            bestHwLabel: bestHw, bestGpu, pros, cons
+        });
+    }
+    for (const i of range(0, cards.length)) {
+        let c = cards[i];
+        c.soloPct = c.bestSoloX10 > 0 ? Math.maxI64(6, (c.bestSoloX10 * 100) / globalSolo) : 0;
+        c.aggPct = c.bestAggX10 > 0 ? Math.maxI64(6, (c.bestAggX10 * 100) / globalAgg) : 0;
+        c.prefillPct = c.bestPrefillX10 > 0 ? Math.maxI64(6, (c.bestPrefillX10 * 100) / globalPre) : 0;
+        cards[i] = c;
+    }
+    // Fair ranking: normalize only across metrics reported for each card, respecting the chosen use case.
+    const rankScore = (c: AdvisorCard): i64 => {
+        if (uc === "solo") { return c.bestSoloX10; }
+        if (uc === "batched") { return c.bestAggSlots > 1 ? c.bestAggX10 * 10 : c.bestAggX10; }
+        if (uc === "prefill") { return c.bestPrefillX10 > 0 ? c.bestPrefillX10 * 10 : c.bestSoloX10; }
+        let num: i64 = 0;
+        let den: i64 = 0;
+        if (c.soloPct > 0) { num += c.soloPct * 4; den += 4; }
+        if (c.aggPct > 0) { num += c.aggPct * 4; den += 4; }
+        if (c.prefillPct > 0) { num += c.prefillPct * 2; den += 2; }
+        return den > 0 ? (num * 10) / den : 0;
+    };
+    cards.sort((a, b) => {
+        if (!allowAllRecommended) {
+            const aStd = isStandardRankTrack(a.bestTrack) ? 1 : 0;
+            const bStd = isStandardRankTrack(b.bestTrack) ? 1 : 0;
+            if (aStd !== bStd) { return aStd > bStd; }
+        }
+        const aVer = a.verifiedCount > 0 ? 1 : 0;
+        const bVer = b.verifiedCount > 0 ? 1 : 0;
+        if (aVer !== bVer) { return aVer > bVer; }
+        const as = rankScore(a);
+        const bs = rankScore(b);
+        if (as !== bs) { return as > bs; }
+        return a.bestSoloX10 !== b.bestSoloX10 ? a.bestSoloX10 > b.bestSoloX10 : a.bestAggX10 > b.bestAggX10;
+    });
+    const canRecommend = modelSlug !== "" && cards.length >= 2;
+    for (const i of range(0, cards.length)) {
+        let c = cards[i];
+        c.rank = i + 1;
+        c.recommended = canRecommend && i === 0 && (allowAllRecommended || isStandardRankTrack(c.bestTrack));
+        cards[i] = c;
+    }
+    return cards;
+}
+
+export function advisorCardWire(c: AdvisorCard): AdvisorCardWire {
+    return {
+        rank: c.rank, recommended: c.recommended, engine_slug: c.engine.slug, engine: c.engine.name,
+        engine_kind: canonicalEngineKind(c.engine.engineKind), base_engine: c.engine.baseEngine,
+        license: c.engine.license, runtime_stack: c.engine.runtimeStack,
+        best_solo_tps: f64(c.bestSoloX10) / 10.0, best_agg_tps: f64(c.bestAggX10) / 10.0, best_agg_slots: c.bestAggSlots,
+        best_prefill_tps: f64(c.bestPrefillX10) / 10.0, best_ttft_ms: c.bestTtftMs, best_tok_per_w: f64(c.bestTokPerWX10) / 10.0,
+        min_vram_mib: c.minVramMib, solo_pct: c.soloPct, agg_pct: c.aggPct, prefill_pct: c.prefillPct,
+        verified_count: c.verifiedCount, total_count: c.totalCount, best_command: c.bestCommand,
+        best_run_id: c.bestRunId, best_quant: c.bestQuant, best_track: c.bestTrack,
+        best_conditions: parseConditions(c.bestConditions), best_context_len: c.bestContextLen,
+        best_hardware: c.bestHwLabel, best_gpu: c.bestGpu, pros: c.pros, cons: c.cons
+    };
+}

@@ -1,0 +1,565 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Http from "vok/http";
+import * as Text from "vok/text";
+import * as Layout from "../layout.vhtml";
+import {User} from "../auth.vok";
+import {
+    BenchEngine, BenchRun, BenchFlag, BenchApiToken,
+    workloads, workloadLabel, tracks, trackLabel, trackShortLabel, isComparableTrack,
+    conditionSpecs, parseConditions, conditionLabel, conditionSummary,
+    engineKindLabel, engineLineageShort,
+    flagReasons, sourceLabel, statusLabel, exactLabel, methodLabel
+} from "../schema.vok";
+import {
+    RunView, Filter, CatalogMeta, AdvisorCard, HardwareMatrix, MatrixCell, ParetoChart, ParetoPoint,
+    EntityPage, EntityRow, EntityStats, Facet,
+    fmtTpsX10, fmtTpsShort, fmtTokPerW, fmtVram, fmtMib, fmtParams, fmtCtxShort, gpuShortLabel, gpuSlug, userHandle,
+    entityHref, kindPath, kindLabel, engineNamesSummary, otherOpenAiEngineNames
+} from "../query.vok";
+import {
+    ModItem, Ex, statusBadgeClass, sourceBadgeClass, barPct, maxMetric,
+    runHref, modelHref, engineHref, gpuHref, trackBadgeClass,
+    conditionTooltip, diamondPoints,
+    filterHref, patchFilter, resetHref, revsHref, hasActiveFilters,
+    useCaseOptions, provenanceBadgeClass, provenanceBadgeLabel,
+    modelNameForSlug, osOptions, backendOptions, vramBudgets,
+    cellPrimaryValue, advisorRunsHref, lines, formatPowerDetail,
+    formatTokensTriple, displaySourceText, plural, coverage, indexLede
+} from "./format.vok";
+</script>
+
+<template fn="methodologyBody(meta: CatalogMeta)">
+    <div class="bench-hub">
+        <section class="b-hero">
+            <div class="b-hero-top">
+                <div>
+                    <p class="b-eyebrow">How VokBench Measures and Verifies</p>
+                    <h1>Methodology &amp; API</h1>
+                    <p class="b-lede">How runs are attested, what each provenance tier means, which workloads are measured, and how to query the public REST API.</p>
+                </div>
+                <div class="b-hero-actions">
+                    <a class="btn pri" href="/submit">Submit via Tool</a>
+                    <a class="btn" href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener">Source on GitHub ↗</a>
+                </div>
+            </div>
+        </section>
+
+        <div class="b-cli-grid">
+            <section class="card">
+                <div class="card-in">
+                    <h3>Live Challenge Attestation</h3>
+                    <p class="hint">Every CLI &amp; <code>/monitor</code> submission passes 4 server-verified gates before it lands on the leaderboard:</p>
+                    <ul class="b-guide-list">
+                        <li><strong>GitHub identity:</strong> anonymous or spoofed submissions are refused; every run is tied to a verified GitHub <code>@handle</code> and shows on its contributor page.</li>
+                        <li><strong>Single-use HMAC challenge:</strong> <code>POST /api/v1/challenge</code> issues fresh arithmetic, JSON nonce, and NIAH passkey parameters, consumed once.</li>
+                        <li><strong>Wall-clock proof:</strong> the time the server observes since the challenge must match the real workload duration.</li>
+                        <li><strong>Streaming telemetry coherence:</strong> token counts, TTFT, decode latency, and chunk counts must match the claimed tok/s. Re-running the same config &amp; engine version updates the row in place.</li>
+                    </ul>
+                </div>
+            </section>
+            <section class="card">
+                <div class="card-in">
+                    <h3>Provenance Tiers</h3>
+                    <ul class="b-guide-list">
+                        <li><span class="b-pill b-attested">Attested</span> — live challenge-verified CLI or <code>/monitor</code> run tied to a GitHub account.</li>
+                        <li><span class="b-pill b-src-internal">Vendor Run</span> — first-party benchmark on controlled, same-box hardware. Its method is on the run page: <code>suite-v1</code> (this CLI over HTTP), <code>engine-bench</code> (inside the engine's process, no HTTP server), or its own.</li>
+                        <li><span class="b-pill b-src-curated">Cited</span> — official engine docs or a structured public benchmark report with a permalink.</li>
+                        <li><span class="b-pill b-flagged">Flagged</span> — statistical outlier (&gt;3× baseline) or reported by 2+ users.</li>
+                    </ul>
+                </div>
+            </section>
+        </div>
+
+        <section class="card b-section">
+            <div class="card-in">
+                <h3>Comparability Tracks &amp; Engine Taxonomy</h3>
+                <p class="hint">Inspired by MLPerf Inference divisions, VokBench separates measurement methodologies and engine lineage symmetrically across every vendor — including first-party VokCloud runs:</p>
+                <div class="scrollx">
+                    <table class="b-table b-table-plain">
+                        <thead><tr><th>Track</th><th>Filter Value</th><th>Definition</th></tr></thead>
+                        <tbody>
+                            <tr each={tr of tracks()}>
+                                <td><span class={trackBadgeClass(tr.id)}>{tr.label}</span></td>
+                                <td class="mono small"><a class="b-cell-link" href={"/?track=" + tr.id}>{"track=" + tr.id}</a></td>
+                                <td>{tr.summary}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <ul class="b-guide-list b-top-gap">
+                    <li><strong>Engine lineage (<code>Core</code> / <code>Overlay</code> / <code>Fork</code>):</strong> runtime overlays (such as <a href="/engines/flashspec">FlashSpec</a> on <a href="/engines/vllm">vLLM</a>) and forks (such as <a href="/engines/strata">Strata</a> and <a href="/engines/polystrata">PolyStrata</a> on <a href="/engines/llama.cpp">llama.cpp</a>) are tracked as distinct engines with clickable lineage so they never distort their upstream engine's baseline numbers.</li>
+                    <li><strong>Fair Matrix &amp; Pareto filter (<code>Standard</code> vs <code>All</code>):</strong> by default (<code>Standard</code>), Matrix and Pareto compare practical serving runs — including community-patched builds, overlays, and text-only servers — while hiding <code>Restricted</code> profiles that distort real-world serving or auditability (<code>No Prefix Cache</code>, <code>Short Ctx</code> ≤16K, <code>Private Suite</code>). Toggle <strong>All (+N Restricted)</strong> (<code>?best=all</code>) to show and rank every run with zero exclusions.</li>
+                    <li><strong>Pareto Frontier:</strong> the <a href="/?view=pareto">Pareto Frontier view</a> plots interactivity (per-user tok/s) against system throughput (aggregate tok/s), filtering out restricted profiles by default or plotting every run under <code>?best=all</code>.</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="card b-section">
+            <div class="card-in">
+                <h3>Structured Condition Disclosures</h3>
+                <p class="hint">Every run transparently discloses serving restrictions, offload modes, and non-standard patches — auto-detected from launch flags as well as curated metadata:</p>
+                <div class="scrollx">
+                    <table class="b-table b-table-plain">
+                        <thead><tr><th>Tag</th><th>ID</th><th>Effect</th><th>Meaning</th></tr></thead>
+                        <tbody>
+                            <tr each={cs of conditionSpecs()}>
+                                <td><span class={cs.restrictsParity ? "b-cond-chip b-cond-chip-restrict" : "b-cond-chip"}>{cs.label}</span></td>
+                                <td class="mono small">{cs.id}</td>
+                                <td>
+                                    <span if={cs.restrictsParity} class="b-pill b-track-custom">Restricts Standard</span>
+                                    <span if={!cs.restrictsParity} class="muted small">Disclosure only</span>
+                                </td>
+                                <td>{cs.summary}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <section class="card b-section">
+            <div class="card-in">
+                <h3>Curation Policy</h3>
+                <ul class="b-guide-list">
+                    <li><strong>Current models:</strong> curated defaults focus on 2025–2026 architectures (MoE, GQA/MLA, modern dense).</li>
+                    <li><strong>Primary sources only:</strong> citations accept official engine benchmark docs/blogs or structured multi-metric benchmark repositories with exact commands and permalinks — never bug reports or estimated midpoints.</li>
+                    <li><strong>Apples-to-apples views:</strong> the Hardware × Engine Matrix and Pareto Frontier default to one model and hide restricted profiles; Engine Advisor defaults to practical full-capability runs (<code>track=standard</code>) and anchors every card to one hardware profile.</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="card b-section">
+            <div class="card-in">
+                <h3>Workloads</h3>
+                <div class="scrollx">
+                    <table class="b-table b-table-plain">
+                        <thead><tr><th>Workload</th><th>ID</th><th>What it measures</th></tr></thead>
+                        <tbody>
+                            <tr each={w of workloads()}>
+                                <td><a class="b-cell-link" href={"/?workload=" + Http.encode(w.id)}>{w.label}</a></td>
+                                <td class="mono small">{w.id}</td>
+                                <td>{w.summary}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <section class="card b-section" id="api">
+            <div class="card-in">
+                <h3>Public REST API ({Text.grouped(meta.totalRuns)} active runs)</h3>
+                <div class="b-scroll-hint">Swipe horizontally to view the full API table →</div>
+                <div class="scrollx">
+                    <table class="b-table b-table-plain">
+                        <thead>
+                            <tr><th>Method</th><th>Endpoint</th><th>Description</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/runs" data-hard="">/api/v1/runs</a></td><td>Filtered, sorted runs (<code>model</code>, <code>engine</code>, <code>engine_kind</code>, <code>gpu</code>, <code>track=standard|comparable|suite|serving|kernel|custom</code>, <code>best=all</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>, …).</td></tr>
+                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/meta" data-hard="">/api/v1/meta</a></td><td>Catalog metadata: models, engines (with <code>engine_kind</code> &amp; <code>base_engine</code>), tracks, condition definitions, and workloads.</td></tr>
+                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/advisor?model=qwen4-35b-a3b" data-hard="">/api/v1/advisor</a></td><td>Ranked Engine Advisor recommendations (<code>track=standard|comparable|suite|all</code>) with pros/cons and launch commands.</td></tr>
+                            <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/summary" data-hard="">/api/v1/summary</a></td><td>Best result per hardware, model, and engine.</td></tr>
+                            <tr><td class="mono">POST</td><td class="mono">/api/v1/challenge</td><td>Issue a fresh single-use HMAC-signed challenge for official-tool attestation.</td></tr>
+                            <tr><td class="mono">POST</td><td class="mono">/api/v1/runs</td><td>Submit an attested CLI batch (GitHub <code>Bearer gb_*</code> token + live challenge proof).</td></tr>
+                            <tr><td class="mono">POST</td><td class="mono">/api/v1/ingest/monitor</td><td>Submit an attested VokCloud <code>/monitor</code> run (GitHub auth + live challenge proof).</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    </div>
+</template>
+
+<template fn="methodologyPage(user: Option<User>, isAdmin: bool, meta: CatalogMeta)" export>
+    {Layout.chrome("methodology", user, isAdmin, methodologyBody(meta))}
+</template>
+
+<template fn="submitBody(user: Option<User>, origin: string, engines: Vec<BenchEngine>, tokens: Vec<BenchApiToken>, freshToken: string, notice: string)">
+    <div class="bench-hub">
+        <section class="b-hero">
+            <div class="b-hero-top">
+                <div>
+                    <p class="b-eyebrow">GitHub-Authenticated · Challenge-Attested Submissions</p>
+                    <h1>Submit Benchmarks via Official Tools</h1>
+                    <p class="b-lede">To keep the leaderboard trustworthy there is no manual number entry. Sign in with GitHub and submit live, server-attested runs with the <code>vokbench</code> CLI (any engine) or VokCloud <code>/monitor</code>.</p>
+                </div>
+                <div class="b-hero-actions">
+                    <a class="btn" href="/methodology">How Runs Are Verified</a>
+                    <a if={user !== undefined} class="btn" href={entityHref("user", user!.login)}>My Runs</a>
+                </div>
+            </div>
+        </section>
+
+        <div if={notice !== ""} class="callout" role="status"><p>{notice}</p></div>
+
+        <div if={freshToken !== ""} class="callout good" role="status">
+            <p><strong>Personal CLI token created — copy it now (it will not be shown again):</strong></p>
+            <div class="ui-code"><div class="bar"><span>token</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{freshToken}</code></pre></div>
+            <p class="small muted">Use with <code>export VOKBENCH_TOKEN=&lt;token&gt;</code> or paste into VokCloud <code>/monitor</code>.</p>
+        </div>
+
+        <div class="b-submit-layout">
+            <div>
+                <section class="card b-section">
+                    <div class="card-in">
+                        <h3>Step 1 — Sign in with GitHub</h3>
+                        <div if={user === undefined}>
+                            <p class="hint">Every run is attributed to your verified GitHub account (<code>@username</code>, public profile only — no repository access) and listed on your contributor page.</p>
+                            <p>
+                                <a class="btn pri gb-gh-btn" href="/auth/login?next=/submit" data-hard="">
+                                    <svg class="gb-gh-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+                                    <span>Sign in with GitHub</span>
+                                </a>
+                            </p>
+                        </div>
+                        <div if={user !== undefined}>
+                            <p>Signed in as <a href={entityHref("user", user!.login)}><strong>{"@" + user!.login}</strong></a> ({user!.name}). Run <code>vokbench login</code> in your terminal or generate a revocable personal token below.</p>
+                            <form method="post" action="/submit/token" class="b-form">
+                                <div class="b-grid-2">
+                                    <label>Token Label
+                                        <input name="label" maxlength="60" placeholder="e.g. RTX 5090 workstation or MacBook M4 Pro" value="Workstation CLI"/>
+                                    </label>
+                                    <div class="b-tok-btn-wrap">
+                                        <button class="btn pri" type="submit">Generate Personal CLI Token</button>
+                                    </div>
+                                </div>
+                            </form>
+                            <div if={tokens.length > 0}>
+                                <h4 class="small muted b-tok-list-title">Active Personal Tokens ({string(tokens.length)})</h4>
+                                <div each={t of tokens} class="b-token-row">
+                                    <div>
+                                        <strong>{t.label}</strong>
+                                        <span class="muted small mono">{" · " + t.id}</span>
+                                    </div>
+                                    <form method="post" action="/submit/token/revoke" class="b-inline-form">
+                                        <input type="hidden" name="token_id" value={t.id}/>
+                                        <button class="btn danger sm" type="submit">Revoke</button>
+                                    </form>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <section class="card b-section">
+                    <div class="card-in">
+                        <h3>Step 2 — Install &amp; Sign in from Your Terminal</h3>
+                        <p class="hint">A single static native binary (zero Python). Sign in once via browser GitHub OAuth or your local GitHub CLI (<code>gh</code>).</p>
+                        <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"curl -fsSL " + origin + "/install.sh | sh\nvokbench login          # browser GitHub OAuth\nvokbench login --gh     # or reuse your gh CLI session"}</code></pre></div>
+                    </div>
+                </section>
+
+                <section class="card b-section">
+                    <div class="card-in">
+                        <h3>Step 3 — Run the Official Benchmark Against Any Engine</h3>
+                        <p class="hint"><code>vokbench</code> auto-discovers engine, version, model, quantization, KV format, slots, GPU/CPU hardware, and live power draw. Add <code>--suite full</code> for C=1…32 plus 2K/16K cold/warm prefill.</p>
+                        <div class="b-engine-grid">
+                            <div class="b-engine-box">
+                                <h4><a class="b-cell-link" href="/engines/vokcloud">VokCloud</a></h4>
+                                <p>Auto-reads <code>/monitor/data</code> (version, KV bits, drafter, VRAM) — or use 1-click Submit inside <code>/monitor</code>.</p>
+                                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench run --url http://127.0.0.1:8000 --submit"}</code></pre></div>
+                            </div>
+                            <div class="b-engine-box">
+                                <h4><a class="b-cell-link" href="/engines/llama.cpp">llama.cpp</a></h4>
+                                <p>Auto-reads <code>/props</code> (build info, slots, n_ctx, GGUF quantization).</p>
+                                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench run --url http://127.0.0.1:8080 --submit"}</code></pre></div>
+                            </div>
+                            <div class="b-engine-box">
+                                <h4><a class="b-cell-link" href="/engines/ollama">Ollama</a></h4>
+                                <p>Auto-reads <code>/api/version</code>, <code>/api/ps</code>, and <code>/api/show</code> (quantization, VRAM, context).</p>
+                                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench run --url http://127.0.0.1:11434 --submit"}</code></pre></div>
+                            </div>
+                            <div class="b-engine-box">
+                                <h4><a class="b-cell-link" href="/engines/vllm">vLLM</a>{" & "}<a class="b-cell-link" href="/engines/sglang">SGLang</a></h4>
+                                <p>Auto-reads <code>/version</code>, <code>/get_server_info</code>, and <code>/v1/models</code>.</p>
+                                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench run --url http://127.0.0.1:8000 --suite full --submit"}</code></pre></div>
+                            </div>
+                            <div class="b-engine-box">
+                                <h4><a class="b-cell-link" href="/engines/mlx">MLX</a> (macOS)</h4>
+                                <p>Auto-detects Metal unified memory, <code>mlx_lm.server</code>, and 4-bit/8-bit quant tags.</p>
+                                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench run --url http://127.0.0.1:8080 --submit"}</code></pre></div>
+                            </div>
+                            <div class="b-engine-box">
+                                <h4>{otherOpenAiEngineNames(engines)}</h4>
+                                <p>Any OpenAI-compatible server works out of the box (pass <code>--engine</code> to override if needed). <a href="/engines">All engines →</a></p>
+                                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench run --url http://127.0.0.1:8000 --engine Basalt --submit"}</code></pre></div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            </div>
+
+            <aside class="b-submit-side">
+                <section class="card">
+                    <div class="card-in">
+                        <h3>Useful Commands</h3>
+                        <p class="hint">Inspect detected OS/CPU/GPU/VRAM/watts, check your login, or self-host your own VokBench.</p>
+                        <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench probe --json\nvokbench whoami\nvokbench serve --port 8810 --listen 127.0.0.1 --db bench.db"}</code></pre></div>
+                    </div>
+                </section>
+                <section class="card">
+                    <div class="card-in">
+                        <h3>Verification</h3>
+                        <p class="hint">Each submission is checked live: GitHub identity, a single-use server challenge, a wall-clock proof, and telemetry coherence. Re-running the same config &amp; engine version updates your row in place.</p>
+                        <p class="small"><a href="/methodology">Methodology, provenance tiers &amp; API →</a></p>
+                    </div>
+                </section>
+            </aside>
+        </div>
+    </div>
+</template>
+
+<template fn="submitPage(user: Option<User>, isAdmin: bool, origin: string, engines: Vec<BenchEngine>, tokens: Vec<BenchApiToken>, freshToken: string, notice: string)" export>
+    {Layout.chrome("submit", user, isAdmin, submitBody(user, origin, engines, tokens, freshToken, notice))}
+</template>
+
+<!-- CLI Browser Authorization Page (/auth/cli) -->
+<template fn="cliAuthPage(user: Option<User>, isAdmin: bool, code: string, done: bool, error: string)" export>
+    {Layout.chrome("submit", user, isAdmin, cliAuthBody(user, code, done, error))}
+</template>
+
+<template fn="cliAuthBody(user: Option<User>, code: string, done: bool, error: string)">
+    <section class="card b-auth-card">
+        <div class="card-in">
+            <p class="b-eyebrow">VokBench CLI Authorization</p>
+            <h1 class="b-auth-h1">Authorize vokbench CLI</h1>
+            <div if={error !== ""} class="callout warn"><p>{error}</p></div>
+            <div if={done} class="callout good">
+                <p><strong>Authorized!</strong> Your terminal is now signed in as <strong>{"@" + (user !== undefined ? user!.login : "")}</strong>. You can close this tab and return to your shell.</p>
+            </div>
+            <div if={!done && user !== undefined}>
+                <p class="hint">Signing in as <strong>{"@" + user!.login}</strong>. Confirm that the code below matches the code shown in your terminal:</p>
+                <div class="b-code-badge">{code !== "" ? code : "—"}</div>
+                <form method="post" action="/auth/cli" class="b-form" data-hard="">
+                    <label>Verification Code
+                        <input name="code" value={code} required maxlength="16" placeholder="ABCD-1234"/>
+                    </label>
+                    <div class="b-submit-actions">
+                        <button class="btn pri" type="submit">Approve CLI Sign-In</button>
+                        <a class="btn" href="/">Cancel</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </section>
+</template>
+
+<!-- VokCloud /monitor GitHub Token Handoff Page (/auth/monitor-token) -->
+<template fn="monitorTokenPage(user: Option<User>, isAdmin: bool, issuedToken: string, login: string, targetOrigin: string, rejectedOrigin: bool)" export>
+    {Layout.chrome("submit", user, isAdmin, monitorTokenBody(user, issuedToken, login, targetOrigin, rejectedOrigin))}
+</template>
+
+<template fn="monitorTokenBody(user: Option<User>, issuedToken: string, login: string, targetOrigin: string, rejectedOrigin: bool)">
+    <section class="card b-auth-card">
+        <div class="card-in">
+            <p class="b-eyebrow">VokCloud /monitor Connection</p>
+            <h1 class="b-auth-h1">Connect /monitor to VokBench</h1>
+            <div if={rejectedOrigin} class="callout warn" role="alert">
+                <p><strong>Automatic token handoff blocked:</strong> only local loopback origins (<code>127.0.0.1</code>, <code>localhost</code>, <code>[::1]</code>) or <code>vok.sh</code> can receive tokens via popup messaging. You can still copy the token manually below.</p>
+            </div>
+            <div if={issuedToken !== ""}>
+                <div class="callout good">
+                    <p if={targetOrigin !== ""}><strong>Connected as {"@" + login}!</strong> Sending token strictly to <code>{targetOrigin}</code>…</p>
+                    <p if={targetOrigin === ""}><strong>Token created as {"@" + login}!</strong> Copy this token into your VokCloud <code>/monitor</code> tab:</p>
+                </div>
+                <p if={targetOrigin !== ""} class="hint">If the window did not close automatically, copy this token into <code>/monitor</code>:</p>
+                <div class="ui-code"><div class="bar"><span>token</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code id="monitor-issued-token">{issuedToken}</code></pre></div>
+            </div>
+            <div if={issuedToken === "" && user !== undefined}>
+                <p if={targetOrigin !== ""} class="hint">Allow <code>{targetOrigin}</code> (your local VokCloud <code>/monitor</code>) to submit live challenge-attested benchmarks under your GitHub identity <strong>{"@" + user!.login}</strong>?</p>
+                <p if={targetOrigin === ""} class="hint">Create a personal VokBench token for VokCloud <code>/monitor</code> under your GitHub identity <strong>{"@" + user!.login}</strong>? (No automatic popup handoff will run without a verified local origin.)</p>
+                <form method="post" action="/auth/monitor-token" data-hard="">
+                    <input if={targetOrigin !== ""} type="hidden" name="origin" value={targetOrigin}/>
+                    <div class="b-submit-actions">
+                        <button class="btn pri" type="submit">Authorize /monitor as {"@" + user!.login}</button>
+                        <a class="btn" href="/">Cancel</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </section>
+</template>
+
+
+<template fn="moderateBody(meta: CatalogMeta, tab: string, items: Vec<ModItem>, banner: string)">
+    <div class="bench-hub">
+        <section class="b-hero">
+            <div class="b-hero-top">
+                <div>
+                    <p class="b-eyebrow">Admin Moderation &amp; Curated Sources</p>
+                    <h1>Moderate Benchmark Submissions</h1>
+                    <p class="b-lede">Review flagged outliers, verify attested submissions, or add cited benchmarks from published internet reports (Reddit, GitHub, official engine docs).</p>
+                </div>
+                <div class="b-hero-actions">
+                    <a class="btn" href="/">Back to Leaderboard</a>
+                </div>
+            </div>
+        </section>
+
+        <div if={banner !== ""} class="callout" role="status"><p>{banner}</p></div>
+
+        <section class="card b-section">
+            <div class="card-in">
+                <details class="b-flag-fold">
+                    <summary>Add Curated Internet Benchmark (requires Source URL &amp; Citation Label)</summary>
+                    <form method="post" action="/moderate/curate" class="b-form b-flag-form">
+                        <div class="b-grid-3">
+                            <label>Model *
+                                <input name="model" required maxlength="120" placeholder="e.g. Qwen4-35B-A3B"/>
+                            </label>
+                            <label>Engine *
+                                <select name="engine" required>
+                                    <option each={e of meta.allEngines} value={e.name}>{e.name}</option>
+                                </select>
+                            </label>
+                            <label>Engine Version *
+                                <input name="engine_version" required maxlength="64" placeholder="e.g. v0.7.2 or b13047"/>
+                            </label>
+                        </div>
+                        <div class="b-grid-3">
+                            <label>GPU Model *
+                                <input name="gpu" required maxlength="96" placeholder="e.g. NVIDIA GeForce RTX 5090"/>
+                            </label>
+                            <label>GPU Count
+                                <input name="gpu_count" type="number" min="1" max="16" value="1"/>
+                            </label>
+                            <label>VRAM per GPU (GB)
+                                <input name="vram_gb" type="number" min="0" max="1024" value="32"/>
+                            </label>
+                        </div>
+                        <div class="b-grid-3">
+                            <label>OS
+                                <select name="os">
+                                    <option each={o of osOptions()} value={o}>{o}</option>
+                                </select>
+                            </label>
+                            <label>Backend
+                                <select name="backend">
+                                    <option each={b of backendOptions()} value={b}>{b}</option>
+                                </select>
+                            </label>
+                            <label>Quantization
+                                <input name="quant" value="NVFP4" maxlength="32"/>
+                            </label>
+                        </div>
+                        <div class="b-grid-3">
+                            <label>Workload
+                                <select name="workload">
+                                    <option each={w of workloads()} value={w.id}>{w.label}</option>
+                                </select>
+                            </label>
+                            <label>Slots (C)
+                                <input name="slots" type="number" min="1" max="1024" value="1"/>
+                            </label>
+                            <label>Solo tok/s
+                                <input name="decode_solo" type="number" step="0.1" min="0" placeholder="e.g. 245.5"/>
+                            </label>
+                        </div>
+                        <div class="b-grid-3">
+                            <label>Aggregate tok/s
+                                <input name="decode_agg" type="number" step="0.1" min="0" placeholder="e.g. 1677.3"/>
+                            </label>
+                            <label>Prefill tok/s
+                                <input name="prefill_tps" type="number" step="0.1" min="0" placeholder="e.g. 8564"/>
+                            </label>
+                            <label>TTFT (ms)
+                                <input name="ttft_ms" type="number" min="0" value="0"/>
+                            </label>
+                        </div>
+                        <div class="b-grid-3">
+                            <label>Source Citation Label *
+                                <input name="source_label" required maxlength="60" placeholder="e.g. Reddit r/LocalLLaMA"/>
+                            </label>
+                            <label>Source URL *
+                                <input name="source_url" type="url" required maxlength="240" placeholder="https://www.reddit.com/r/LocalLLaMA/…"/>
+                            </label>
+                            <label>Author / Reporter
+                                <input name="submitter" maxlength="60" placeholder="e.g. u/username or Author"/>
+                            </label>
+                        </div>
+                        <label>Command &amp; Notes
+                            <input name="notes" maxlength="500" placeholder="Hardware topology, exact flags, context length…"/>
+                        </label>
+                        <div><button class="btn pri sm" type="submit">Publish Curated Benchmark</button></div>
+                    </form>
+                </details>
+            </div>
+        </section>
+
+        <nav class="b-tabs" aria-label="Moderation queues">
+            <a class={tab === "flagged" ? "b-tab active" : "b-tab"} href="/moderate?state=flagged" data-keep-scroll="">{"Flagged (" + string(meta.flaggedRuns) + ")"}</a>
+            <a class={tab === "unverified" ? "b-tab active" : "b-tab"} href="/moderate?state=unverified" data-keep-scroll="">Unverified</a>
+            <a class={tab === "removed" ? "b-tab active" : "b-tab"} href="/moderate?state=removed" data-keep-scroll="">Removed</a>
+            <a class={tab === "all" ? "b-tab active" : "b-tab"} href="/moderate?state=all" data-keep-scroll="">All Runs</a>
+        </nav>
+
+        <section if={items.length === 0} class="card b-empty">
+            <h3>Queue is clear</h3>
+            <p class="hint">No benchmark runs are waiting in the "{tab}" queue.</p>
+        </section>
+
+        <section each={item of items} data-k={"mod-" + item.view.run.id} class="card b-section">
+            <div class="card-in">
+                <div class="b-detail-top b-mod-top">
+                    <div>
+                        <div class="b-badges">
+                            <span class={statusBadgeClass(item.view.run.status)}>{statusLabel(item.view.run.status)}</span>
+                            <span if={item.view.run.attested} class="b-pill b-attested">Attested</span>
+                            <span class={sourceBadgeClass(item.view.run.sourceKind)}>{displaySourceText(item.view.run)}</span>
+                            <span class="b-chip">{workloadLabel(item.view.run.workload)}</span>
+                            <span if={item.view.run.flagCount > 0} class="b-pill b-flagged">{string(item.view.run.flagCount) + " flag(s)"}</span>
+                        </div>
+                        <h3 class="b-mod-title"><a href={"/runs/" + item.view.run.id}>{item.view.model.name + " · " + item.view.engine.name + " on " + gpuShortLabel(item.view.hw)}</a></h3>
+                        <p class="muted small mono">
+                            {"Solo: " + fmtTpsX10(item.view.run.decodeSoloX10) + " · Agg: " + fmtTpsX10(item.view.run.decodeAggX10) + " · Prefill: " + fmtTpsX10(item.view.run.prefillX10) + " · By: " + (item.view.run.submitter !== "" ? item.view.run.submitter : "—") + " · ID: " + item.view.run.id}
+                        </p>
+                    </div>
+                </div>
+                <p if={item.view.run.moderationNote !== ""} class="small muted"><strong>Note:</strong> {item.view.run.moderationNote}</p>
+                <div if={item.flags.length > 0}>
+                    <ul class="b-guide-list">
+                        <li each={fl of item.flags}><strong>{fl.reason}</strong>{fl.detail !== "" ? ": " + fl.detail : ""}</li>
+                    </ul>
+                </div>
+                <form method="post" action="/moderate" class="b-form">
+                    <input type="hidden" name="run_id" value={item.view.run.id}/>
+                    <input type="hidden" name="return_to" value={"/moderate?state=" + tab}/>
+                    <input name="note" value={item.view.run.moderationNote} placeholder="Audit note…" aria-label="Audit note" maxlength="280"/>
+                    <div class="b-mod-buttons">
+                        <button class="btn pri sm" name="action" value="verify" type="submit">Verify</button>
+                        <button class="btn sm" name="action" value="unverify" type="submit">Unverify</button>
+                        <button class="btn sm" name="action" value="flag" type="submit">Flag</button>
+                        <button class="btn danger sm" name="action" value="remove" type="submit">Remove</button>
+                        <button if={item.view.run.status === "removed"} class="btn sm" name="action" value="restore" type="submit">Restore</button>
+                    </div>
+                </form>
+            </div>
+        </section>
+    </div>
+</template>
+
+<template fn="moderatePage(user: Option<User>, isAdmin: bool, meta: CatalogMeta, tab: string, items: Vec<ModItem>, banner: string)" export>
+    {Layout.chrome("moderate", user, isAdmin, moderateBody(meta, tab, items, banner))}
+</template>
+
+<!-- Styled 404 Not Found Page -->
+<template fn="notFoundBody(heading: string, detail: string)">
+    <section class="card b-auth-card b-empty">
+        <div class="card-in">
+            <p class="b-eyebrow">404 · Not Found</p>
+            <h1 class="b-auth-h1">{heading}</h1>
+            <p class="hint">{detail}</p>
+            <div class="b-submit-actions b-center-actions">
+                <a class="btn pri" href="/">Back to Leaderboard</a>
+                <a class="btn" href="/advisor">Engine Advisor</a>
+            </div>
+        </div>
+    </section>
+</template>
+
+<template fn="notFoundPage(user: Option<User>, isAdmin: bool, heading: string, detail: string)" export>
+    {Layout.chrome("", user, isAdmin, notFoundBody(heading, detail))}
+</template>

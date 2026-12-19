@@ -1,22 +1,22 @@
 [
   {
-    "slug": "gizstack",
-    "name": "GizStack",
+    "slug": "vokcloud",
+    "name": "VokCloud",
     "aliases": [
       "gizinfer",
-      "gizlang",
+      "vok",
       "giz",
-      "@giz/llm"
+      "@vok/llm"
     ],
     "model_hints": [],
-    "license": "Free binary (Apache-2.0 CLI & GizHW)",
-    "website": "https://gizstack.com/inference",
+    "license": "Free binary (Apache-2.0 CLI & VokHW)",
+    "website": "https://vok.sh/inference",
     "runtime_stack": "Single static giz binary + .so plugins (0 Python)",
     "backends": "CUDA,ROCm/HIP,Metal,CPU",
     "os_list": "Linux,Windows,macOS",
     "pros": "Single static CLI with zero Python or CUDA toolkit setup and built-in /monitor + OpenAI/Anthropic/MCP API\nNative NVFP4, OCP MXFP4, Q2, DFlash 2 + Wide-64 lossless speculative decoding, and high-concurrency batching\nAutomatic LFU VRAM + pinned RAM expert tiering for 8–16 GB GPUs",
-    "cons": "Inference runtime plugins (@giz/llm) are closed-source free binaries (compiler, CLI, and GizHW are Apache-2.0)\nSmaller third-party model catalog than llama.cpp or vLLM\nIntel Arc and Vulkan backends are not supported yet",
-    "install_cmd": "npm install -g @gizai/cli && giz serve gizai/Qwen4-35B-A3B-Gizlang-NV4 --port 8000",
+    "cons": "Inference runtime plugins (@vok/llm) are closed-source free binaries (compiler, CLI, and VokHW are Apache-2.0)\nSmaller third-party model catalog than llama.cpp or vLLM\nIntel Arc and Vulkan backends are not supported yet",
+    "install_cmd": "curl -fsSL https://vok.sh/install | sh && vok serve vok-sh/Qwen4-35B-A3B-Vok-NV4 --port 8000",
     "engine_kind": "core",
     "base_engine": ""
   },

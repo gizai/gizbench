@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Shared VokBench HTTP AppContext, versioned Snapshot/RenderCache helpers, rate-limiting, and response builders.
+import * as Http from "vok/http";
+import {Request, Response, Header, Budget, Limiter, Asset} from "vok/http";
+import * as Server from "@vok/app/server";
+import * as Memory from "vok/memory";
+import * as Security from "vok/security";
+import * as Task from "vok/task";
+import * as Data from "@vok/model/data";
+import * as Query from "./query.vok";
+import * as Auth from "./auth.vok";
+import {AuthConfig, User} from "./auth.vok";
+import * as PagesView from "./views/pages.vhtml";
+
+export const MAX_BODY_BYTES: i64 = 131072;
+export const RENDER_CACHE_BYTES: i64 = 16 * 1024 * 1024;
+export const RENDER_CACHE_SECONDS: i64 = 60;
+export type AppHandler = (ctx: AppContext, request: Request, params: Http.Params) => Response;
+export type CachedSnapshot = { version: i64; snap: Option<Query.Snapshot>; };
+export type RequestSession = { user: Option<User>; admin: bool; };
+
+export type AppContext = {
+    db: Data.Db;
+    auth: AuthConfig;
+    shell: Server.Shell;
+    limiter: Limiter;
+    dataVersion: Task.Atomic;
+    snapCache: Ref<CachedSnapshot>;
+    renderCache: Server.RenderCache<AppContext>;
+    service: Server.Compiled<AppContext>;
+    logoLightAsset: Asset;
+    logoDarkAsset: Asset;
+    markAsset: Asset;
+};
+
+export function getSnapshot(ctx: AppContext): Query.Snapshot {
+    const ver = ctx.dataVersion.load();
+    const cached = Memory.load(ctx.snapCache);
+    if (cached.version === ver && cached.snap !== undefined) { return cached.snap!; }
+    const fresh = Query.loadSnapshot(ctx.db);
+    Memory.store(ctx.snapCache, { version: ver, snap: fresh });
+    return fresh;
+}
+
+export function bumpDataVersion(ctx: AppContext): void {
+    void(ctx.dataVersion.fetchAdd(1));
+    ctx.renderCache.invalidate("catalog");
+}
+
+export function errJson(status: i64, msg: string): Response {
+    return Server.jsonReply({ error: msg }, status, [Header("cache-control", "no-store")]);
+}
+
+export function noStoreJson<T>(value: T, status: i64 = Http.STATUS_OK): Response {
+    return Server.jsonReply(value, status, [Header("cache-control", "no-store")]);
+}
+
+export function cacheableJson<T>(value: T): Response {
+    return Server.jsonReply(value, Http.STATUS_OK, [Header("cache-control", "public, max-age=30")]);
+}
+
+export function ssrPage(ctx: AppContext, request: Request, title: string, body: bytes, status: i64 = Http.STATUS_OK): Response {
+    const resp = Server.page(request, ctx.shell, title, body, "private, no-cache");
+    return status === Http.STATUS_OK ? resp : Response(status, resp.headers, resp.body);
+}
+
+export function notFoundPage(ctx: AppContext, request: Request, user: Option<User>, admin: bool, heading: string, detail: string): Response {
+    return ssrPage(ctx, request, `${heading} · VokBench`, PagesView.notFoundPage(user, admin, heading, detail).markup, Http.STATUS_NOT_FOUND);
+}
+
+export function safeForm(request: Request): Http.Params {
+    try { return Server.formBody(request); } catch { return Http.Params([], []); }
+}
+
+function trustedProxies(): Vec<string> {
+    const raw = (sys.environment("VOKBENCH_TRUSTED_PROXIES") ?? "127.0.0.1,::1").trim();
+    if (raw === "" || raw.toLowerCase() === "none") { return []; }
+    let out: Vec<string> = [];
+    for (const part of raw.split(",")) {
+        const p = part.trim();
+        if (p !== "") { out.push(p); }
+    }
+    return out;
+}
+
+export function clientHash(request: Request): string {
+    return Security.digest(utf8(Http.clientOf(request, trustedProxies()))).byteSlice(0, 24);
+}
+
+export function throttle(ctx: AppContext, request: Request, scope: string, perClient: i64, globalCap: i64): bool {
+    const who = clientHash(request);
+    return ctx.limiter.spendAll([
+        Budget(`bench:${scope}:${who}`, 0, perClient, 3600000),
+        Budget(`bench:${scope}:all`, 0, globalCap, 600000)
+    ], sys.time());
+}
+
+export function sessionOf(ctx: AppContext, request: Request): RequestSession {
+    const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
+    return { user, admin: Auth.isAdmin(ctx.auth, request, user) };
+}
+
+/** Route guard: enforces admin authentication on protected API endpoints. */
+export function requireAdminApi(ctx: AppContext, request: Request, _params: Http.Params): Option<Response> {
+    if (!sessionOf(ctx, request).admin) {
+        return errJson(Http.STATUS_FORBIDDEN, "Admin authentication is required.");
+    }
+    return undefined;
+}

@@ -1,0 +1,455 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Canonical VokBench CLI report serialization, Markdown formatting, live challenge fetching,
+// and challenge-attested batch submission (`POST ${endpoint}/api/v1/runs`).
+import * as JsonMod from "vok/json";
+import {Json} from "vok/json";
+import * as Text from "vok/text";
+import * as Probe from "./probe.vok";
+import {HardwareProfile} from "./probe.vok";
+import {BenchReport, WorkloadResult, ChallengeParams} from "./runner.vok";
+import {GateCheckResult} from "../workloads/suite_v1.vok";
+import {VERSION, trimTrailingSlash} from "../web/schema.vok";
+import {requestJson} from "../common/http_client.vok";
+
+export const CLI_VERSION = VERSION;
+
+export type SubmitReceipt = {
+    workload: string;
+    ok: bool;
+    id: string;
+    status: string;
+    url: string;
+    updated: bool;
+    autoFlagged: bool;
+    error: string;
+};
+
+function fmt1(v: f64): string {
+    if (!(v > 0.0)) { return "—"; }
+    const x10 = i64(Math.round(v * 10.0));
+    if (x10 >= 1000) { return Text.grouped((x10 + 5) / 10); }
+    return `${x10 / 10}.${x10 % 10}`;
+}
+
+function round1(v: f64): f64 {
+    return f64(i64(Math.round(v * 10.0))) / 10.0;
+}
+
+type WorkloadWire = {
+    id: string;
+    label: string;
+    slots: i64;
+    prompt_tokens: i64;
+    cached_tokens: i64;
+    output_tokens: i64;
+    total_output_tokens: i64;
+    decode_solo_tps: f64;
+    decode_agg_tps: f64;
+    peak_agg_tps: f64;
+    active_slots_peak: i64;
+    prefill_tps: f64;
+    ttft_ms: i64;
+    ttft_p50_ms: i64;
+    ttft_p95_ms: i64;
+    ttft_max_ms: i64;
+    decode_ms: i64;
+    dur_p50_ms: i64;
+    dur_max_ms: i64;
+    warm_ttft_ms: i64;
+    cache_speedup: f64;
+    wall_ms: i64;
+    chunk_count: i64;
+    error_count: i64;
+    watts: i64;
+    tok_per_w: f64;
+    vram_used_mib: i64;
+};
+
+type GateWire = {
+    id: string;
+    name: string;
+    passed: bool;
+    detail: string;
+    response_preview: string;
+    raw_output: string;
+};
+
+type ReportWire = {
+    schema_version: i64;
+    suite_version: string;
+    measured_at_ms: i64;
+    measured_day: string;
+    target_url: string;
+    model: string;
+    engine: string;
+    engine_version: string;
+    quant: string;
+    kv_format: string;
+    draft_method: string;
+    context_len: i64;
+    command: string;
+    submitter: string;
+    notes: string;
+    challenge_token: string;
+    exact_pass: i64;
+    hardware: Probe.HardwareWire;
+    gates: Vec<GateWire>;
+    runs: Vec<WorkloadWire>;
+};
+
+function workloadWire(w: WorkloadResult): WorkloadWire {
+    return {
+        id: w.id, label: w.label, slots: w.slots,
+        prompt_tokens: w.promptTokens, cached_tokens: w.cachedTokens,
+        output_tokens: w.outputTokens, total_output_tokens: w.totalOutputTokens,
+        decode_solo_tps: round1(w.decodeSoloTps), decode_agg_tps: round1(w.decodeAggTps),
+        peak_agg_tps: round1(w.peakAggTps), active_slots_peak: w.activeSlotsPeak, prefill_tps: round1(w.prefillTps),
+        ttft_ms: w.ttftMs, ttft_p50_ms: w.ttftP50Ms, ttft_p95_ms: w.ttftP95Ms, ttft_max_ms: w.ttftMaxMs,
+        decode_ms: w.decodeMs, dur_p50_ms: w.durP50Ms, dur_max_ms: w.durMaxMs,
+        warm_ttft_ms: w.warmTtftMs, cache_speedup: round1(w.cacheSpeedup),
+        wall_ms: w.wallMs, chunk_count: w.chunkCount, error_count: w.errorCount,
+        watts: w.watts, tok_per_w: round1(w.tokPerW), vram_used_mib: w.vramUsedMib
+    };
+}
+
+function gateWire(g: GateCheckResult): GateWire {
+    return {
+        id: g.id, name: g.name, passed: g.passed,
+        detail: g.detail, response_preview: g.responsePreview, raw_output: g.rawOutput
+    };
+}
+
+/** Encodes a BenchReport into canonical schema_version=2 JSON via compiler-native serde. */
+export function encodeReport(r: BenchReport): string {
+    const wire: ReportWire = {
+        schema_version: r.schemaVersion, suite_version: r.suiteVersion,
+        measured_at_ms: r.measuredAtMs, measured_day: r.measuredDay, target_url: r.targetUrl,
+        model: r.model, engine: r.engine, engine_version: r.engineVersion,
+        quant: r.quant, kv_format: r.kvFormat, draft_method: r.draftMethod, context_len: r.contextLen,
+        command: r.command, submitter: r.submitter, notes: r.notes, challenge_token: r.challengeToken,
+        exact_pass: r.exactPass,
+        hardware: Probe.hardwareWire(r.hardware),
+        gates: r.gates.map(gateWire),
+        runs: r.runs.map(workloadWire)
+    };
+    return JsonMod.encodeIndented(wire, 2).valueOr(JSON.stringify(wire));
+}
+
+/** Parses a canonical JSON report from disk for `vokbench submit`. */
+export function parseReport(raw: string): BenchReport throws string {
+    const parsed = JsonMod.parse(raw).maybe();
+    if (parsed === undefined || !parsed!.isObject()) {
+        throw "Invalid JSON report file.";
+    }
+    const j = parsed!;
+    const sv = j.field("schema_version").integerOr(1);
+    const hwJ = j.field("hardware");
+    const hw: HardwareProfile = {
+        os: hwJ.field("os").text(),
+        osVersion: hwJ.field("os_version").text(),
+        arch: hwJ.field("arch").text(),
+        cpuModel: hwJ.field("cpu_model").text(),
+        cpuCores: hwJ.field("cpu_cores").integerOr(1),
+        hostRamMib: hwJ.field("host_ram_mib").integerOr(0),
+        gpuVendor: hwJ.field("gpu_vendor").text(),
+        gpuModel: hwJ.field("gpu_model").text(),
+        gpuArch: hwJ.field("gpu_arch").text(),
+        gpuCount: Math.maxI64(1, hwJ.field("gpu_count").integerOr(1)),
+        vramPerGpuMib: hwJ.field("vram_per_gpu_mib").integerOr(0),
+        vramTotalMib: hwJ.field("vram_total_mib").integerOr(0),
+        backend: hwJ.field("backend").text(),
+        driverVersion: hwJ.field("driver_version").text(),
+        watts: hwJ.field("watts").integerOr(0),
+        tempC: hwJ.field("temp_c").integerOr(0),
+        topology: hwJ.field("topology").text()
+    };
+    let gates: Vec<GateCheckResult> = [];
+    for (const gj of j.field("gates").list()) {
+        gates.push({
+            id: gj.field("id").text(),
+            name: gj.field("name").text(),
+            passed: gj.field("passed").boolean(),
+            detail: gj.field("detail").text(),
+            responsePreview: gj.field("response_preview").text(),
+            rawOutput: gj.field("raw_output").text() !== "" ? gj.field("raw_output").text() : gj.field("response_preview").text()
+        });
+    }
+    let runs: Vec<WorkloadResult> = [];
+    for (const rj of j.field("runs").list()) {
+        const slots = Math.maxI64(1, rj.field("slots").integerOr(1));
+        const outTok = rj.field("output_tokens").integerOr(0);
+        const aggTps = rj.field("decode_agg_tps").numberOr(0.0);
+        const ttft = rj.field("ttft_ms").integerOr(0);
+        const wall = rj.field("wall_ms").integerOr(0);
+        runs.push({
+            id: rj.field("id").text(),
+            label: rj.field("label").text(),
+            slots,
+            promptTokens: rj.field("prompt_tokens").integerOr(0),
+            cachedTokens: rj.field("cached_tokens").integerOr(0),
+            outputTokens: outTok,
+            totalOutputTokens: rj.field("total_output_tokens").integerOr(outTok * slots),
+            decodeSoloTps: rj.field("decode_solo_tps").numberOr(0.0),
+            decodeAggTps: aggTps,
+            peakAggTps: rj.field("peak_agg_tps").numberOr(aggTps),
+            activeSlotsPeak: rj.field("active_slots_peak").integerOr(slots),
+            prefillTps: rj.field("prefill_tps").numberOr(0.0),
+            ttftMs: ttft,
+            ttftP50Ms: rj.field("ttft_p50_ms").integerOr(ttft),
+            ttftP95Ms: rj.field("ttft_p95_ms").integerOr(ttft),
+            ttftMaxMs: rj.field("ttft_max_ms").integerOr(ttft),
+            decodeMs: rj.field("decode_ms").integerOr(wall),
+            durP50Ms: rj.field("dur_p50_ms").integerOr(wall),
+            durMaxMs: rj.field("dur_max_ms").integerOr(wall),
+            warmTtftMs: rj.field("warm_ttft_ms").integerOr(0),
+            cacheSpeedup: rj.field("cache_speedup").numberOr(0.0),
+            wallMs: wall,
+            chunkCount: Math.maxI64(1, rj.field("chunk_count").integerOr(1)),
+            errorCount: rj.field("error_count").integerOr(0),
+            watts: rj.field("watts").integerOr(0),
+            tokPerW: rj.field("tok_per_w").numberOr(0.0),
+            vramUsedMib: rj.field("vram_used_mib").integerOr(0)
+        });
+    }
+    if (runs.length === 0) {
+        throw "Report contains no benchmark runs.";
+    }
+    return {
+        schemaVersion: sv,
+        suiteVersion: j.field("suite_version").text() !== "" ? j.field("suite_version").text() : "suite-v1",
+        measuredAtMs: j.field("measured_at_ms").integerOr(sys.time()),
+        measuredDay: j.field("measured_day").text(),
+        targetUrl: j.field("target_url").text(),
+        model: j.field("model").text(),
+        engine: j.field("engine").text(),
+        engineVersion: j.field("engine_version").text(),
+        quant: j.field("quant").text(),
+        kvFormat: j.field("kv_format").text(),
+        draftMethod: j.field("draft_method").text(),
+        contextLen: j.field("context_len").integerOr(0),
+        command: j.field("command").text(),
+        submitter: j.field("submitter").text(),
+        notes: j.field("notes").text(),
+        challengeToken: j.field("challenge_token").text(),
+        hardware: hw,
+        gates,
+        exactPass: j.field("exact_pass").integerOr(0),
+        runs
+    };
+}
+
+/** Renders a clean GitHub-flavored Markdown benchmark report table. */
+export function renderMarkdown(r: BenchReport): string {
+    const hw = r.hardware;
+    const vramStr = hw.vramPerGpuMib > 0 ? `${hw.gpuCount}× ${(hw.vramPerGpuMib + 512) / 1024} GB` : "CPU";
+    let lines: Vec<string> = [
+        `## VokBench Report (${r.suiteVersion})`,
+        "",
+        `- **Model:** \`${r.model}\``,
+        `- **Engine:** ${r.engine}${r.engineVersion !== "" ? ` (${r.engineVersion})` : ""} · Quant \`${r.quant}\` · KV \`${r.kvFormat}\` · Draft \`${r.draftMethod}\``,
+        `- **Hardware:** ${hw.gpuCount}× ${hw.gpuModel} (${vramStr}) · ${hw.os} · ${hw.backend}${hw.gpuArch !== "" ? ` (${hw.gpuArch})` : ""}`,
+        `- **Correctness Gates:** ${r.exactPass > 0 ? "**PASS** (exact_pass=1)" : "**FAIL** (exact_pass=0)"}`,
+        "",
+        "| Workload | Slots | Active | Solo tok/s | Aggregate tok/s | Peak tok/s | Prefill tok/s | TTFT (p50/max) | Power | tok/s/W |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    ];
+    for (const w of r.runs) {
+        const ttft = w.slots > 1 && w.ttftMaxMs > 0
+            ? `${w.ttftP50Ms}/${w.ttftMaxMs} ms`
+            : (w.ttftMs > 0 ? `${w.ttftMs} ms` : "—");
+        const active = w.slots > 1 ? `${w.activeSlotsPeak}` : "1";
+        const watts = w.watts > 0 ? `${w.watts} W` : "—";
+        lines.push(`| ${w.label} | ${w.slots} | ${active} | ${fmt1(w.decodeSoloTps)} | ${fmt1(w.decodeAggTps)} | ${fmt1(w.peakAggTps)} | ${fmt1(w.prefillTps)} | ${ttft} | ${watts} | ${fmt1(w.tokPerW)} |`);
+    }
+    if (r.gates.length > 0) {
+        lines.push("");
+        lines.push("### Correctness Verification Gates");
+        for (const g of r.gates) {
+            lines.push(`- [${g.passed ? "x" : " "}] **${g.name}**: ${g.detail}`);
+        }
+    }
+    return lines.join("\n");
+}
+
+/** Fetches a fresh HMAC-signed live challenge from `POST ${endpoint}/api/v1/challenge` before executing the suite. */
+export function fetchChallenge(endpoint: string, token: string): ChallengeParams throws string {
+    const url = `${trimTrailingSlash(endpoint)}/api/v1/challenge`;
+    const rep = requestJson("POST", url, token.trim(), b"", 65536);
+    const doc = rep.json;
+    if (rep.status < 200 || rep.status >= 300 || doc === undefined) {
+        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${rep.status}`;
+        throw `Challenge request failed: ${msg}`;
+    }
+    const j = doc!;
+    const tok = j.field("token").text().trim();
+    if (tok === "") { throw "Server returned an empty challenge token."; }
+    return {
+        token: tok,
+        arithA: j.field("arith_a").integerOr(17),
+        arithB: j.field("arith_b").integerOr(23),
+        arithC: j.field("arith_c").integerOr(91),
+        jsonNonce: j.field("json_nonce").integerOr(42),
+        niahNeedle: j.field("niah_needle").text()
+    };
+}
+
+type GateAnswersWire = { arithmetic: string; json: string; niah: string; };
+type AttestationWire = { tool: string; version: string; challenge_token: string; gate_answers: GateAnswersWire; };
+type SubmitBatchWire = {
+    attestation: AttestationWire;
+    model: string; engine: string; engine_version: string;
+    quant: string; kv_format: string; draft_method: string;
+    os: string; os_version: string; backend: string;
+    gpu_vendor: string; gpu_model: string; gpu_arch: string;
+    gpu_count: i64; vram_per_gpu_mib: i64;
+    cpu_model: string; host_ram_mib: i64; topology: string;
+    suite_version: string; command: string; notes: string;
+    measured_day: string; runs: Vec<SubmitRunWire>;
+};
+
+type SubmitRunWire = {
+    workload: string;
+    slots: i64;
+    prompt_tokens: i64;
+    cached_tokens: i64;
+    output_tokens: i64;
+    context_len: i64;
+    decode_solo_tps: f64;
+    decode_agg_tps: f64;
+    prefill_tps: f64;
+    ttft_ms: i64;
+    decode_ms: i64;
+    wall_ms: i64;
+    chunk_count: i64;
+    watts: i64;
+    tok_per_w: f64;
+    vram_used_mib: i64;
+    notes: string;
+};
+
+/** Submits the complete attested benchmark batch atomically to `POST ${endpoint}/api/v1/runs`. */
+export function submitReport(r: BenchReport, endpoint: string, token: string): Vec<SubmitReceipt> throws string {
+    const targetUrl = `${trimTrailingSlash(endpoint)}/api/v1/runs`;
+    const hw = r.hardware;
+    let arithOut = "";
+    let jsonOut = "";
+    let niahOut = "";
+    for (const g of r.gates) {
+        if (g.id === "arithmetic") { arithOut = g.rawOutput !== "" ? g.rawOutput : g.responsePreview; }
+        else if (g.id === "json-schema") { jsonOut = g.rawOutput !== "" ? g.rawOutput : g.responsePreview; }
+        else if (g.id === "niah") { niahOut = g.rawOutput !== "" ? g.rawOutput : g.responsePreview; }
+    }
+
+    let runObjs: Vec<SubmitRunWire> = [];
+    for (const w of r.runs) {
+        const warmNote = w.warmTtftMs > 0 ? ` Warm prefix-cache TTFT: ${w.warmTtftMs} ms (${fmt1(w.cacheSpeedup)}x speedup).` : "";
+        const gateNote = r.exactPass > 0 ? " Live dynamic correctness gates: PASS." : " Live dynamic correctness gates: FAIL.";
+        const fullNotes = `${r.notes}${warmNote}${gateNote}`.trim();
+        runObjs.push({
+            workload: w.id, slots: w.slots,
+            prompt_tokens: w.promptTokens, cached_tokens: w.cachedTokens, output_tokens: w.outputTokens,
+            context_len: r.contextLen,
+            decode_solo_tps: round1(w.decodeSoloTps), decode_agg_tps: round1(w.decodeAggTps), prefill_tps: round1(w.prefillTps),
+            ttft_ms: w.ttftMs, decode_ms: w.decodeMs, wall_ms: w.wallMs, chunk_count: w.chunkCount,
+            watts: w.watts, tok_per_w: round1(w.tokPerW),
+            vram_used_mib: w.vramUsedMib, notes: fullNotes
+        });
+    }
+
+    const body: SubmitBatchWire = {
+        attestation: {
+            tool: "vokbench-cli",
+            version: CLI_VERSION,
+            challenge_token: r.challengeToken,
+            gate_answers: { arithmetic: arithOut, json: jsonOut, niah: niahOut }
+        },
+        model: r.model, engine: r.engine, engine_version: r.engineVersion,
+        quant: r.quant, kv_format: r.kvFormat, draft_method: r.draftMethod,
+        os: hw.os, os_version: hw.osVersion, backend: hw.backend,
+        gpu_vendor: hw.gpuVendor, gpu_model: hw.gpuModel, gpu_arch: hw.gpuArch,
+        gpu_count: hw.gpuCount, vram_per_gpu_mib: hw.vramPerGpuMib,
+        cpu_model: hw.cpuModel, host_ram_mib: hw.hostRamMib, topology: hw.topology,
+        suite_version: r.suiteVersion, command: r.command, notes: r.notes,
+        measured_day: r.measuredDay, runs: runObjs
+    };
+    const bodyStr = JSON.stringify(body);
+
+    const rep = requestJson("POST", targetUrl, token.trim(), utf8(bodyStr), 262144);
+    const respDoc = rep.json;
+    if (rep.status < 200 || rep.status >= 300 || respDoc === undefined) {
+        const errMsg = respDoc !== undefined && respDoc!.field("error").text() !== ""
+            ? respDoc!.field("error").text()
+            : `HTTP ${rep.status}`;
+        return [{ workload: "batch", ok: false, id: "", status: "", url: "", updated: false, autoFlagged: false, error: errMsg }];
+    }
+
+    let receipts: Vec<SubmitReceipt> = [];
+    const results = respDoc!.field("results").list();
+    if (results.length > 0) {
+        for (const item of results) {
+            receipts.push({
+                workload: item.field("workload").text(),
+                ok: true,
+                id: item.field("id").text(),
+                status: item.field("status").text(),
+                url: item.field("url").text(),
+                updated: item.field("updated").boolean(),
+                autoFlagged: item.field("auto_flagged").boolean(),
+                error: ""
+            });
+        }
+        return receipts;
+    }
+    return [{
+        workload: r.runs.length > 0 ? r.runs[0].id : "run",
+        ok: true,
+        id: respDoc!.field("id").text(),
+        status: respDoc!.field("status").text(),
+        url: respDoc!.field("url").text(),
+        updated: respDoc!.field("updated").boolean(),
+        autoFlagged: respDoc!.field("auto_flagged").boolean(),
+        error: ""
+    }];
+}
+
+export type CatalogSyncReceipt = {
+    models: i64;
+    engines: i64;
+    hardware: i64;
+    runsCreated: i64;
+    runsUpdated: i64;
+    runsRemoved: i64;
+};
+
+/** Pushes a JSON catalog patch to `POST ${endpoint}/api/v1/admin/catalog` (zero-deploy DB update). */
+export function syncCatalog(endpoint: string, token: string, payloadJson: string): CatalogSyncReceipt throws string {
+    const targetUrl = `${trimTrailingSlash(endpoint)}/api/v1/admin/catalog`;
+    const rep = requestJson("POST", targetUrl, token.trim(), utf8(payloadJson), 262144);
+    const doc = rep.json;
+    if (rep.status < 200 || rep.status >= 300 || doc === undefined) {
+        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${rep.status}`;
+        throw `Catalog sync failed: ${msg}`;
+    }
+    return {
+        models: doc!.field("models").integerOr(0),
+        engines: doc!.field("engines").integerOr(0),
+        hardware: doc!.field("hardware").integerOr(0),
+        runsCreated: doc!.field("runs_created").integerOr(0),
+        runsUpdated: doc!.field("runs_updated").integerOr(0),
+        runsRemoved: doc!.field("runs_removed").integerOr(0)
+    };
+}
+
+/** Pulls the live DB catalog from `GET ${endpoint}/api/v1/admin/catalog` (admin-only). */
+export function pullCatalog(endpoint: string, token: string, includeAll: bool = false): string throws string {
+    const targetUrl = `${trimTrailingSlash(endpoint)}/api/v1/admin/catalog${includeAll ? "?all=1" : ""}`;
+    const rep = requestJson("GET", targetUrl, token.trim(), b"", 4194304);
+    const doc = rep.json;
+    if (rep.status < 200 || rep.status >= 300 || doc === undefined) {
+        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${rep.status}`;
+        throw `Catalog pull failed: ${msg}`;
+    }
+    return JsonMod.stringifyIndented(doc!, 2);
+}

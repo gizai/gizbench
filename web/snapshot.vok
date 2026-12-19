@@ -1,0 +1,634 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Snapshot loading, display formatters, entity facets/pages (models, engines, GPUs, contributors),
+// and version-collapsed run filtering for VokBench.
+import * as Data from "@vok/model/data";
+import * as Http from "vok/http";
+import * as Task from "vok/task";
+import * as Text from "vok/text";
+import {
+    BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
+    isComparableTrack, isStandardRankTrack,
+    engineKindLabel, engineLineageShort, canonicalEngineKind
+} from "./schema.vok";
+import {slugify} from "./normalize.vok";
+
+export type RunView = {
+    run: BenchRun;
+    model: BenchModel;
+    engine: BenchEngine;
+    hw: BenchHardware;
+    olderVersions: i64;
+};
+
+export type Filter = {
+    q: string;
+    model: string;
+    engine: string;
+    gpu: string;
+    gpuCountMin: i64;
+    vramMinGb: i64;
+    vramMaxGb: i64;
+    os: string;
+    backend: string;
+    quant: string;
+    workload: string;
+    source: string;
+    user: string;
+    verifiedOnly: bool;
+    exactOnly: bool;
+    allVersions: bool;
+    scope: string;
+    track: string;
+    bestMode: string;
+    engineKind: string;
+    sort: string;
+    view: string;
+};
+
+/** One linked entity (model, engine, GPU, or contributor) with its active run count. */
+export type Facet = {
+    kind: string;
+    key: string;
+    label: string;
+    count: i64;
+};
+
+/** Aggregates over one entity's runs: counts, best metrics, dates, and the other entities it ran with. */
+export type EntityStats = {
+    runs: i64;
+    verified: i64;
+    bestSoloX10: i64;
+    bestAggX10: i64;
+    bestPrefillX10: i64;
+    firstDay: string;
+    lastDay: string;
+    models: Vec<Facet>;
+    engines: Vec<Facet>;
+    gpus: Vec<Facet>;
+    users: Vec<Facet>;
+};
+
+export type Fact = { label: string; value: string; };
+export type Link = { label: string; href: string; };
+
+/** One row of an entity index page (/models, /engines, /gpus, /users). */
+export type EntityRow = {
+    key: string;
+    label: string;
+    sub: string;
+    avatar: string;
+    stats: EntityStats;
+};
+
+/** Header data of one entity page; `engine` carries the trade-offs and launch command of an engine page. */
+export type EntityPage = {
+    kind: string;
+    key: string;
+    title: string;
+    avatar: string;
+    facts: Vec<Fact>;
+    links: Vec<Link>;
+    engine: Option<BenchEngine>;
+    stats: EntityStats;
+};
+
+export type CatalogMeta = {
+    models: Vec<BenchModel>;
+    engines: Vec<BenchEngine>;
+    allEngines: Vec<BenchEngine>;
+    gpus: Vec<Facet>;
+    contributors: i64;
+    quants: Vec<string>;
+    totalRuns: i64;
+    verifiedRuns: i64;
+    labRuns: i64;
+    attestedRuns: i64;
+    citedRuns: i64;
+    exactRuns: i64;
+    communityRuns: i64;
+    flaggedRuns: i64;
+};
+
+export type Snapshot = {
+    models: Map<string, BenchModel>;
+    engines: Map<string, BenchEngine>;
+    hardware: Map<string, BenchHardware>;
+    runs: Vec<BenchRun>;
+};
+
+/** URL segment of each entity kind: /models/<slug>, /engines/<slug>, /gpus/<slug>, /users/<login>. */
+export function kindPath(kind: string): string {
+    if (kind === "model") { return "models"; }
+    if (kind === "engine") { return "engines"; }
+    if (kind === "gpu") { return "gpus"; }
+    return "users";
+}
+
+export function kindOfPath(segment: string): string {
+    if (segment === "models") { return "model"; }
+    if (segment === "engines") { return "engine"; }
+    if (segment === "gpus") { return "gpu"; }
+    if (segment === "users") { return "user"; }
+    return "";
+}
+
+export function kindLabel(kind: string, plural: bool): string {
+    const one = kind === "model" ? "Model" : (kind === "engine" ? "Engine" : (kind === "gpu" ? "GPU" : "Contributor"));
+    return plural ? `${one}s` : one;
+}
+
+/** The one address of an entity page. */
+export function entityHref(kind: string, key: string): string {
+    return `/${kindPath(kind)}/${Http.encode(kind === "user" ? key.toLowerCase() : key)}`;
+}
+
+export function fmtTpsX10(x10: i64): string {
+    if (x10 <= 0) { return "—"; }
+    if (x10 >= 1000) { return `${Text.grouped((x10 + 5) / 10)} tok/s`; }
+    return `${x10 / 10}.${x10 % 10} tok/s`;
+}
+
+export function fmtTpsShort(x10: i64): string {
+    if (x10 <= 0) { return "—"; }
+    if (x10 >= 1000) { return Text.grouped((x10 + 5) / 10); }
+    return `${x10 / 10}.${x10 % 10}`;
+}
+
+export function fmtTokPerW(x10: i64): string {
+    if (x10 <= 0) { return "—"; }
+    return `${x10 / 10}.${x10 % 10} tok/s/W`;
+}
+
+export function fmtVram(perMib: i64, count: i64): string {
+    if (perMib <= 0) { return "CPU"; }
+    const gb = Math.maxI64(1, (perMib + 512) / 1024);
+    return count > 1 ? `${count}× ${gb} GB` : `${gb} GB`;
+}
+
+export function fmtMib(mib: i64): string {
+    if (mib <= 0) { return "—"; }
+    if (mib >= 1024) {
+        const tenths = (mib * 10 + 512) / 1024;
+        return `${tenths / 10}.${tenths % 10} GiB`;
+    }
+    return `${mib} MiB`;
+}
+
+export function fmtCtxShort(tokens: i64): string {
+    if (tokens <= 0) { return ""; }
+    if (tokens >= 1000000) {
+        const m = (tokens + 524288) / 1048576;
+        return `${Math.maxI64(1, m)}M`;
+    }
+    if (tokens >= 1024) {
+        return `${(tokens + 512) / 1024}K`;
+    }
+    return `${tokens}`;
+}
+
+export function engineBaseName(snap: Snapshot, e: BenchEngine): string {
+    if (e.baseEngine === "") { return ""; }
+    const parent = snap.engines.get(e.baseEngine);
+    return parent !== undefined ? parent!.name : e.baseEngine;
+}
+
+export function fmtParams(totalM: i64, activeM: i64): string {
+    if (totalM <= 0) { return "—"; }
+    const fmt = (m: i64): string => {
+        if (m >= 1000 && m % 1000 === 0) { return `${m / 1000}B`; }
+        if (m >= 1000) { return `${m / 1000}.${(m % 1000) / 100}B`; }
+        return `${m}M`;
+    };
+    if (activeM > 0 && activeM < totalM) { return `${fmt(totalM)} (${fmt(activeM)} active)`; }
+    return fmt(totalM);
+}
+
+export function gpuShortLabel(hw: BenchHardware): string {
+    return hw.gpuCount > 1 ? `${hw.gpuCount}× ${hw.gpuModel}` : hw.gpuModel;
+}
+
+/** A GPU entity is one GPU model across every count, OS, and backend profile. */
+export function gpuSlug(gpuModel: string): string {
+    return slugify(gpuModel);
+}
+
+/** The GitHub login of a run's submitter (`@login`), or "" for lab, curated, and unattributed runs. */
+export function userHandle(r: BenchRun): string {
+    const t = r.submitter.trim();
+    if (!t.startsWith("@") || t.byteLength < 2) { return ""; }
+    const handle = t.byteSlice(1, t.byteLength);
+    if (handle.includes(" ") || handle.includes("/")) { return ""; }
+    return handle;
+}
+
+/** The entity key of a run for one kind ("" when the run has no entity of that kind). */
+export function entityKey(v: RunView, kind: string): string {
+    if (kind === "model") { return v.model.slug; }
+    if (kind === "engine") { return v.engine.slug; }
+    if (kind === "gpu") { return gpuSlug(v.hw.gpuModel); }
+    return userHandle(v.run).toLowerCase();
+}
+
+function entityName(v: RunView, kind: string): string {
+    if (kind === "model") { return v.model.name; }
+    if (kind === "engine") { return v.engine.name; }
+    if (kind === "gpu") { return v.hw.gpuModel; }
+    return userHandle(v.run);
+}
+
+export function loadSnapshot(db: Data.Db): Snapshot {
+    let models = new Map<string, BenchModel>();
+    let engines = new Map<string, BenchEngine>();
+    let hardware = new Map<string, BenchHardware>();
+    let runs: Vec<BenchRun> = [];
+    try {
+        for (const m of db.from<BenchModel>().rows()) { models.set(m.slug, m); }
+        for (const e of db.from<BenchEngine>().rows()) { engines.set(e.slug, e); }
+        for (const h of db.from<BenchHardware>().rows()) { hardware.set(h.slug, h); }
+        Task.pause();
+        runs = db.from<BenchRun>().rows();
+    } catch (e) {
+        sys.printError(`[vokbench] snapshot read failed: ${e.message}`);
+    }
+    return { models, engines, hardware, runs };
+}
+
+/** Comma-separated display list of engines loaded from the live database. */
+export function engineNamesSummary(engines: Vec<BenchEngine>, conjunction: string = "and"): string {
+    const names = engines.map((e) => e.name);
+    if (names.length === 0) { return ""; }
+    if (names.length === 1) { return names[0]; }
+    return `${names.slice(0, names.length - 1).join(", ")}, ${conjunction} ${names[names.length - 1]}`;
+}
+
+/** Slash-separated list of OpenAI-compatible engines loaded from the live database without a dedicated submit card. */
+export function otherOpenAiEngineNames(engines: Vec<BenchEngine>): string {
+    const dedicated = ["vokcloud", "llama.cpp", "ollama", "vllm", "sglang", "mlx"];
+    let out: Vec<string> = [];
+    for (const e of engines) {
+        if (!dedicated.includes(e.slug)) { out.push(e.name); }
+    }
+    return out.length > 0 ? out.join(" / ") : "OpenAI-Compatible Engines";
+}
+
+function fallbackModel(slug: string): BenchModel {
+    return { slug, name: slug, family: "Other", architecture: "", paramsTotalM: 0, paramsActiveM: 0, hfRepo: "", contextMax: 0, notes: "", created: 0, updated: 0 };
+}
+
+function fallbackEngine(slug: string): BenchEngine {
+    return { slug, name: slug, license: "", website: "", runtimeStack: "", backends: "", osList: "", pros: "", cons: "", installCmd: "", engineKind: "core", baseEngine: "", created: 0, updated: 0 };
+}
+
+function fallbackHw(slug: string): BenchHardware {
+    return { slug, os: "Linux", osVersion: "", backend: "CUDA", gpuVendor: "", gpuModel: slug, gpuArch: "", gpuCount: 1, vramPerGpuMib: 0, vramTotalMib: 0, cpuModel: "", hostRamMib: 0, topology: "", created: 0, updated: 0 };
+}
+
+export function hydrate(snap: Snapshot, r: BenchRun, olderVersions: i64 = 0): RunView {
+    return {
+        run: r,
+        model: snap.models.get(r.modelSlug) ?? fallbackModel(r.modelSlug),
+        engine: snap.engines.get(r.engineSlug) ?? fallbackEngine(r.engineSlug),
+        hw: snap.hardware.get(r.hardwareSlug) ?? fallbackHw(r.hardwareSlug),
+        olderVersions
+    };
+}
+
+export function catalogMeta(snap: Snapshot): CatalogMeta {
+    let activeModels = new Set<string>();
+    let activeEngines = new Set<string>();
+    let active: Vec<RunView> = [];
+    let quantSet = new Set<string>();
+    let totalRuns: i64 = 0;
+    let verifiedRuns: i64 = 0;
+    let labRuns: i64 = 0;
+    let attestedRuns: i64 = 0;
+    let citedRuns: i64 = 0;
+    let exactRuns: i64 = 0;
+    let communityRuns: i64 = 0;
+    let flaggedRuns: i64 = 0;
+    for (const r of snap.runs) {
+        if (r.status === "removed") { continue; }
+        totalRuns += 1;
+        activeModels.add(r.modelSlug);
+        activeEngines.add(r.engineSlug);
+        active.push(hydrate(snap, r));
+        if (r.status === "verified") { verifiedRuns += 1; }
+        if (r.attested) { attestedRuns += 1; }
+        else if (r.sourceKind === "internal") { labRuns += 1; }
+        else if (r.sourceKind === "curated") { citedRuns += 1; }
+        if (r.exactPass > 0) { exactRuns += 1; }
+        if (r.status === "flagged") { flaggedRuns += 1; }
+        if (r.sourceKind === "cli" || r.sourceKind === "monitor" || r.sourceKind === "community") { communityRuns += 1; }
+        if (r.quant !== "") { quantSet.add(r.quant); }
+    }
+    let models: Vec<BenchModel> = [];
+    for (const k of snap.models.keys()) {
+        if (activeModels.has(k)) { models.push(snap.models.get(k)!); }
+    }
+    models.sort((a, b) => a.name < b.name);
+    let engines: Vec<BenchEngine> = [];
+    let allEngines: Vec<BenchEngine> = [];
+    for (const k of snap.engines.keys()) {
+        const eng = snap.engines.get(k)!;
+        allEngines.push(eng);
+        if (activeEngines.has(k)) { engines.push(eng); }
+    }
+    engines.sort((a, b) => a.name < b.name);
+    allEngines.sort((a, b) => a.name < b.name);
+    let gpus = facets(active, "gpu");
+    gpus.sort((a, b) => a.label < b.label);
+    const contributors = facets(active, "user").length;
+    let quants: Vec<string> = [];
+    for (const q of quantSet) { quants.push(q); }
+    quants.sort((a, b) => a < b);
+    return { models, engines, allEngines, gpus, contributors, quants, totalRuns, verifiedRuns, labRuns, attestedRuns, citedRuns, exactRuns, communityRuns, flaggedRuns };
+}
+
+/** The distinct entities of one kind among runs, most runs first. */
+export function facets(rows: Vec<RunView>, kind: string): Vec<Facet> {
+    let order: Vec<string> = [];
+    let labels = new Map<string, string>();
+    let counts = new Map<string, i64>();
+    for (const v of rows) {
+        const key = entityKey(v, kind);
+        if (key === "") { continue; }
+        if (!counts.has(key)) { order.push(key); labels.set(key, entityName(v, kind)); }
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    let out: Vec<Facet> = [];
+    for (const key of order) {
+        out.push({ kind, key, label: labels.get(key) ?? key, count: counts.get(key) ?? 0 });
+    }
+    out.sort((a, b) => a.count !== b.count ? a.count > b.count : a.label < b.label);
+    return out;
+}
+
+/** Counts, best metrics, dates, and linked entities over a set of runs. */
+export function summarize(rows: Vec<RunView>): EntityStats {
+    let s: EntityStats = {
+        runs: rows.length, verified: 0, bestSoloX10: 0, bestAggX10: 0, bestPrefillX10: 0,
+        firstDay: "", lastDay: "",
+        models: facets(rows, "model"), engines: facets(rows, "engine"), gpus: facets(rows, "gpu"), users: facets(rows, "user")
+    };
+    for (const v of rows) {
+        const r = v.run;
+        if (r.status === "verified") { s.verified += 1; }
+        if (r.decodeSoloX10 > s.bestSoloX10) { s.bestSoloX10 = r.decodeSoloX10; }
+        if (r.decodeAggX10 > s.bestAggX10) { s.bestAggX10 = r.decodeAggX10; }
+        if (r.prefillX10 > s.bestPrefillX10) { s.bestPrefillX10 = r.prefillX10; }
+        if (r.measuredDay !== "" && (s.firstDay === "" || r.measuredDay < s.firstDay)) { s.firstDay = r.measuredDay; }
+        if (r.measuredDay > s.lastDay) { s.lastDay = r.measuredDay; }
+    }
+    return s;
+}
+
+/** A filter that selects exactly one entity (latest version per config, every other field open). */
+export function entityFilter(kind: string, key: string): Filter {
+    return {
+        q: "", model: kind === "model" ? key : "", engine: kind === "engine" ? key : "",
+        gpu: kind === "gpu" ? key : "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
+        os: "", backend: "", quant: "", workload: "", source: "", user: kind === "user" ? key : "",
+        verifiedOnly: false, exactOnly: false, allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "", view: "table"
+    };
+}
+
+function entitySub(snap: Snapshot, v: RunView, kind: string): string {
+    if (kind === "model") {
+        const p = fmtParams(v.model.paramsTotalM, v.model.paramsActiveM);
+        return p === "—" ? v.model.family : `${v.model.family} · ${p}`;
+    }
+    if (kind === "engine") {
+        const lin = engineLineageShort(v.engine.engineKind, engineBaseName(snap, v.engine));
+        const base = v.engine.runtimeStack !== "" ? v.engine.runtimeStack : v.engine.license;
+        return lin !== "" ? `${lin} · ${base}` : base;
+    }
+    if (kind === "gpu") {
+        const vram = v.hw.vramPerGpuMib > 0 ? fmtVram(v.hw.vramPerGpuMib, 1) : "";
+        return [v.hw.gpuVendor, v.hw.gpuArch, vram].filter(s => s !== "").join(" · ");
+    }
+    return v.run.submitterId.startsWith("github:") ? "GitHub-verified submitter" : "";
+}
+
+/** Every entity of one kind with its summary, most runs first; engines include catalog engines without runs. */
+export function entityIndex(snap: Snapshot, kind: string): Vec<EntityRow> {
+    let groups = new Map<string, Vec<RunView>>();
+    let order: Vec<string> = [];
+    for (const r of snap.runs) {
+        if (r.status === "removed") { continue; }
+        const v = hydrate(snap, r);
+        const key = entityKey(v, kind);
+        if (key === "") { continue; }
+        if (!groups.has(key)) { order.push(key); }
+        let list = groups.get(key) ?? [];
+        list.push(v);
+        groups.set(key, list);
+    }
+    let out: Vec<EntityRow> = [];
+    for (const key of order) {
+        const all = groups.get(key)!;
+        const latest = filterRuns(snap, entityFilter(kind, key));
+        const first = all[0];
+        out.push({
+            key, label: entityName(first, kind), sub: entitySub(snap, first, kind),
+            avatar: kind === "user" ? first.run.submitterAvatar : "",
+            stats: summarize(latest)
+        });
+    }
+    if (kind === "engine") {
+        for (const slug of snap.engines.keys()) {
+            if (groups.has(slug)) { continue; }
+            const e = snap.engines.get(slug)!;
+            const lin = engineLineageShort(e.engineKind, engineBaseName(snap, e));
+            const base = e.runtimeStack !== "" ? e.runtimeStack : e.license;
+            out.push({ key: slug, label: e.name, sub: lin !== "" ? `${lin} · ${base}` : base, avatar: "", stats: summarize([]) });
+        }
+    }
+    out.sort((a, b) => a.stats.runs !== b.stats.runs ? a.stats.runs > b.stats.runs : a.label < b.label);
+    return out;
+}
+
+function splitList(raw: string, sep: string): string {
+    return raw.split(sep).map(s => s.trim()).filter(s => s !== "").join(", ");
+}
+
+function pushFact(facts: mut Vec<Fact>, label: string, value: string): void {
+    if (value !== "" && value !== "—") { facts.push({ label, value }); }
+}
+
+/** The page of one entity, or undefined when no such entity exists. */
+export function entityPage(snap: Snapshot, kind: string, rawKey: string): Option<EntityPage> {
+    const key = kind === "user" ? rawKey.trim().toLowerCase() : rawKey.trim();
+    if (key === "") { return undefined; }
+    const rows = filterRuns(snap, entityFilter(kind, key));
+    const stats = summarize(rows);
+    let facts: Vec<Fact> = [];
+    let links: Vec<Link> = [];
+    if (kind === "engine") {
+        const e = snap.engines.get(key);
+        if (e === undefined) { return undefined; }
+        pushFact(facts, "Category", engineKindLabel(e!.engineKind));
+        if (e!.baseEngine !== "") {
+            const parentName = engineBaseName(snap, e!);
+            pushFact(facts, "Base engine", parentName);
+            links.push({ label: `Compare ${parentName}`, href: entityHref("engine", e!.baseEngine) });
+        }
+        pushFact(facts, "License", e!.license);
+        pushFact(facts, "Runtime", e!.runtimeStack);
+        pushFact(facts, "Backends", splitList(e!.backends, ","));
+        pushFact(facts, "Operating systems", splitList(e!.osList, ","));
+        if (e!.website !== "") { links.push({ label: "Website", href: e!.website }); }
+        return { kind, key, title: e!.name, avatar: "", facts, links, engine: e, stats };
+    }
+    if (rows.length === 0) { return undefined; }
+    const first = rows[0];
+    if (kind === "model") {
+        const m = first.model;
+        pushFact(facts, "Family", m.family);
+        pushFact(facts, "Architecture", m.architecture);
+        pushFact(facts, "Parameters", fmtParams(m.paramsTotalM, m.paramsActiveM));
+        pushFact(facts, "Context", m.contextMax > 0 ? `${Text.grouped(m.contextMax)} tokens` : "");
+        if (m.hfRepo !== "") { links.push({ label: "Hugging Face", href: `https://huggingface.co/${m.hfRepo}` }); }
+        return { kind, key, title: m.name, avatar: "", facts, links, engine: undefined, stats };
+    }
+    if (kind === "gpu") {
+        let counts: Vec<string> = [];
+        let profiles: Vec<string> = [];
+        for (const v of rows) {
+            const c = v.hw.gpuCount > 1 ? `${v.hw.gpuCount}×` : "1×";
+            if (!counts.includes(c)) { counts.push(c); }
+            const p = `${v.hw.os} · ${v.hw.backend}`;
+            if (!profiles.includes(p)) { profiles.push(p); }
+        }
+        counts.sort((a, b) => a < b);
+        pushFact(facts, "Vendor", first.hw.gpuVendor);
+        pushFact(facts, "Architecture", first.hw.gpuArch);
+        pushFact(facts, "VRAM per GPU", first.hw.vramPerGpuMib > 0 ? fmtVram(first.hw.vramPerGpuMib, 1) : "");
+        pushFact(facts, "GPU counts", counts.join(", "));
+        pushFact(facts, "OS · backend", profiles.join(", "));
+        return { kind, key, title: first.hw.gpuModel, avatar: "", facts, links, engine: undefined, stats };
+    }
+    const login = userHandle(first.run);
+    let avatar = "";
+    for (const v of rows) { if (v.run.submitterAvatar !== "") { avatar = v.run.submitterAvatar; break; } }
+    pushFact(facts, "First run", stats.firstDay);
+    pushFact(facts, "Latest run", stats.lastDay);
+    links.push({ label: "GitHub", href: `https://github.com/${Http.encode(login)}` });
+    return { kind, key, title: `@${login}`, avatar, facts, links, engine: undefined, stats };
+}
+
+function versionGroupKey(r: BenchRun): string {
+    const who = r.submitterId !== "" ? r.submitterId : (r.submitter !== "" ? r.submitter : r.sourceKind);
+    // Keep practical serving releases (suite + serving) in one version lineage while never collapsing Restricted or In-Process runs over them.
+    const tier = isComparableTrack(r.track) || r.track === "" ? "std" : r.track;
+    return `${who.toLowerCase()}|${r.modelSlug}|${r.engineSlug}|${r.hardwareSlug}|${r.quant.toLowerCase()}|${r.workload.toLowerCase()}|${r.slots}|${tier}`;
+}
+
+function isNewerRun(a: BenchRun, b: BenchRun): bool {
+    if (a.measuredDay !== b.measuredDay) { return a.measuredDay > b.measuredDay; }
+    if (a.updated !== b.updated) { return a.updated > b.updated; }
+    if (a.created !== b.created) { return a.created > b.created; }
+    return a.decodeAggX10 > b.decodeAggX10;
+}
+
+export function filterRuns(snap: Snapshot, f: Filter): Vec<RunView> {
+    const qLo = f.q.trim().toLowerCase();
+    const userLo = f.user.trim().toLowerCase();
+    const quantLo = f.quant.trim().toLowerCase();
+    const scopeLo = f.scope.trim().toLowerCase();
+    const trackLo = f.track.trim().toLowerCase();
+    const ekLo = f.engineKind.trim().toLowerCase();
+    let matched: Vec<RunView> = [];
+    let scanned: i64 = 0;
+    for (const r of snap.runs) {
+        scanned += 1;
+        if ((scanned & 31) === 0) { Task.pause(); }
+        if (r.status === "removed") { continue; }
+        if (f.verifiedOnly && r.status !== "verified") { continue; }
+        if (f.exactOnly && r.exactPass <= 0) { continue; }
+        if (scopeLo === "solo" && r.slots !== 1) { continue; }
+        if (scopeLo === "batched" && r.slots <= 1) { continue; }
+        const rTrack = r.track !== "" ? r.track : "serving";
+        if (trackLo === "comparable" && !isComparableTrack(rTrack)) { continue; }
+        if (trackLo === "standard" && !isStandardRankTrack(rTrack)) { continue; }
+        if ((trackLo === "suite" || trackLo === "serving" || trackLo === "kernel" || trackLo === "custom") && rTrack !== trackLo) { continue; }
+        if (f.model !== "" && r.modelSlug !== f.model) { continue; }
+        if (f.engine !== "" && r.engineSlug !== f.engine) { continue; }
+        if (f.workload !== "" && r.workload !== f.workload) { continue; }
+        if (f.source !== "" && r.sourceKind !== f.source) { continue; }
+        if (userLo !== "" && userHandle(r).toLowerCase() !== userLo) { continue; }
+        if (quantLo !== "" && r.quant.toLowerCase() !== quantLo) { continue; }
+        const v = hydrate(snap, r);
+        const engKind = canonicalEngineKind(v.engine.engineKind);
+        if (ekLo !== "" && engKind !== ekLo) { continue; }
+        if (f.os !== "" && v.hw.os.toLowerCase() !== f.os.toLowerCase()) { continue; }
+        if (f.backend !== "" && v.hw.backend.toLowerCase() !== f.backend.toLowerCase()) { continue; }
+        if (f.gpuCountMin > 1 && v.hw.gpuCount < f.gpuCountMin) { continue; }
+        const vramGb = (v.hw.vramTotalMib + 512) / 1024;
+        if (f.vramMinGb > 0 && vramGb < f.vramMinGb) { continue; }
+        if (f.vramMaxGb > 0 && vramGb > f.vramMaxGb) { continue; }
+        if (f.gpu !== "" && gpuSlug(v.hw.gpuModel) !== f.gpu) { continue; }
+        if (qLo !== "") {
+            const hay = `${v.model.name} ${v.engine.name} ${r.engineVersion} ${v.hw.gpuModel} ${v.hw.os} ${v.hw.backend} ${r.quant} ${r.workload} ${r.suiteVersion} ${rTrack} ${r.conditions} ${r.notes} ${r.submitter} ${r.sourceLabel}`.toLowerCase();
+            if (!hay.includes(qLo)) { continue; }
+        }
+        matched.push(v);
+    }
+
+    // Default: show latest version per (submitter, model, engine, hardware, quant, workload, slots).
+    let out: Vec<RunView> = [];
+    if (f.allVersions) {
+        out = matched;
+    } else {
+        let bestMap = new Map<string, RunView>();
+        let countMap = new Map<string, i64>();
+        for (const v of matched) {
+            const gk = versionGroupKey(v.run);
+            countMap.set(gk, (countMap.get(gk) ?? 0) + 1);
+            const prev = bestMap.get(gk);
+            if (prev === undefined || isNewerRun(v.run, prev!.run)) {
+                bestMap.set(gk, v);
+            }
+        }
+        for (const gk of bestMap.keys()) {
+            let v = bestMap.get(gk)!;
+            const total = countMap.get(gk) ?? 1;
+            v.olderVersions = total > 1 ? total - 1 : 0;
+            out.push(v);
+        }
+    }
+
+    const s = f.sort;
+    out.sort((a, b) => {
+        if (s === "solo") {
+            return a.run.decodeSoloX10 !== b.run.decodeSoloX10 ? a.run.decodeSoloX10 > b.run.decodeSoloX10 : a.run.decodeAggX10 > b.run.decodeAggX10;
+        }
+        if (s === "prefill") {
+            return a.run.prefillX10 !== b.run.prefillX10 ? a.run.prefillX10 > b.run.prefillX10 : a.run.decodeAggX10 > b.run.decodeAggX10;
+        }
+        if (s === "tok_per_w") {
+            return a.run.tokPerWX10 !== b.run.tokPerWX10 ? a.run.tokPerWX10 > b.run.tokPerWX10 : a.run.decodeAggX10 > b.run.decodeAggX10;
+        }
+        if (s === "ttft") {
+            const at = a.run.ttftMs > 0 ? a.run.ttftMs : 9999999;
+            const bt = b.run.ttftMs > 0 ? b.run.ttftMs : 9999999;
+            return at !== bt ? at < bt : a.run.decodeSoloX10 > b.run.decodeSoloX10;
+        }
+        if (s === "newest") {
+            return a.run.updated !== b.run.updated ? a.run.updated > b.run.updated : a.run.decodeAggX10 > b.run.decodeAggX10;
+        }
+        if (a.run.decodeAggX10 !== b.run.decodeAggX10) { return a.run.decodeAggX10 > b.run.decodeAggX10; }
+        return a.run.decodeSoloX10 > b.run.decodeSoloX10;
+    });
+    return out;
+}
+
+export function flagsOf(db: Data.Db, runId: string): Vec<BenchFlag> {
+    try {
+        return db.from<BenchFlag>().filter((it) => it.runId === runId).sorted((it) => it.created, true).rows();
+    } catch (e) {
+        sys.printError(`[vokbench] flagsOf(${runId}) failed: ${e.message}`);
+        return [];
+    }
+}

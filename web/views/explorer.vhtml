@@ -1,0 +1,478 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Http from "vok/http";
+import * as Text from "vok/text";
+import * as Layout from "../layout.vhtml";
+import {User} from "../auth.vok";
+import {
+    BenchEngine, BenchRun, BenchFlag, BenchApiToken,
+    workloads, workloadLabel, tracks, trackLabel, trackShortLabel, isComparableTrack, isStandardRankTrack,
+    conditionSpecs, parseConditions, conditionLabel, conditionSummary,
+    engineKindLabel, engineLineageShort,
+    flagReasons, sourceLabel, statusLabel, exactLabel, methodLabel
+} from "../schema.vok";
+import {
+    RunView, Filter, CatalogMeta, AdvisorCard, HardwareMatrix, MatrixCell, ParetoChart, ParetoPoint,
+    EntityPage, EntityRow, EntityStats, Facet,
+    fmtTpsX10, fmtTpsShort, fmtTokPerW, fmtVram, fmtMib, fmtParams, fmtCtxShort, gpuShortLabel, gpuSlug, userHandle,
+    entityHref, kindPath, kindLabel, engineNamesSummary, otherOpenAiEngineNames
+} from "../query.vok";
+import {
+    ModItem, Ex, statusBadgeClass, sourceBadgeClass, barPct, maxMetric,
+    runHref, modelHref, engineHref, gpuHref, trackBadgeClass,
+    conditionTooltip, conditionIdsShort, conditionOverflow, diamondPoints,
+    filterHref, patchFilter, resetHref, revsHref, hasActiveFilters,
+    useCaseOptions, provenanceBadgeClass, provenanceBadgeLabel,
+    modelNameForSlug, osOptions, backendOptions, vramBudgets,
+    cellPrimaryValue, advisorRunsHref, lines, formatPowerDetail,
+    formatTokensTriple, displaySourceText, plural, coverage, indexLede
+} from "./format.vok";
+</script>
+
+<!-- Shared: unified condition disclosure chips used identically across Matrix, Runs Table, Pareto, Advisor, and Peers -->
+<template fn="conditionChips(raw: string, maxItems: i64)" export>
+    <div if={raw !== ""} class="b-cond-row" title={conditionTooltip(raw)}>
+        <span each={cid of conditionIdsShort(raw, maxItems)} class="b-cond-chip">{conditionLabel(cid)}</span>
+        <span if={conditionOverflow(raw, maxItems) > 0} class="b-cond-chip">{"+" + string(conditionOverflow(raw, maxItems))}</span>
+    </div>
+</template>
+
+<!-- Shared: engine strengths and trade-offs (engine pages and Advisor cards) -->
+<template fn="tradeoffs(pros: Vec<string>, cons: Vec<string>)" export>
+    <div class="b-pros-cons">
+        <div class="b-pros"><h4>Strengths</h4><ul><li each={p of pros}>{p}</li></ul></div>
+        <div class="b-cons"><h4>Trade-offs</h4><ul><li each={x of cons}>{x}</li></ul></div>
+    </div>
+</template>
+
+<template fn="facetGroup(kind: string, list: Vec<Facet>)" export>
+    <div class="b-facet-group">
+        <h4>{kindLabel(kind, true) + " (" + string(list.length) + ")"}</h4>
+        <div class="b-facet-chips">
+            <a each={fc of list} class="b-chip b-chip-link b-facet" href={entityHref(kind, fc.key)}>
+                <span>{kind === "user" ? "@" + fc.label : fc.label}</span>
+                <span class="b-facet-n">{string(fc.count)}</span>
+            </a>
+        </div>
+    </div>
+</template>
+
+<!-- Shared: the run explorer (filters, runs table, Hardware × Engine matrix, Pareto Frontier) -->
+<template fn="explorer(meta: CatalogMeta, x: Ex, rows: Vec<RunView>, matrix: HardwareMatrix, pareto: ParetoChart)" export>
+    <template const={f = x.f}/>
+    <template const={maxAgg = maxMetric(rows, "agg")}/>
+    <template const={maxSolo = maxMetric(rows, "solo")}/>
+    <template const={isMatrix = f.view === "matrix"}/>
+    <template const={isPareto = f.view === "pareto"}/>
+    <div class="b-toolbar">
+        <div class="b-toolbar-left">
+            <div class="b-seg" role="tablist" aria-label="View mode">
+                <a class={!isMatrix && !isPareto ? "active" : ""} href={filterHref(x, f.sort, "table")} data-keep-scroll="" role="tab">Runs Table</a>
+                <a class={isMatrix ? "active" : ""} href={filterHref(x, f.sort, "matrix")} data-keep-scroll="" role="tab">Hardware × Engine Matrix</a>
+                <a class={isPareto ? "active" : ""} href={filterHref(x, f.sort, "pareto")} data-keep-scroll="" role="tab">Pareto Frontier</a>
+            </div>
+            <div class="b-seg" role="group" aria-label="Concurrency scope">
+                <a class={f.scope === "" ? "active" : ""} href={filterHref(x, f.sort, f.view, "")} data-keep-scroll="">All</a>
+                <a class={f.scope === "solo" ? "active" : ""} href={filterHref(x, f.sort, f.view, "solo")} data-keep-scroll="">Solo (1×)</a>
+                <a class={f.scope === "batched" ? "active" : ""} href={filterHref(x, f.sort, f.view, "batched")} data-keep-scroll="">Batched (4×+)</a>
+            </div>
+            <div class="b-seg" role="group" aria-label="Comparability track">
+                <a class={f.track === "" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "")} data-keep-scroll="" title="All benchmark tracks (Standardized, HTTP Serving, In-Process, and Restricted)">All Tracks</a>
+                <a class={f.track === "comparable" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "comparable")} data-keep-scroll="" title="HTTP serving only (suite-v1 + practical HTTP serving; excludes in-process benches and restricted profiles)">HTTP Serving</a>
+                <a class={f.track === "suite" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "suite")} data-keep-scroll="" title="Open-source vokbench suite-v1 over HTTP SSE with dynamic correctness gates">suite-v1</a>
+                <a class={f.track === "kernel" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "kernel")} data-keep-scroll="" title="Engine-native in-process CLI benchmarks (no HTTP server)">In-Process</a>
+                <a class={f.track === "custom" ? "active" : ""} href={filterHref(x, f.sort, f.view, "__keep", "custom")} data-keep-scroll="" title="Restricted profiles (no prefix cache, short context cap <=16K, or private prompt suite)">Restricted</a>
+            </div>
+        </div>
+        <div class="muted small">
+            {string(rows.length) + (f.allVersions ? " matching runs (all versions)" : " matching runs (latest per config)")}
+        </div>
+    </div>
+
+    <div if={x.lock === ""} class="b-presets" aria-label="Quick views">
+        <span class="b-sort-label">Quick views:</span>
+        <a class={f.model === "qwen3.8-flash-next" && isMatrix ? "active" : ""} href="/?view=matrix&model=qwen3.8-flash-next" data-keep-scroll="">RTX PRO 6000 (Qwen3.8-FN)</a>
+        <a class={f.model === "qwen4-35b-a3b" && f.gpu === "nvidia-geforce-rtx-5090" ? "active" : ""} href="/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&sort=solo" data-keep-scroll="">RTX 5090 H2H</a>
+        <a class={f.scope === "solo" && f.vramMaxGb === 24 ? "active" : ""} href="/?scope=solo&vram_max=24&sort=solo" data-keep-scroll="">Consumer ≤24 GB (1×)</a>
+        <a class={f.os === "macOS" ? "active" : ""} href="/?os=macOS&sort=solo" data-keep-scroll="">Apple Silicon</a>
+        <a class={f.backend === "ROCm/HIP" ? "active" : ""} href="/?backend=ROCm%2FHIP&sort=solo" data-keep-scroll="">AMD ROCm</a>
+        <a class={f.model === "deepseek-r1" ? "active" : ""} href="/?model=deepseek-r1&sort=agg" data-keep-scroll="">DeepSeek-R1</a>
+        <a class={f.model === "gpt-oss-120b" ? "active" : ""} href="/?model=gpt-oss-120b&sort=solo" data-keep-scroll="">gpt-oss-120b</a>
+    </div>
+
+    <form method="get" action={x.base} class="card b-filters" data-keep-scroll="" aria-label="Filter benchmarks">
+        <input if={isMatrix || isPareto} type="hidden" name="view" value={f.view}/>
+        <input if={f.scope !== ""} type="hidden" name="scope" value={f.scope}/>
+        <input if={f.track !== ""} type="hidden" name="track" value={f.track}/>
+        <input if={f.bestMode === "all"} type="hidden" name="best" value="all"/>
+        <div class="b-filter-grid">
+        <div class="b-filter-row">
+            <input type="search" name="q" value={f.q} placeholder="Search model, GPU, engine, quant, condition, @user, source…" aria-label="Search benchmarks"/>
+            <select if={x.lock !== "model"} name="model" aria-label="Filter by model" data-send="">
+                <option value={isMatrix || isPareto ? "all" : ""} selected={f.model === ""}>All models</option>
+                <option each={m of meta.models} value={m.slug} selected={m.slug === f.model}>{m.name}</option>
+            </select>
+            <select if={x.lock !== "engine"} name="engine" aria-label="Filter by engine" data-send="">
+                <option value="">All engines</option>
+                <option each={e of meta.engines} value={e.slug} selected={e.slug === f.engine}>{e.name}</option>
+            </select>
+            <select if={x.lock !== "gpu"} name="gpu" aria-label="Filter by GPU" data-send="">
+                <option value="">All GPUs</option>
+                <option each={g of meta.gpus} value={g.key} selected={g.key === f.gpu}>{g.label}</option>
+            </select>
+        </div>
+        <div class="b-filter-row b-filter-row-2">
+            <select name="os" aria-label="Filter by OS" data-send="">
+                <option value="">All OSes</option>
+                <option each={o of osOptions()} value={o} selected={o === f.os}>{o}</option>
+            </select>
+            <select name="backend" aria-label="Filter by backend" data-send="">
+                <option value="">All backends</option>
+                <option each={b of backendOptions()} value={b} selected={b === f.backend}>{b}</option>
+            </select>
+            <select name="quant" aria-label="Filter by quantization" data-send="">
+                <option value="">All quants</option>
+                <option each={q of meta.quants} value={q} selected={q === f.quant}>{q}</option>
+            </select>
+            <select name="workload" aria-label="Filter by workload" data-send="">
+                <option value="">All workloads</option>
+                <option each={w of workloads()} value={w.id} selected={w.id === f.workload}>{w.label}</option>
+            </select>
+            <select name="vram_max" aria-label="Max VRAM budget" data-send="">
+                <option each={vb of vramBudgets()} value={vb.gb > 0 ? string(vb.gb) : ""} selected={vb.gb === f.vramMaxGb}>{vb.label}</option>
+            </select>
+            <select name="multi" aria-label="GPU count" data-send="">
+                <option value="" selected={f.gpuCountMin <= 1}>1+ GPUs</option>
+                <option value="2" selected={f.gpuCountMin >= 2}>Multi-GPU (2×+)</option>
+            </select>
+            <select name="source" aria-label="Source provenance" data-send="">
+                <option value="">All sources</option>
+                <option value="internal" selected={f.source === "internal"}>Vendor Run</option>
+                <option value="cli" selected={f.source === "cli"}>CLI Attested</option>
+                <option value="monitor" selected={f.source === "monitor"}>/monitor</option>
+                <option value="curated" selected={f.source === "curated"}>Cited External</option>
+            </select>
+            <select if={x.lock !== "engine"} name="engine_kind" aria-label="Engine category" data-send="">
+                <option value="" selected={f.engineKind === ""}>All engine types</option>
+                <option value="core" selected={f.engineKind === "core"}>Core engines only</option>
+                <option value="overlay" selected={f.engineKind === "overlay"}>Runtime overlays</option>
+                <option value="fork" selected={f.engineKind === "fork"}>Engine forks</option>
+            </select>
+        </div>
+        </div>
+        <div class="b-filter-foot">
+            <div class="b-checks">
+                <label class="b-check">
+                    <input type="checkbox" name="verified" value="1" checked={f.verifiedOnly} data-send=""/>
+                    <span>Verified only</span>
+                </label>
+                <label class="b-check">
+                    <input type="checkbox" name="exact" value="1" checked={f.exactOnly} data-send=""/>
+                    <span>Exact-pass only</span>
+                </label>
+                <label class="b-check">
+                    <input type="checkbox" name="versions" value="all" checked={f.allVersions} data-send=""/>
+                    <span>Show older versions</span>
+                </label>
+            </div>
+            <div class="b-sort-bar" aria-label="Sort benchmarks">
+                <span class="b-sort-label">Sort:</span>
+                <a class={f.sort === "" || f.sort === "agg" ? "active" : ""} href={filterHref(x, "agg", f.view)} data-keep-scroll="">Aggregate tok/s</a>
+                <a class={f.sort === "solo" ? "active" : ""} href={filterHref(x, "solo", f.view)} data-keep-scroll="">Solo tok/s</a>
+                <a class={f.sort === "prefill" ? "active" : ""} href={filterHref(x, "prefill", f.view)} data-keep-scroll="">Prefill</a>
+                <a class={f.sort === "ttft" ? "active" : ""} href={filterHref(x, "ttft", f.view)} data-keep-scroll="">TTFT</a>
+                <a class={f.sort === "newest" ? "active" : ""} href={filterHref(x, "newest", f.view)} data-keep-scroll="">Newest</a>
+            </div>
+            <div class="b-filter-actions">
+                <input if={f.sort !== "" && f.sort !== "agg"} type="hidden" name="sort" value={f.sort}/>
+                <button class="btn pri sm" type="submit">Apply</button>
+                <a if={hasActiveFilters(x)} class="btn sm" href={resetHref(x)} data-keep-scroll="">Reset</a>
+            </div>
+        </div>
+    </form>
+
+    <div class="b-results-wrap" data-k="results">
+        <section if={rows.length === 0} class="card b-empty">
+            <h3>No matching benchmark runs</h3>
+            <p class="hint">Try loosening a filter, switching comparability track to All Tracks, or benchmarking your machine with the official CLI.</p>
+            <p><a class="btn" href={x.base} data-keep-scroll="">Clear filters</a> <a class="btn pri" href="/submit">Submit via Official Tool</a></p>
+        </section>
+
+        <!-- Hardware × Engine pivot matrix -->
+        <section if={rows.length > 0 && isMatrix} class="card">
+            <div class="b-matrix-bar">
+                <div class="b-matrix-bar-text">
+                    <span if={f.model !== ""}>Comparing <strong>{modelNameForSlug(meta, f.model)}</strong></span>
+                    <span if={f.model === ""}>Showing <strong>all models</strong> · Pick one model for strict apples-to-apples comparisons</span>
+                    <span if={f.track === "" && f.bestMode !== "all" && matrix.restrictedHidden > 0}>{" · "}Practical full-capability runs ({string(matrix.restrictedHidden)} restricted hidden)</span>
+                    <span if={f.track === "" && f.bestMode === "all" && matrix.restrictedTotal > 0}>{" · "}Showing <strong>all runs</strong> incl. {string(matrix.restrictedTotal)} restricted (no exclusions)</span>
+                    <span if={f.track === "comparable"}>{" · "}HTTP Serving only (<code>suite-v1</code> + practical HTTP serving)</span>
+                    <span if={f.track !== "" && f.track !== "comparable"}>{" · "}Track: <strong>{trackLabel(f.track)}</strong></span>
+                </div>
+                <div if={f.track === "" && matrix.restrictedTotal > 0} class="b-matrix-bar-actions">
+                    <div class="b-seg b-seg-sm" role="group" aria-label="Restricted run filter">
+                        <a class={f.bestMode !== "all" ? "active" : ""} href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "")} data-keep-scroll="" title="Practical full-capability runs only (hides no-prefix-cache, short-context <=16K, and private-suite profiles; patched and text-only runs stay included)">Standard</a>
+                        <a class={f.bestMode === "all" ? "active" : ""} href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "all")} data-keep-scroll="" title="Show and rank all runs including restricted profiles (no prefix cache, short context cap, private suite)">{"All (+" + string(matrix.restrictedTotal) + " Restricted)"}</a>
+                    </div>
+                </div>
+            </div>
+            <div if={matrix.rows.length === 0 && matrix.restrictedHidden > 0} class="card-in b-empty">
+                <h3>All {string(matrix.restrictedHidden)} matching runs use a Restricted profile</h3>
+                <p class="hint">These runs disable prefix caching, cap context at ≤16K, or use an unpublished private suite. Switch to All to inspect them.</p>
+                <p><a class="btn pri" href={filterHref(x, f.sort, "matrix", "__keep", "__keep", "all")} data-keep-scroll="">{"Show all " + string(matrix.restrictedHidden) + " restricted runs →"}</a></p>
+            </div>
+            <div if={matrix.rows.length > 0} class="b-scroll-hint">Swipe horizontally to compare engines →</div>
+            <div if={matrix.rows.length > 0} class="scrollx">
+                <table class="b-matrix" aria-label="Hardware by Engine comparison matrix">
+                    <thead>
+                        <tr>
+                            <th>Hardware Profile</th>
+                            <th each={eng, idx of matrix.engines}>
+                                <a class="b-th-link" href={entityHref("engine", eng.slug)}>{eng.name}</a>
+                                <div if={matrix.engineLineages[idx] !== ""} class="b-th-sub">{matrix.engineLineages[idx]}</div>
+                            </th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr each={mr of matrix.rows} data-k={"m-" + mr.hw.slug}>
+                            <td>
+                                <a class="b-hw-title b-cell-link" href={entityHref("gpu", gpuSlug(mr.hw.gpuModel))}>{mr.hwLabel}</a>
+                                <div class="b-subline">
+                                    <span>{mr.vramLabel}</span>
+                                    <span>{" · "}</span>
+                                    <a class="b-sub-link" href={patchFilter(x, "os", mr.hw.os)} data-keep-scroll="">{mr.hw.os}</a>
+                                    <span>{" · "}</span>
+                                    <a class="b-sub-link" href={patchFilter(x, "backend", mr.hw.backend)} data-keep-scroll="">{mr.hw.backend}</a>
+                                    <span if={mr.hw.gpuArch !== ""}>{" (" + mr.hw.gpuArch + ")"}</span>
+                                </div>
+                            </td>
+                            <td each={cell of mr.cells}>
+                                <a if={cell.hasRun} href={"/runs/" + cell.runId} title={conditionTooltip(cell.conditions)} class={cell.isBest ? "b-mcell b-mcell-best" : (cell.track === "custom" ? "b-mcell b-mcell-nonstd" : "b-mcell")}>
+                                    <div class="b-mcell-top">
+                                        <span class="b-mcell-val">{cellPrimaryValue(cell, matrix.metricKind)}</span>
+                                        <span if={cell.isBest || cell.track === "custom"} class="b-mcell-pills">
+                                            <span if={cell.isBest} class="b-pill b-verified">Best</span>
+                                            <span if={cell.track === "custom"} class="b-pill b-track-custom">Restricted</span>
+                                        </span>
+                                    </div>
+                                    <div if={f.model === "" && cell.modelName !== ""} class="b-mcell-model">{cell.modelName}</div>
+                                    <div class="b-mcell-sub">
+                                        {workloadLabel(cell.workload) + " · " + cell.quant + (cell.contextLen > 0 ? " · " + fmtCtxShort(cell.contextLen) : "")}
+                                        {matrix.metricKind === "newest" && cell.measuredDay !== "" ? " · " + cell.measuredDay : (cell.tokPerWX10 > 0 ? " · " + fmtTokPerW(cell.tokPerWX10) : "")}
+                                    </div>
+                                    {conditionChips(cell.conditions, 3)}
+                                    <div if={cell.pct > 0 && mr.populatedCount >= 2} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(cell.pct) + "%"}></span></div>
+                                </a>
+                                <div if={!cell.hasRun} class="b-mcell-empty">—</div>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Interactivity vs Throughput Pareto Frontier (?view=pareto) -->
+        <section if={rows.length > 0 && isPareto} class="card">
+            <div class="b-matrix-bar">
+                <div class="b-matrix-bar-text">
+                    <span if={f.model !== ""}><strong>{modelNameForSlug(meta, f.model)}</strong> · Interactivity (Per-User tok/s) vs Total Throughput (Aggregate tok/s{pareto.logY ? ", log scale" : ""})</span>
+                    <span if={f.model === ""}><strong>All models</strong> · Pick a single model and GPU for strict Pareto comparisons</span>
+                    <span if={f.track === "" && f.bestMode !== "all" && pareto.restrictedHidden > 0}>{" · "}Practical runs ({string(pareto.restrictedHidden)} restricted hidden) · Dashed = Frontier</span>
+                    <span if={f.track === "" && f.bestMode === "all" && pareto.restrictedTotal > 0}>{" · "}Solid dot = Standard · Hollow diamond = Restricted · Dashed = All-Runs Frontier</span>
+                </div>
+                <div if={f.track === "" && pareto.restrictedTotal > 0} class="b-matrix-bar-actions">
+                    <div class="b-seg b-seg-sm" role="group" aria-label="Pareto restricted filter">
+                        <a class={f.bestMode !== "all" ? "active" : ""} href={filterHref(x, f.sort, "pareto", "__keep", "__keep", "")} data-keep-scroll="" title="Plot practical full-capability runs only (hides restricted profiles)">Standard</a>
+                        <a class={f.bestMode === "all" ? "active" : ""} href={filterHref(x, f.sort, "pareto", "__keep", "__keep", "all")} data-keep-scroll="" title="Plot and rank all runs including restricted profiles">{"All (+" + string(pareto.restrictedTotal) + " Restricted)"}</a>
+                    </div>
+                </div>
+            </div>
+            <div if={pareto.points.length === 0 && pareto.restrictedHidden > 0} class="card-in b-empty">
+                <h3>All {string(pareto.restrictedHidden)} matching points use a Restricted profile</h3>
+                <p class="hint">Switch to All to plot runs that disable prefix caching, cap context at ≤16K, or use an unpublished private suite.</p>
+                <p><a class="btn pri" href={filterHref(x, f.sort, "pareto", "__keep", "__keep", "all")} data-keep-scroll="">{"Show all " + string(pareto.restrictedHidden) + " restricted points →"}</a></p>
+            </div>
+            <div if={pareto.points.length === 0 && pareto.restrictedHidden === 0} class="card-in b-empty">
+                <h3>No decode throughput points for this filter</h3>
+                <p class="hint">Pareto Frontier plots runs with both per-user (solo) and aggregate decode speeds. Try clearing a prefill-only workload filter.</p>
+            </div>
+            <div if={pareto.points.length > 0} class="card-in">
+                <div class="scrollx b-pareto-wrap">
+                    <svg class="b-pareto-svg" viewBox={"0 0 " + string(pareto.width) + " " + string(pareto.height)} role="img" aria-label="Interactivity vs Throughput Pareto Frontier chart">
+                        <!-- Grid lines & Y-axis ticks -->
+                        <g each={yt of pareto.yTicks}>
+                            <line class="b-p-grid" x1={string(pareto.padLeft)} y1={string(yt.pos)} x2={string(pareto.width - pareto.padRight)} y2={string(yt.pos)}/>
+                            <text class="b-p-tick" x={string(pareto.padLeft - 8)} y={string(yt.pos + 4)} text-anchor="end">{yt.label}</text>
+                        </g>
+                        <!-- Vertical grid lines & X-axis ticks -->
+                        <g each={xt of pareto.xTicks}>
+                            <line class="b-p-grid" x1={string(xt.pos)} y1={string(pareto.padTop)} x2={string(xt.pos)} y2={string(pareto.height - pareto.padBottom)}/>
+                            <text class="b-p-tick" x={string(xt.pos)} y={string(pareto.height - pareto.padBottom + 16)} text-anchor="middle">{xt.label}</text>
+                        </g>
+                        <!-- Axes -->
+                        <line class="b-p-axis" x1={string(pareto.padLeft)} y1={string(pareto.padTop)} x2={string(pareto.padLeft)} y2={string(pareto.height - pareto.padBottom)}/>
+                        <line class="b-p-axis" x1={string(pareto.padLeft)} y1={string(pareto.height - pareto.padBottom)} x2={string(pareto.width - pareto.padRight)} y2={string(pareto.height - pareto.padBottom)}/>
+                        <text class="b-p-label" x={string((pareto.padLeft + pareto.width - pareto.padRight) / 2)} y={string(pareto.height - 6)} text-anchor="middle">Interactivity · Per-User Decode (tok/s)</text>
+                        <text class="b-p-label" x="15" y={string((pareto.padTop + pareto.height - pareto.padBottom) / 2)} text-anchor="middle" transform={"rotate(-90 15 " + string((pareto.padTop + pareto.height - pareto.padBottom) / 2) + ")"}>{"Total Throughput (tok/s" + (pareto.logY ? ", log" : "") + ")"}</text>
+                        <!-- Standard Pareto Frontier polyline -->
+                        <path if={pareto.frontierPath !== ""} class="b-p-frontier" d={pareto.frontierPath} fill="none"/>
+                        <!-- Interactive data points -->
+                        <a each={pt of pareto.points} href={"/runs/" + pt.runId} class="b-p-dot">
+                            <title>{pt.tooltip}</title>
+                            <circle if={pt.isFrontier} cx={string(pt.cx)} cy={string(pt.cy)} r="10" fill="none" stroke={pt.color} stroke-width="1.5" stroke-opacity="0.45"/>
+                            <circle if={pt.isStandard} cx={string(pt.cx)} cy={string(pt.cy)} r={pt.isFrontier ? "6.5" : "5"} fill={pt.color} stroke="var(--surface)" stroke-width="1.5"/>
+                            <polygon if={!pt.isStandard} points={diamondPoints(pt.cx, pt.cy, pt.isFrontier ? 7 : 6)} fill="var(--surface)" stroke={pt.color} stroke-width="2.2"/>
+                        </a>
+                    </svg>
+                </div>
+
+                <div class="b-pareto-legend" aria-label="Engine color legend">
+                    <a each={lg of pareto.legend} class="b-pleg-item" href={entityHref("engine", lg.engineSlug)}>
+                        <span class="b-pleg-swatch" style={"--swatch:" + lg.color}></span>
+                        <strong>{lg.engineName}</strong>
+                        <span if={lg.lineage !== ""} class="muted small">{"(" + lg.lineage + ")"}</span>
+                        <span class="muted small mono">{fmtTpsShort(lg.bestSoloX10) + " / " + fmtTpsShort(lg.bestAggX10)}</span>
+                    </a>
+                </div>
+
+                <div if={pareto.frontierPoints.length > 0} class="b-pareto-table-wrap">
+                    <h4 class="b-sub-h4">Pareto Frontier Points ({string(pareto.frontierPoints.length)})</h4>
+                    <div class="scrollx">
+                        <table class="b-table b-table-plain">
+                            <thead>
+                                <tr>
+                                    <th>Engine</th>
+                                    <th>Hardware</th>
+                                    <th>Workload &amp; Config</th>
+                                    <th class="num">Per-User (tok/s)</th>
+                                    <th class="num">Aggregate (tok/s)</th>
+                                    <th>Conditions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr each={fp of pareto.frontierPoints}>
+                                    <td><a class="b-cell-link b-eng-name" href={entityHref("engine", fp.engineSlug)}>{fp.engineName}</a></td>
+                                    <td class="small">{fp.hwLabel}</td>
+                                    <td class="small mono"><a class="b-cell-link" href={"/runs/" + fp.runId}>{fp.workloadLabel + " (C=" + string(fp.slots) + ") · " + fp.quant + (fp.contextLen > 0 ? " · " + fmtCtxShort(fp.contextLen) : "")}</a></td>
+                                    <td class="num mono"><strong><a class="b-metric-link" href={"/runs/" + fp.runId}>{fmtTpsShort(fp.soloX10)}</a></strong></td>
+                                    <td class="num mono"><strong><a class="b-metric-link" href={"/runs/" + fp.runId}>{fmtTpsShort(fp.aggX10)}</a></strong></td>
+                                    <td>
+                                        <span if={fp.track === "custom"} class="b-pill b-track-custom">Restricted</span>
+                                        <span if={fp.track === "suite"} class="b-pill b-track-suite">suite-v1</span>
+                                        <span if={fp.track === "serving" && fp.conditions === ""} class="muted small">HTTP Serving</span>
+                                        {conditionChips(fp.conditions, 3)}
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Fixed-column runs table (zero jitter) -->
+        <section if={rows.length > 0 && !isMatrix && !isPareto} class="card">
+            <div class="b-scroll-hint b-scroll-hint-tbl">Scroll horizontally to view all columns →</div>
+            <div class="scrollx">
+                <table class="b-table">
+                    <colgroup>
+                        <col class="col-model"/>
+                        <col class="col-engine"/>
+                        <col class="col-hw"/>
+                        <col class="col-wl"/>
+                        <col class="col-solo"/>
+                        <col class="col-agg"/>
+                        <col class="col-pre"/>
+                        <col class="col-src"/>
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>Model &amp; Config</th>
+                            <th>Engine</th>
+                            <th>Hardware &amp; OS</th>
+                            <th>Workload</th>
+                            <th class="num"><a class={f.sort === "solo" ? "b-th-sort active" : "b-th-sort"} href={filterHref(x, "solo", f.view)} data-keep-scroll="">Solo (1 req)</a></th>
+                            <th class="num"><a class={f.sort === "" || f.sort === "agg" ? "b-th-sort active" : "b-th-sort"} href={filterHref(x, "agg", f.view)} data-keep-scroll="">Aggregate</a></th>
+                            <th class="num"><a class={f.sort === "prefill" ? "b-th-sort active" : "b-th-sort"} href={filterHref(x, "prefill", f.view)} data-keep-scroll="">Prefill / TTFT</a></th>
+                            <th>Source</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr each={r of rows} data-k={r.run.id} class={r.run.status === "flagged" ? "b-row-flagged" : ""}>
+                            <td class="c-model">
+                                <a class="b-model-name b-cell-link" href={modelHref(r)}><strong>{r.model.name}</strong></a>
+                                <div class="b-subline">
+                                    <a class="b-chip b-chip-link" href={patchFilter(x, "quant", r.run.quant)} data-keep-scroll="" title={"Filter by " + r.run.quant}>{r.run.quant}</a>
+                                    <span if={r.run.kvFormat !== "" && r.run.kvFormat !== "auto"} class="b-chip">{"KV " + r.run.kvFormat}</span>
+                                    <span if={r.run.draftMethod !== "" && r.run.draftMethod !== "none" && r.run.draftMethod !== "auto"} class="b-chip">{r.run.draftMethod}</span>
+                                    <a if={r.run.exactPass > 0} class="b-pill b-exact b-pill-link" href={patchFilter(x, "exact", "1")} data-keep-scroll="" title="Filter exact-pass runs">Exact</a>
+                                    <a if={r.run.track === "custom"} class="b-pill b-track-custom b-pill-link" href={patchFilter(x, "track", "custom")} data-keep-scroll="" title={conditionTooltip(r.run.conditions)}>Restricted</a>
+                                </div>
+                                {conditionChips(r.run.conditions, 3)}
+                            </td>
+                            <td class="c-engine">
+                                <a href={engineHref(r)} class="b-eng-name b-cell-link">{r.engine.name}</a>
+                                <div if={r.engine.engineKind === "overlay" || r.engine.engineKind === "fork"} class="b-subline">
+                                    <span class="b-lineage-tag">{engineLineageShort(r.engine.engineKind, r.engine.baseEngine)}</span>
+                                </div>
+                                <div class="b-subline mono">
+                                    <span class="b-ver-txt" title={r.run.engineVersion}>{r.run.engineVersion !== "" ? r.run.engineVersion : "—"}</span>
+                                    <a if={r.olderVersions > 0} class="b-chip b-chip-link" href={revsHref(r)} title="Show all versions for this config">{"+" + string(r.olderVersions) + " rev"}</a>
+                                </div>
+                            </td>
+                            <td class="c-hw">
+                                <a class="b-hw-title b-cell-link" href={gpuHref(r)}>{gpuShortLabel(r.hw)}</a>
+                                <div class="b-subline">
+                                    <span>{fmtVram(r.hw.vramPerGpuMib, r.hw.gpuCount)}</span>
+                                    <span>{" · "}</span>
+                                    <a class="b-sub-link" href={patchFilter(x, "os", r.hw.os)} data-keep-scroll="">{r.hw.os}</a>
+                                    <span>{" · "}</span>
+                                    <a class="b-sub-link" href={patchFilter(x, "backend", r.hw.backend)} data-keep-scroll="">{r.hw.backend}</a>
+                                    <span if={r.hw.gpuArch !== ""}>{" (" + r.hw.gpuArch + ")"}</span>
+                                </div>
+                            </td>
+                            <td class="c-wl">
+                                <a class="b-wl-label b-cell-link" href={patchFilter(x, "workload", r.run.workload)} data-keep-scroll="" title={"Filter by " + workloadLabel(r.run.workload)}>{workloadLabel(r.run.workload)}</a>
+                                <div class="b-subline mono">{"C=" + string(r.run.slots) + (r.run.contextLen > 0 ? " · " + Text.grouped(r.run.contextLen) + " ctx" : "")}</div>
+                            </td>
+                            <td class="num b-metric c-metric" data-label="Solo tok/s">
+                                <a class="b-metric-link" href={runHref(r.run)} title="Open run details"><strong>{fmtTpsShort(r.run.decodeSoloX10)}</strong></a>
+                                <div if={r.run.decodeSoloX10 > 0} class="b-bar"><span class="b-bar-fill b-bar-solo" style={"--fill:" + string(barPct(r.run.decodeSoloX10, maxSolo)) + "%"}></span></div>
+                            </td>
+                            <td class="num b-metric c-metric" data-label="Aggregate">
+                                <a class="b-metric-link b-run-link" href={runHref(r.run)} title="Open run details"><strong>{fmtTpsShort(r.run.decodeAggX10)}</strong></a>
+                                <div if={r.run.decodeAggX10 > 0} class="b-bar"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(barPct(r.run.decodeAggX10, maxAgg)) + "%"}></span></div>
+                                <div if={r.run.watts > 0 || r.run.tokPerWX10 > 0} class="b-subline mono">{formatPowerDetail(r.run.watts, r.run.tokPerWX10)}</div>
+                            </td>
+                            <td class="num b-metric c-metric c-metric-wide" data-label="Prefill / TTFT">
+                                <a class="b-metric-link" href={runHref(r.run)} title="Open run details">{r.run.prefillX10 > 0 ? fmtTpsX10(r.run.prefillX10) : "—"}</a>
+                                <div class="b-subline mono">{r.run.ttftMs > 0 ? string(r.run.ttftMs) + " ms TTFT" : "—"}</div>
+                            </td>
+                            <td class="c-src">
+                                <template const={login = userHandle(r.run)}/>
+                                <div class="b-badges">
+                                    <a if={r.run.status !== "flagged" && r.run.status !== "removed"} class={provenanceBadgeClass(r.run) + " b-pill-link"} href={patchFilter(x, "source", r.run.sourceKind)} data-keep-scroll="" title={"Filter by " + provenanceBadgeLabel(r.run)}>{provenanceBadgeLabel(r.run)}</a>
+                                    <span if={r.run.status === "flagged" || r.run.status === "removed"} class={provenanceBadgeClass(r.run)}>{provenanceBadgeLabel(r.run)}</span>
+                                    <span if={r.run.status === "unverified" && !r.run.attested && r.run.sourceKind !== "internal" && r.run.sourceKind !== "curated"} class="b-pill b-unverified">Unverified</span>
+                                </div>
+                                <div class="b-subline">
+                                    <a if={login !== ""} class="b-who-link" href={entityHref("user", login)}>
+                                        <img if={r.run.submitterAvatar !== ""} class="gb-avatar-xs" src={r.run.submitterAvatar} alt={login} width="15" height="15"/>
+                                        <span>{r.run.submitter}</span>
+                                    </a>
+                                    <a if={r.run.sourceUrl !== ""} class="b-src-link" href={r.run.sourceUrl} target="_blank" rel="noopener nofollow">{displaySourceText(r.run) + " ↗"}</a>
+                                    <span if={login === "" && r.run.sourceUrl === ""}>{r.run.submitter !== "" ? r.run.submitter : displaySourceText(r.run)}</span>
+                                </div>
+                                <div class="b-subline mono">
+                                    <a class="b-sub-link" href={runHref(r.run)} title="Open run details">{(r.run.measuredDay !== "" ? r.run.measuredDay : "Run") + " · details"}</a>
+                                </div>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+</template>
+

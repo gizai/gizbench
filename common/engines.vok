@@ -1,0 +1,118 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Single source of truth for every inference engine supported by VokBench.
+// All engine metadata (canonical slug, aliases, model hints, lineage, defaults) lives in
+// `data/engines.json` and is embedded at compile time. Adding a new engine requires editing
+// ONLY `data/engines.json` — seed rows, canonical slug normalization, CLI auto-detection,
+// UI summaries, and test assertions all derive automatically from `engineSpecs()`.
+import * as JsonMod from "vok/json";
+import {text as ENGINES_JSON} from "../data/engines.json";
+
+export type EngineSpec = {
+    slug: string;
+    name: string;
+    /** Extra lowercase substrings (in addition to `slug` and `name`) matching server headers, owned_by, or user input. */
+    aliases: Vec<string>;
+    /** Optional lowercase substrings matched against model IDs when headers/owned_by are absent. */
+    modelHints: Vec<string>;
+    license: string;
+    website: string;
+    runtimeStack: string;
+    backends: string;
+    osList: string;
+    pros: string;
+    cons: string;
+    installCmd: string;
+    /** "core" (standalone), "overlay" (runtime layer on baseEngine), or "fork" (downstream fork of baseEngine). */
+    engineKind: string;
+    /** Parent engine slug for "overlay" / "fork" entries (empty for "core"). */
+    baseEngine: string;
+};
+
+let cachedSpecs: Vec<EngineSpec> = [];
+
+/** Raw embedded JSON array from `data/engines.json` (shared with catalog bootstrap). */
+export function enginesCatalogJson(): string {
+    return ENGINES_JSON;
+}
+
+/** Returns every registered engine specification parsed once from `data/engines.json`. */
+export function engineSpecs(): Vec<EngineSpec> {
+    if (cachedSpecs.length > 0) { return cachedSpecs; }
+    const doc = JsonMod.parse(ENGINES_JSON).maybe();
+    if (doc === undefined || !doc!.isArray()) { return []; }
+    let out: Vec<EngineSpec> = [];
+    for (const item of doc!.list()) {
+        if (!item.isObject()) { continue; }
+        let aliases: Vec<string> = [];
+        for (const a of item.field("aliases").list()) {
+            const s = a.text().trim();
+            if (s !== "") { aliases.push(s); }
+        }
+        let modelHints: Vec<string> = [];
+        for (const h of item.field("model_hints").list()) {
+            const s = h.text().trim();
+            if (s !== "") { modelHints.push(s); }
+        }
+        out.push({
+            slug: item.field("slug").text().trim(),
+            name: item.field("name").text().trim(),
+            aliases,
+            modelHints,
+            license: item.field("license").text().trim(),
+            website: item.field("website").text().trim(),
+            runtimeStack: item.field("runtime_stack").text().trim(),
+            backends: item.field("backends").text().trim(),
+            osList: item.field("os_list").text().trim(),
+            pros: item.field("pros").text().trim(),
+            cons: item.field("cons").text().trim(),
+            installCmd: item.field("install_cmd").text().trim(),
+            engineKind: item.field("engine_kind").text().trim() !== "" ? item.field("engine_kind").text().trim() : "core",
+            baseEngine: item.field("base_engine").text().trim()
+        });
+    }
+    cachedSpecs = out;
+    return cachedSpecs;
+}
+
+/** Looks up a registered engine by its exact canonical slug. */
+export function engineSpecBySlug(slug: string): Option<EngineSpec> {
+    const lo = slug.trim().toLowerCase();
+    for (const spec of engineSpecs()) {
+        if (spec.slug === lo) { return spec; }
+    }
+    return undefined;
+}
+
+/** Returns the canonical display name for a registered engine slug (or `slug` if unregistered). */
+export function engineDisplayName(slug: string): string {
+    const spec = engineSpecBySlug(slug);
+    return spec !== undefined ? spec!.name : slug;
+}
+
+/** Matches free-form engine text (`Server` header, `owned_by`, `--engine` flag) and optional model ID to a registered EngineSpec. */
+export function matchEngineSpec(raw: string, modelId: string = ""): Option<EngineSpec> {
+    const lo = raw.trim().toLowerCase();
+    const specs = engineSpecs();
+    if (lo !== "") {
+        for (const spec of specs) {
+            if (lo === spec.slug || lo === spec.name.toLowerCase()) { return spec; }
+        }
+        for (const spec of specs) {
+            if (lo.includes(spec.slug)) { return spec; }
+            for (const alias of spec.aliases) {
+                if (alias.length <= 3 ? lo === alias : lo.includes(alias)) { return spec; }
+            }
+        }
+    }
+    const modelLo = modelId.trim().toLowerCase();
+    if (modelLo !== "") {
+        for (const spec of specs) {
+            for (const hint of spec.modelHints) {
+                if (modelLo.includes(hint)) { return spec; }
+            }
+        }
+    }
+    return undefined;
+}

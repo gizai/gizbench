@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Single shared HTTP/HTTPS client helper for VokBench CLI modules (auth, discovery, runner, report).
+// Eliminates duplicated Tls.openUrl / Incoming.restUpTo boilerplate and surfaces read errors explicitly.
+import * as Http from "vok/http";
+import {Header} from "vok/http";
+import * as Tls from "vok/tls";
+import * as JsonMod from "vok/json";
+import {Json} from "vok/json";
+import {USER_AGENT} from "../web/schema.vok";
+
+export type HttpReply = {
+    status: i64;
+    headers: Vec<Header>;
+    body: bytes;
+};
+
+/** Performs an HTTP/HTTPS request to `fullUrl` via standard `Tls.fetchUrl` and reads up to `maxBytes`.
+ * Throws a descriptive string on URL parse, connection, TLS, or body read failure. */
+export function requestUrl(
+    method: string,
+    fullUrl: string,
+    headers: Vec<Header>,
+    body: bytes = b"",
+    maxBytes: i64 = 524288
+): HttpReply throws string {
+    let hs = headers;
+    if (Http.header(hs, "user-agent") === undefined) {
+        hs = [...hs, Header("user-agent", USER_AGENT)];
+    }
+    try {
+        const res = Tls.fetchUrl(method, fullUrl, hs, body, maxBytes);
+        return { status: res.status, headers: res.headers, body: res.body };
+    } catch (e) {
+        throw `Could not reach ${fullUrl}: ${e.message}`;
+    }
+}
+
+/** Sends a JSON-oriented HTTP/HTTPS request and parses the body when present. */
+export function requestJson(
+    method: string,
+    fullUrl: string,
+    bearerToken: string = "",
+    bodyBytes: bytes = b"",
+    maxBytes: i64 = 524288
+): { status: i64; headers: Vec<Header>; body: bytes; json: Option<Json>; } throws string {
+    let hs: Vec<Header> = [
+        Header("accept", "application/json"),
+        Header("user-agent", USER_AGENT)
+    ];
+    if (bodyBytes.length > 0) { hs.push(Header("content-type", "application/json")); }
+    if (bearerToken !== "") { hs.push(Header("authorization", `Bearer ${bearerToken}`)); }
+    const rep = requestUrl(method, fullUrl, hs, bodyBytes, maxBytes);
+    const parsed = rep.body.length > 0 ? JsonMod.parse(string(rep.body)).maybe() : undefined;
+    return { status: rep.status, headers: rep.headers, body: rep.body, json: parsed };
+}

@@ -1,0 +1,92 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Reference VokApp (@vok/app/server) HTTP server entrypoint for VokBench:
+// wires modular styles (`web/styles/*.css`), `Server.renderCache`, declarative `routes_web` + `routes_api`,
+// and `Server.service` in one minimal composition root.
+import * as Http from "vok/http";
+import {Request, Response} from "vok/http";
+import * as Server from "@vok/app/server";
+import * as Memory from "vok/memory";
+import * as Task from "vok/task";
+import * as Data from "@vok/model/data";
+import {AuthConfig} from "./auth.vok";
+import {
+    AppContext, CachedSnapshot, RENDER_CACHE_BYTES,
+    errJson, notFoundPage, sessionOf
+} from "./context.vok";
+import {apiRoutes} from "./routes_api.vok";
+import {webRoutes} from "./routes_web.vok";
+import {text as BASE_CSS} from "./styles/base.css";
+import {text as EXPLORER_CSS} from "./styles/explorer.css";
+import {text as PAGES_CSS} from "./styles/pages.css";
+import {text as LOGO_LIGHT_SVG} from "./logo-light.svg";
+import {text as LOGO_DARK_SVG} from "./logo-dark.svg";
+import {text as MARK_SVG} from "./mark.svg";
+
+export {AppContext} from "./context.vok";
+
+/** bench.vok.sh's page views, counted at analytics.vok.ai (Rybbit site 271eb35180f1); other hosts send nothing. */
+const PAGE_COUNT = `<script>(()=>{if(location.hostname!=="bench.vok.sh")return;let last="",first=true;`
+    + `const send=()=>{const p=location.pathname||"/";if(p===last)return;last=p;`
+    + `fetch("https://analytics.vok.ai/api/track",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"omit",keepalive:true,`
+    + `body:JSON.stringify({type:"pageview",site_id:"271eb35180f1",hostname:location.hostname,pathname:p,querystring:"",page_title:"",`
+    + `referrer:first?document.referrer:"",screenWidth:screen.width,screenHeight:screen.height,language:navigator.language||"",`
+    + `_bs:navigator.webdriver?1:0,_bsm:0})}).catch(()=>{});first=false};`
+    + `for(const k of["pushState","replaceState"]){const o=history[k];history[k]=function(...a){o.apply(this,a);send()}}`
+    + `addEventListener("popstate",send);send()})()</script>`;
+
+/** Creates a ready-to-serve VokBench AppContext powered by VokApp's shell, RenderCache, and compiled radix router. */
+export function createContext(db: Data.Db, auth: AuthConfig): AppContext {
+    const css = `${BASE_CSS}\n${EXPLORER_CSS}\n${PAGES_CSS}`;
+    let sh = Server.shell("en", [], css);
+    try {
+        sh = Server.identity(sh, "VokBench", auth.origin, utf8(MARK_SVG), b"", b"", b"");
+    } catch (e) {
+        sys.printError(`[vokbench] shell identity warning: ${e}`);
+    }
+    sh = Server.head(
+        sh,
+        "<meta name=\"description\" content=\"VokBench — open-source, cross-engine LLM inference benchmark leaderboard, hardware matrix, engine advisor, and attested CLI suite.\">"
+    );
+    sh = Server.head(sh, PAGE_COUNT);
+    const dataVersion = Task.atomic(1);
+    const renderCache = Server.renderCache<AppContext>((c) => c.dataVersion.load(), RENDER_CACHE_BYTES);
+    const service = Server.service<AppContext>({
+        compress: true,
+        origin: auth.origin,
+        security: { denyFrame: true }
+    })
+        .merge(webRoutes(renderCache))
+        .nest("/api/v1", apiRoutes(renderCache))
+        .notFound((c, r) => {
+            if (Http.pathOf(r).startsWith("/api/")) { return errJson(Http.STATUS_NOT_FOUND, "Unknown VokBench API endpoint."); }
+            const s = sessionOf(c, r);
+            return notFoundPage(c, r, s.user, s.admin, "Page not found", "The page you requested does not exist on VokBench.");
+        })
+        .methodNotAllowed((_c, r) => {
+            if (Http.pathOf(r).startsWith("/api/")) { return errJson(Http.STATUS_METHOD_NOT_ALLOWED, "Method not allowed."); }
+            return Http.text(Http.STATUS_METHOD_NOT_ALLOWED, "Method Not Allowed");
+        })
+        .build()!;
+    return {
+        db,
+        auth,
+        shell: sh,
+        limiter: Http.limiter(300, 3600000, []),
+        dataVersion,
+        snapCache: Memory.create<CachedSnapshot>({ version: -1, snap: undefined }),
+        renderCache,
+        service,
+        logoLightAsset: Http.assetAt("/assets/logo-light.svg", "image/svg+xml; charset=utf-8", utf8(LOGO_LIGHT_SVG)),
+        logoDarkAsset: Http.assetAt("/assets/logo-dark.svg", "image/svg+xml; charset=utf-8", utf8(LOGO_DARK_SVG)),
+        markAsset: Http.assetAt("/assets/mark.svg", "image/svg+xml; charset=utf-8", utf8(MARK_SVG))
+    };
+}
+
+/** Main HTTP request handler: serves content-hashed shell assets and dispatches through VokApp's compiled Server.Service. */
+export function handleRequest(ctx: AppContext, request: Request): Response {
+    const vokAsset = Server.served(ctx.shell, request);
+    if (vokAsset !== undefined) { return vokAsset!; }
+    return ctx.service.handle(ctx, request);
+}

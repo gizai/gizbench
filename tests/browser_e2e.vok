@@ -1,0 +1,412 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Real Chrome CDP E2E verification for standalone VokBench web UI:
+// - Desktop 1440px + mobile 390px zero horizontal overflow
+// - Official VokBench light/dark SVG brand logo rendering
+// - VokApp SPA DOM-morphing navigation: ZERO full page reload (`window.__spaAlive` survives!),
+//   URL updates cleanly via pushState, ZERO scroll jump on tab/sort/filter clicks, and ZERO table column jitter!
+// - Theme toggle via VokApp g.appearance cookie persists across SPA morphs
+// - Official-tool-only /submit hub (no manual number entry)
+// - Entity names open model/engine/GPU pages whose filters stay on their own path
+import * as Http from "vok/http";
+import * as Task from "vok/task";
+import * as JsonMod from "vok/json";
+import {Json} from "vok/json";
+import * as Cdp from "vok/cdp";
+import {Browser} from "vok/cdp";
+import * as Store from "../web/store.vok";
+import * as Auth from "../web/auth.vok";
+import * as WebHttp from "../web/http.vok";
+
+const HOST = "vokbench.localhost";
+
+function verifyDesktop(b: mut Browser): void throws string {
+    // 1. Verify every core route loads cleanly with zero horizontal overflow + VokBench brand logo loaded.
+    for (const path of ["/", "/?view=matrix", "/?view=pareto", "/?view=matrix&model=qwen3.8-flash-next", "/?view=matrix&model=qwen3.8-flash-next&best=all", "/?view=pareto&model=qwen3.8-flash-next&best=all", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology", "/models", "/engines/llama.cpp", "/engines/flashspec", "/runs/cur-fs-q38fn-pro6000-c64", "/runs/cur-ba-q38fn-5090-json", "/gpus/nvidia-geforce-rtx-5090"]) {
+        b.goto(`http://${HOST}${path}`);
+        b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
+        b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
+        b.require("document.querySelector('.gb-logo-light') && document.querySelector('.gb-logo-light').complete && document.querySelector('.gb-logo-light').naturalWidth > 0");
+        b.require("!!document.querySelector('a.gb-star-badge[href=\"https://github.com/vok-sh/vokbench\"]')");
+        b.require("!document.querySelector('header a[href*=\"vok.sh/inference\"], footer a[href*=\"vok.sh/inference\"]')");
+        const h1 = b.eval("document.querySelector('h1').textContent.trim()").valueOr(Json.string("")).text();
+        console.log(`desktop ok ${path} -> "${h1}"`);
+    }
+
+    // 2. Verify /submit has NO manual raw-number form and shows GitHub sign-in + official CLI instructions.
+    b.goto(`http://${HOST}/submit`);
+    b.until("!!document.querySelector('h1')", 20000);
+    b.require("!document.querySelector('input[name=\"decode_solo\"]')");
+    b.require("document.body.innerText.includes('Sign in with GitHub')");
+    b.require("document.body.innerText.includes('vokbench run')");
+
+    // 3. Verify VokApp SPA navigation: ZERO full page reload, ZERO scroll jump, ZERO table column width jitter!
+    b.goto(`http://${HOST}/`);
+    b.until("document.querySelectorAll('.b-table tbody tr').length >= 10", 20000);
+    // Mark the JS window context and scroll down to the table while keeping sort/tab controls in view.
+    void(b.eval("window.__spaAlive = 42; window.scrollTo(0, 220);"));
+    Task.sleep(150);
+    const scrollStart = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
+    if (scrollStart < 180.0) {
+        throw `page did not scroll down before SPA test: scrollY=${scrollStart}`;
+    }
+    const beforeWidths = b.eval("JSON.stringify(Array.from(document.querySelectorAll('.b-table thead th')).map(th => Math.round(th.getBoundingClientRect().width)))").valueOr(Json.string("")).text();
+
+    // Click Solo tok/s sort pill directly (without scrollIntoView) -> MUST update URL via pushState WITHOUT reloading window and WITHOUT jumping scroll!
+    void(b.eval("document.querySelector(\".b-sort-bar a[href*='sort=solo']\").click()"));
+    b.until("location.search.includes('sort=solo') && document.querySelector('.b-sort-bar a.active').textContent.includes('Solo')", 10000);
+    b.require("window.__spaAlive === 42");
+    const scrollAfterSort = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
+    if (scrollAfterSort < scrollStart - 4.0 || scrollAfterSort > scrollStart + 4.0) {
+        throw `scroll jumped on SPA sort: before=${scrollStart} after=${scrollAfterSort}`;
+    }
+    const afterWidths = b.eval("JSON.stringify(Array.from(document.querySelectorAll('.b-table thead th')).map(th => Math.round(th.getBoundingClientRect().width)))").valueOr(Json.string("")).text();
+    if (beforeWidths !== afterWidths) {
+        throw `table column jitter detected on sort: before=${beforeWidths} after=${afterWidths}`;
+    }
+    console.log(`SPA sort zero-reload + zero-scroll-jump (${scrollStart}->${scrollAfterSort}) + zero-jitter ok: cols=${afterWidths}`);
+
+    // Switch to Hardware x Engine Matrix tab -> MUST morph in place without reload and preserve scroll!
+    void(b.eval("document.querySelector(\".b-seg a[href*='view=matrix']\").click()"));
+    b.until("location.search.includes('view=matrix') && !!document.querySelector('.b-matrix')", 10000);
+    b.require("window.__spaAlive === 42");
+    const scrollAfterMatrix = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
+    if (scrollAfterMatrix < scrollStart - 4.0 || scrollAfterMatrix > scrollStart + 4.0) {
+        throw `scroll jumped on SPA tab switch: before=${scrollStart} after=${scrollAfterMatrix}`;
+    }
+    console.log(`SPA matrix tab switch zero-reload + zero-scroll-jump (${scrollStart}->${scrollAfterMatrix}) ok`);
+
+    // Switch back to Runs Table tab -> still same JS window!
+    void(b.eval("document.querySelector('.b-seg a:not(.active)').click()"));
+    b.until("!location.search.includes('view=matrix') && !!document.querySelector('.b-table')", 10000);
+    b.require("window.__spaAlive === 42");
+
+    // Change Model filter dropdown (<select data-send>) -> SPA GET form submit without reload!
+    void(b.eval("const s = document.querySelector('select[name=\"model\"]'); s.value = 'qwen4-35b-a3b'; s.dispatchEvent(new Event('change', { bubbles: true }));"));
+    b.until("location.search.includes('model=qwen4-35b-a3b')", 10000);
+    b.require("window.__spaAlive === 42");
+    b.require("document.body.innerText.includes('9,170')");
+
+    // Toggle dark/light theme via VokApp native data-theme-toggle -> persists across SPA click!
+    b.tap("[data-theme-toggle]");
+    b.until("document.documentElement.getAttribute('data-theme') === 'dark' || document.documentElement.getAttribute('data-theme') === 'light'", 5000);
+    const chosenTheme = b.eval("document.documentElement.getAttribute('data-theme')").valueOr(Json.string("")).text();
+    b.tap(".b-sort-bar a[href*='sort=prefill']");
+    b.until("location.search.includes('sort=prefill')", 10000);
+    b.require("window.__spaAlive === 42");
+    b.require(`document.documentElement.getAttribute('data-theme') === '${chosenTheme}'`);
+    console.log(`SPA filter + theme (${chosenTheme}) persistence ok`);
+
+    // Verify Reset link restores <select name="model"> back to "" (VokApp morph <select> sync fix!).
+    b.tap("a.btn.sm[href='/']");
+    b.until("location.search === '' && document.querySelector('select[name=\"model\"]').value === ''", 10000);
+    b.require("window.__spaAlive === 42");
+    console.log("SPA Reset <select> sync ok");
+
+    // Verify Browser Back (popstate) clears focused Search input & focused checkbox cleanly!
+    b.enter("input[name='q']", "H100");
+    b.key("Enter", "Enter", 13, 0);
+    b.until("location.search.includes('q=H100')", 10000);
+    b.require("window.__spaAlive === 42");
+    void(b.eval("history.back()"));
+    b.until("location.search === '' && document.querySelector('input[name=\"q\"]').value === ''", 10000);
+    b.require("window.__spaAlive === 42");
+    b.tap("input[name='verified']");
+    b.until("location.search.includes('verified=1') && document.querySelector('input[name=\"verified\"]').checked === true", 10000);
+    void(b.eval("history.back()"));
+    b.until("location.search === '' && document.querySelector('input[name=\"verified\"]').checked === false", 10000);
+    b.require("window.__spaAlive === 42");
+    console.log("SPA popstate focused input/checkbox sync ok");
+
+    // Verify Engine Advisor 'All models' dropdown works, does not snap back, and withholds 'Recommended'
+    b.goto(`http://${HOST}/advisor`);
+    b.until("document.querySelector('select[name=\"model\"]').value === 'qwen4-35b-a3b'", 10000);
+    void(b.eval("const s = document.querySelector('select[name=\"model\"]'); s.value = 'all'; s.dispatchEvent(new Event('change', { bubbles: true }));"));
+    b.until("location.search.includes('model=all') && document.querySelector('select[name=\"model\"]').value === 'all'", 10000);
+    b.require("!document.querySelector('.b-adv-card.b-adv-top')");
+    console.log("Advisor All models (honest no-Recommended) ok");
+
+    // Verify Matrix Standard vs All (+N Restricted) actually hides Restricted runs and reveals them via SPA without reload!
+    b.goto(`http://${HOST}/?view=matrix&model=qwen3.8-flash-next`);
+    b.until("!!document.querySelector('.b-matrix') && !!document.querySelector(\"a[href*='best=all']\")", 10000);
+    void(b.eval("window.__spaAlive = 42;"));
+    b.require("document.querySelector('a[href=\"/runs/cur-ba-q38fn-5090-json\"]').classList.contains('b-mcell-best')");
+    b.require("!document.querySelector('a[href=\"/runs/cur-fs-q38fn-pro6000-c64\"]')");
+    b.require("!document.querySelector('.b-matrix .b-track-custom')");
+    b.tap("a[href*='best=all']");
+    b.until("location.search.includes('best=all') && !!document.querySelector('a[href=\"/runs/cur-fs-q38fn-pro6000-c64\"]') && document.querySelector('a[href=\"/runs/cur-fs-q38fn-pro6000-c64\"]').classList.contains('b-mcell-best')", 10000);
+    b.require("window.__spaAlive === 42");
+    console.log("Matrix Standard (Restricted hidden, Basalt wins 5090) -> All (+6 Restricted, FlashSpec appears & wins PRO 6000) SPA ok");
+
+    // Verify DeepSeek-V4.1-Flash: full-cap patched engines compete cleanly in Standard (zero Restricted pills, TensorFold wins 2x Spark), All reveals B200 Restricted
+    b.goto(`http://${HOST}/?view=matrix&model=deepseek-v4.1-flash`);
+    b.until("!!document.querySelector('.b-matrix') && !!document.querySelector('a[href=\"/runs/cur-tf-dsv41-2xgb10-c4\"]')", 10000);
+    void(b.eval("window.__spaAlive = 99;"));
+    b.require("document.querySelector('a[href=\"/runs/cur-tf-dsv41-2xgb10-c4\"]').classList.contains('b-mcell-best')");
+    b.require("!document.querySelector('.b-matrix .b-track-custom')");
+    b.require("!!document.querySelector('a[href=\"/runs/cur-st-dsv41-m5max-iq2\"]')");
+    b.require("!document.querySelector('a[href=\"/runs/cur-vl-dsv41-4xb200-c256\"]')");
+    b.tap("a[href*='best=all']");
+    b.until("location.search.includes('best=all') && !!document.querySelector('a[href=\"/runs/cur-vl-dsv41-4xb200-c256\"]')", 10000);
+    b.require("window.__spaAlive === 99");
+    console.log("DeepSeek-V4.1-Flash Matrix Standard (M5 Max visible, B200 hidden) -> All (+5 Restricted reveals 4x B200) SPA ok");
+
+    // Verify Matrix defaults to Qwen4-35B-A3B apples-to-apples, TTFT renders ms, and Solo scope filters C=1 cleanly
+    b.goto(`http://${HOST}/?view=matrix&sort=ttft`);
+    b.until("!!document.querySelector('.b-matrix') && document.querySelector('select[name=\"model\"]').value === 'qwen4-35b-a3b' && document.querySelector('.b-mcell-val').textContent.includes('ms')", 10000);
+    console.log("Matrix single-model default + TTFT mode ok");
+
+    // Verify entity names open entity pages (zero reload), and a filter there stays on the entity page.
+    b.goto(`http://${HOST}/`);
+    b.until("!!document.querySelector('a.b-eng-name') && !!document.querySelector('a.b-hw-title')", 10000);
+    void(b.eval("window.__spaAlive = 42;"));
+    b.tap("a.b-eng-name");
+    b.until("location.pathname.startsWith('/engines/') && !!document.querySelector('.b-facets')", 10000);
+    b.require("window.__spaAlive === 42");
+    b.tap(".b-sort-bar a[href*='sort=solo']");
+    b.until("location.pathname.startsWith('/engines/') && location.search.includes('sort=solo')", 10000);
+    b.require("window.__spaAlive === 42");
+    b.tap("a.b-hw-title");
+    b.until("location.pathname.startsWith('/gpus/') && !!document.querySelector('.b-facets')", 10000);
+    b.require("window.__spaAlive === 42");
+    b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
+    console.log("SPA engine & GPU entity page links ok");
+
+    // Verify cross-page SPA click to Run Detail page
+    b.goto(`http://${HOST}/`);
+    b.until("!!document.querySelector('a.b-run-link')", 10000);
+    void(b.eval("window.__spaAlive = 42;"));
+    b.tap("a.b-run-link");
+    b.until("location.pathname.startsWith('/runs/') && !!document.querySelector('.b-detail-kpis')", 10000);
+    b.require("window.__spaAlive === 42");
+    b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
+    console.log("SPA detail page navigation ok");
+}
+
+function auditMobileViewport(b: mut Browser, label: string, shotDir: string): Vec<string> throws string {
+    const routes = [
+        { path: "/", slug: "home" },
+        { path: "/?view=matrix&model=qwen3.8-flash-next", slug: "matrix" },
+        { path: "/?view=matrix&model=qwen3.8-flash-next&best=all", slug: "matrix-all" },
+        { path: "/?view=pareto&model=qwen3.8-flash-next", slug: "pareto" },
+        { path: "/advisor?model=qwen4-35b-a3b", slug: "advisor" },
+        { path: "/submit", slug: "submit" },
+        { path: "/methodology", slug: "methodology" },
+        { path: "/models", slug: "models" },
+        { path: "/models/qwen4-35b-a3b", slug: "model" },
+        { path: "/engines/flashspec", slug: "engine" },
+        { path: "/gpus/nvidia-geforce-rtx-5090", slug: "gpu" },
+        { path: "/runs/cur-fs-q38fn-pro6000-c64", slug: "detail" }
+    ];
+    let issues: Vec<string> = [];
+    for (const rt of routes) {
+        b.goto(`http://${HOST}${rt.path}`);
+        b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
+        Task.sleep(150);
+
+        if (shotDir !== "") {
+            try {
+                const png = b.screenshot();
+                sys.replaceFile(`${shotDir}/${label}-${rt.slug}.png`, png);
+            } catch { /* screenshot capture is optional diagnostic output */ }
+        }
+
+        const reportJs = `(() => {
+            const vw = window.innerWidth;
+            const htmlOv = getComputedStyle(document.documentElement).overflowX;
+            const bodyOv = getComputedStyle(document.body).overflowX;
+            const docSW = document.documentElement.scrollWidth;
+            const bodySW = document.body.scrollWidth;
+            const offenders = [];
+            for (const el of document.querySelectorAll('*')) {
+                if (el.closest('.scrollx > *, .ui-code pre > *, .gb-links > *')) continue;
+                const st = getComputedStyle(el);
+                if (st.display === 'none' || st.visibility === 'hidden') continue;
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 || r.height === 0) continue;
+                if (r.right > vw + 1.5) {
+                    const id = el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\\s+/).join('.') : '');
+                    offenders.push({ el: id.slice(0, 60), right: Math.round(r.right), width: Math.round(r.width), vw });
+                    if (offenders.length >= 6) break;
+                }
+            }
+            const smallInputs = [];
+            for (const inp of document.querySelectorAll('input:not([type=checkbox]):not([type=hidden]):not([type=radio]), select, textarea')) {
+                const st = getComputedStyle(inp);
+                if (st.display === 'none') continue;
+                const fs = parseFloat(st.fontSize || '0');
+                if (fs > 0 && fs < 16) {
+                    smallInputs.push({ tag: inp.tagName.toLowerCase(), name: inp.name || '', fs });
+                    if (smallInputs.length >= 4) break;
+                }
+            }
+            const hdr = document.querySelector('header.gb-nav');
+            const hdrSticky = hdr ? getComputedStyle(hdr).position === 'sticky' : false;
+            const hdrH = hdr ? Math.round(hdr.getBoundingClientRect().height) : 0;
+            const scrollables = [];
+            for (const sc of document.querySelectorAll('.scrollx, .ui-code pre')) {
+                const st = getComputedStyle(sc);
+                const before = sc.scrollLeft;
+                let after = before;
+                if (sc.scrollWidth > sc.clientWidth + 2) {
+                    sc.scrollLeft = 160;
+                    after = sc.scrollLeft;
+                    sc.scrollLeft = before;
+                }
+                scrollables.push({
+                    cls: sc.className || sc.tagName.toLowerCase(),
+                    cw: Math.round(sc.clientWidth),
+                    sw: Math.round(sc.scrollWidth),
+                    ov: st.overflowX,
+                    moved: Math.round(after - before)
+                });
+            }
+            return JSON.stringify({ vw, htmlOv, bodyOv, docSW, bodySW, hdrSticky, hdrH, offenders, smallInputs, scrollables });
+        })()`;
+        const raw = b.eval(reportJs).valueOr(Json.string("{}")).text();
+        console.log(`[${label}] ${rt.path} -> ${raw}`);
+        const parsed = JsonMod.parse(raw).maybe();
+        if (parsed === undefined) { issues.push(`${label} ${rt.path}: could not parse audit JSON`); continue; }
+        const j = parsed!;
+        const vw = j.field("vw").integerOr(390);
+        if (j.field("docSW").integerOr(0) > vw + 1) {
+            issues.push(`${label} ${rt.path}: document scrollWidth=${j.field("docSW").integerOr(0)} > vw=${vw}`);
+        }
+        if (j.field("bodySW").integerOr(0) > vw + 1) {
+            issues.push(`${label} ${rt.path}: body scrollWidth=${j.field("bodySW").integerOr(0)} > vw=${vw}`);
+        }
+        if (j.field("htmlOv").text() === "clip" || j.field("bodyOv").text() === "clip") {
+            issues.push(`${label} ${rt.path}: html/body uses overflow-x: clip (hides overflow & hurts scroll)`);
+        }
+        if (j.field("offenders").list().length > 0) {
+            issues.push(`${label} ${rt.path}: overflowing elements outside scroll containers: ${JsonMod.encode(j.field("offenders"))}`);
+        }
+        if (j.field("smallInputs").list().length > 0) {
+            issues.push(`${label} ${rt.path}: inputs with font-size < 16px (triggers iOS zoom): ${JsonMod.encode(j.field("smallInputs"))}`);
+        }
+        if (j.field("hdrSticky").boolean() && j.field("hdrH").integerOr(0) > 76) {
+            issues.push(`${label} ${rt.path}: sticky header too tall on mobile (${j.field("hdrH").integerOr(0)}px)`);
+        }
+        for (const sc of j.field("scrollables").list()) {
+            const cw = sc.field("cw").integerOr(0);
+            const sw = sc.field("sw").integerOr(0);
+            const moved = sc.field("moved").integerOr(0);
+            if (sw > cw + 20 && moved < 20) {
+                issues.push(`${label} ${rt.path}: scrollable ${sc.field("cls").text()} cannot scroll horizontally (sw=${sw}, cw=${cw}, moved=${moved})`);
+            }
+        }
+
+        // Capture scrolled view of mobile Runs Table cards and Matrix table when shotDir is set
+        if (shotDir !== "" && (rt.slug === "home" || rt.slug === "matrix")) {
+            void(b.eval("const r = document.querySelector('.b-results-wrap'); if (r) r.scrollIntoView({block: 'start'});"));
+            Task.sleep(150);
+            try { sys.replaceFile(`${shotDir}/${label}-${rt.slug}-results.png`, b.screenshot()); } catch {}
+        }
+
+        // Verify real Chrome input-event horizontal scroll on .scrollx (e.g. Matrix & CLI API table)
+        // and vertical scroll on every mobile page!
+        const box = b.eval(`(() => {
+            const sc = document.querySelector('.scrollx');
+            if (!sc || sc.scrollWidth <= sc.clientWidth + 20) return null;
+            sc.scrollIntoView({block: 'start'});
+            const r = sc.getBoundingClientRect();
+            const topVis = Math.max(0, r.top);
+            const botVis = Math.min(window.innerHeight, r.bottom);
+            if (botVis - topVis < 40) return null;
+            return {
+                x: Math.round(Math.max(20, Math.min(window.innerWidth - 20, r.left + r.width * 0.65))),
+                y: Math.round((topVis + botVis) / 2),
+                sw: sc.scrollWidth,
+                cw: sc.clientWidth
+            };
+        })()`).valueOr(Json.null());
+        if (box.isObject()) {
+            const gx = box.field("x").integerOr(220);
+            const gy = box.field("y").integerOr(300);
+            void(b.call("Input.dispatchMouseEvent", `{"type":"mouseWheel","x":${gx},"y":${gy},"deltaX":180,"deltaY":0}`));
+            Task.sleep(200);
+            const leftAfter = b.eval("Math.round(document.querySelector('.scrollx').scrollLeft)").valueOr(Json.number(0.0)).numberOr(0.0);
+            console.log(`[${label}] ${rt.path} input-scroll .scrollx scrollLeft=${leftAfter}`);
+            if (leftAfter < 20.0) {
+                issues.push(`${label} ${rt.path}: horizontal scroll on .scrollx failed (scrollLeft=${leftAfter})`);
+            }
+        }
+        // Verify vertical scroll works smoothly on the page
+        void(b.eval("window.scrollTo(0, 0);"));
+        Task.sleep(80);
+        void(b.call("Input.dispatchMouseEvent", `{"type":"mouseWheel","x":180,"y":400,"deltaX":0,"deltaY":300}`));
+        Task.sleep(200);
+        const yAfter = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
+        if (yAfter < 50.0) {
+            issues.push(`${label} ${rt.path}: vertical scroll failed (scrollY=${yAfter})`);
+        }
+    }
+    return issues;
+}
+
+function verifyMobile(b: mut Browser, label: string, shotDir: string): void throws string {
+    const issues = auditMobileViewport(b, label, shotDir);
+    if (issues.length > 0) {
+        throw issues.join("\n  - ");
+    }
+}
+
+function main(): i64 {
+    const tmp = `/tmp/vokbench-e2e-${sys.time()}`;
+    sys.makeDirectories(tmp);
+    const dbPath = `${tmp}/bench.db`;
+    const db = Store.openDatabase(dbPath);
+    Store.bootstrap(db, "");
+    const listener = sys.listen("127.0.0.1", 0);
+    const port = listener.port();
+    const origin = `http://${HOST}`;
+    const cfg: Auth.AuthConfig = {
+        origin,
+        secure: false,
+        secret: utf8("e2e-test-secret-key-0123456789abcdef"),
+        githubClientId: "gh-client",
+        githubClientSecret: "gh-secret",
+        githubAuthorizeUrl: "https://github.com/login/oauth/authorize",
+        githubTokenUrl: "https://github.com/login/oauth/access_token",
+        githubApiUrl: "https://api.github.com",
+        admins: ["maintainer"],
+        ingestToken: "token",
+        allowFastAttest: true
+    };
+    const ctx = WebHttp.createContext(db, cfg);
+    const serverTask = Task.spawn((): i64 => {
+        try { Http.serve(listener, (req: Http.Request): Http.Response => WebHttp.handleRequest(ctx, req)); } catch {}
+        return 0;
+    });
+
+    const rules = `MAP ${HOST} 127.0.0.1:${port}`;
+    const shotDir = (sys.environment("VOKBENCH_SHOT_DIR") ?? "").trim();
+    if (shotDir !== "") { try { sys.makeDirectories(shotDir); } catch {} }
+    let failure = "";
+    let desk = Cdp.launch(`${tmp}/chrome-desk`, rules, Cdp.Screen(1440, 900, 1, false));
+    try { verifyDesktop(desk); } catch (e) { failure = `desktop: ${e}`; }
+    desk.dispose();
+
+    if (failure === "") {
+        let mob390 = Cdp.launch(`${tmp}/chrome-mob390`, rules, Cdp.phone());
+        try { verifyMobile(mob390, "mob390", shotDir); } catch (e) { failure = `mobile-390:\n  - ${e}`; }
+        mob390.dispose();
+    }
+    if (failure === "") {
+        let mob320 = Cdp.launch(`${tmp}/chrome-mob320`, rules, Cdp.Screen(320, 568, 2, true));
+        try { verifyMobile(mob320, "mob320", shotDir); } catch (e) { failure = `mobile-320:\n  - ${e}`; }
+        mob320.dispose();
+    }
+
+    listener.dispose();
+    try { void(sys.removeTree(tmp)); } catch {}
+    void(serverTask);
+
+    if (failure !== "") {
+        sys.fail(`VOKBENCH E2E FAILED: ${failure}`);
+        return 1;
+    }
+    console.log("ALL VOKBENCH CHROME CDP E2E CHECKS PASSED");
+    return 0;
+}

@@ -2,7 +2,7 @@ build/
 *.db
 *.db-wal
 *.db-shm
-.giz/
-gizbench
+.vok/
+vokbench
 *.png
 *.licenses

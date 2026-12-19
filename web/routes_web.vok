@@ -1,0 +1,315 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Declarative SSR web routes built on @vok/app/server (RenderCache + fluent Routes + modular views).
+import * as Http from "vok/http";
+import {Request, Response, Header} from "vok/http";
+import * as Server from "@vok/app/server";
+import {BenchRun} from "./schema.vok";
+import * as Store from "./store.vok";
+import * as Query from "./query.vok";
+import * as Auth from "./auth.vok";
+import * as Input from "./input.vok";
+import * as LeaderboardView from "./views/leaderboard.vhtml";
+import * as AdvisorView from "./views/advisor.vhtml";
+import * as DetailView from "./views/detail.vhtml";
+import * as PagesView from "./views/pages.vhtml";
+import {ModItem} from "./views/format.vok";
+import {
+    AppContext, AppHandler, RENDER_CACHE_SECONDS,
+    getSnapshot, bumpDataVersion, ssrPage, notFoundPage, safeForm, clientHash, throttle, sessionOf
+} from "./context.vok";
+
+const INSTALL_SH = "#!/bin/sh\n" +
+    "set -eu\n" +
+    "REPO=\"https://github.com/vok-sh/vokbench.git\"\n" +
+    "BIN_DIR=\"${VOKBENCH_BIN_DIR:-$HOME/.local/bin}\"\n" +
+    "SRC_DIR=\"${VOKBENCH_SRC_DIR:-$HOME/.local/share/vokbench}\"\n" +
+    "if ! command -v vok >/dev/null 2>&1; then\n" +
+    "  echo \"vok CLI not found. Install it first: curl -fsSL https://vok.sh/install | sh\" >&2; exit 1\n" +
+    "fi\n" +
+    "mkdir -p \"$BIN_DIR\" \"$(dirname \"$SRC_DIR\")\"\n" +
+    "if [ -d \"$SRC_DIR/.git\" ]; then git -C \"$SRC_DIR\" pull --ff-only; else git clone --depth 1 \"$REPO\" \"$SRC_DIR\"; fi\n" +
+    "cd \"$SRC_DIR\"\n" +
+    "vok build main.vok --release -o \"$BIN_DIR/vokbench\"\n" +
+    "echo \"Installed vokbench to $BIN_DIR/vokbench\"\n" +
+    "echo \"Next: vokbench login && vokbench run --url http://127.0.0.1:8000 --submit\"\n";
+
+function explorerPage(ctx: AppContext, request: Request, kind: string, key: string): Response {
+    const s = sessionOf(ctx, request);
+    const snap = getSnapshot(ctx);
+    const meta = Query.catalogMeta(snap);
+    const q = Server.queryOf(request);
+    let f = Input.filterFromQuery(q, ctx.db);
+    let entity: Option<Query.EntityPage> = undefined;
+    if (kind === "") {
+        if ((f.view === "matrix" || f.view === "pareto") && f.model === "" && !Input.hasQueryKey(q, "model")) { f.model = "qwen4-35b-a3b"; }
+        f.user = "";
+    } else {
+        entity = Query.entityPage(snap, kind, key);
+        if (entity === undefined) {
+            const what = Query.kindLabel(kind, false);
+            return notFoundPage(ctx, request, s.user, s.admin, `${what} not found`, `No ${what.toLowerCase()} named "${key}" has benchmark runs on VokBench.`);
+        }
+        const e = entity!;
+        if (kind === "model") { f.model = e.key; }
+        else if (kind === "engine") { f.engine = e.key; }
+        else if (kind === "gpu") { f.gpu = e.key; }
+        else { f.user = e.key; }
+    }
+    const rows = Query.filterRuns(snap, f);
+    const matrix = f.view === "matrix" ? Query.buildMatrix(rows, f.sort, f.track, snap, f.bestMode) : Query.buildMatrix([], f.sort, f.track, snap, f.bestMode);
+    const pareto = f.view === "pareto" ? Query.buildPareto(rows, f.track, snap, f.bestMode) : Query.buildPareto([], f.track, snap, f.bestMode);
+    if (entity === undefined) {
+        const notice = Input.authNoticeMessage(q.get("auth_notice").trim());
+        return ssrPage(ctx, request, "VokBench · Open LLM Inference Benchmarks", LeaderboardView.leaderboardPage(s.user, s.admin, meta, f, rows, matrix, pareto, notice).markup);
+    }
+    const e = entity!;
+    return ssrPage(ctx, request, `${e.title} · VokBench`, LeaderboardView.entityPage(s.user, s.admin, meta, e, f, rows, matrix, pareto).markup);
+}
+
+function indexRoute(kind: string): AppHandler {
+    return (ctx, request, _p) => {
+        const s = sessionOf(ctx, request);
+        const rows = Query.entityIndex(getSnapshot(ctx), kind);
+        return ssrPage(ctx, request, `${Query.kindLabel(kind, true)} · VokBench`, LeaderboardView.indexPage(s.user, s.admin, kind, rows).markup);
+    };
+}
+
+function entityRoute(kind: string): AppHandler {
+    return (ctx, request, params) => {
+        const key = params.get("key");
+        if (kind === "engine" && key.toLowerCase() === "gizinfer") { // rename: keep (legacy engine link)
+            return Http.redirect(Http.STATUS_MOVED_PERMANENTLY, "/engines/vokcloud");
+        }
+        return explorerPage(ctx, request, kind, key);
+    };
+}
+
+function cachedWebPages(cache: Server.RenderCache<AppContext>): Server.Routes<AppContext> {
+    return Server.routes<AppContext>()
+        .get("/", (ctx, request, _p) => explorerPage(ctx, request, "", ""))
+        .get("/models", indexRoute("model"))
+        .get("/engines", indexRoute("engine"))
+        .get("/gpus", indexRoute("gpu"))
+        .get("/users", indexRoute("user"))
+        .get("/models/{key}", entityRoute("model"))
+        .get("/engines/{key}", entityRoute("engine"))
+        .get("/gpus/{key}", entityRoute("gpu"))
+        .get("/users/{key}", entityRoute("user"))
+        .get("/advisor", (ctx, request, _p) => {
+            const s = sessionOf(ctx, request);
+            const snap = getSnapshot(ctx);
+            const meta = Query.catalogMeta(snap);
+            const a = Input.advisorQueryFrom(Server.queryOf(request), "qwen4-35b-a3b");
+            const cards = Query.advise(snap, a.model, a.gpu, a.vram, a.os, a.backend, a.useCase, a.track);
+            return ssrPage(ctx, request, "Engine Advisor · VokBench", AdvisorView.advisorPage(s.user, s.admin, meta, a.model, a.gpu, a.vram, a.os, a.backend, a.useCase, a.track, cards).markup);
+        })
+        .get("/methodology", (ctx, request, _p) => {
+            const s = sessionOf(ctx, request);
+            return ssrPage(ctx, request, "Methodology & API · VokBench", PagesView.methodologyPage(s.user, s.admin, Query.catalogMeta(getSnapshot(ctx))).markup);
+        })
+        .get("/runs/{id}", (ctx, request, params) => {
+            const id = params.get("id");
+            const s = sessionOf(ctx, request);
+            const snap = getSnapshot(ctx);
+            let found: Option<BenchRun> = undefined;
+            for (const r of snap.runs) { if (r.id === id) { found = r; break; } }
+            if (found === undefined || (found!.status === "removed" && !s.admin)) {
+                return notFoundPage(ctx, request, s.user, s.admin, "Benchmark run not found", "This benchmark run does not exist or has been removed.");
+            }
+            const v = Query.hydrate(snap, found!);
+            const q = Server.queryOf(request);
+            let banner = "";
+            let bannerKind = "note";
+            if (q.get("submitted") === "1") { banner = "Attested benchmark run published!"; }
+            else if (q.get("submitted") === "flagged") { banner = "Benchmark run recorded and auto-flagged as a statistical outlier for admin review."; bannerKind = "warning"; }
+            else if (q.get("flagged") === "1") { banner = "Thank you — your report has been logged for moderation review."; }
+            else if (q.get("flag_err") !== "") { banner = Input.flagErrorMessage(q.get("flag_err").trim()); bannerKind = "warning"; }
+            else if (q.get("moderated") !== "") { banner = Input.moderationNoticeMessage(q.get("moderated").trim()); }
+            const flags = s.admin ? Query.flagsOf(ctx.db, v.run.id) : [];
+            return ssrPage(ctx, request, `${v.model.name} · ${v.engine.name} · VokBench`, DetailView.detailPage(s.user, s.admin, v, Query.engineBaseName(snap, v.engine), Query.peerRuns(snap, v), flags, banner, bannerKind).markup);
+        })
+        .cached(cache, RENDER_CACHE_SECONDS, ["catalog"]);
+}
+
+function dynamicWebRoutes(): Server.Routes<AppContext> {
+    return Server.routes<AppContext>()
+        .get("/health", (ctx, _r, _p) => {
+            const meta = Query.catalogMeta(getSnapshot(ctx));
+            return Server.jsonReply({ ok: true, service: "vokbench", runs: meta.totalRuns, verified: meta.verifiedRuns }, Http.STATUS_OK, [
+                Header("access-control-allow-origin", "*"), Header("cache-control", "no-store")
+            ]);
+        })
+        .get("/install.sh", (_c, _r, _p) => Response(Http.STATUS_OK, [
+            Header("content-type", "text/plain; charset=utf-8"), Header("cache-control", "public, max-age=300")
+        ], utf8(INSTALL_SH)))
+        .get("/assets/logo-light.svg", (ctx, request, _p) => Http.assetReply(request, ctx.logoLightAsset, [
+            Header("content-type", ctx.logoLightAsset.contentType), Header("cache-control", "public, max-age=86400")
+        ]))
+        .get("/assets/logo-dark.svg", (ctx, request, _p) => Http.assetReply(request, ctx.logoDarkAsset, [
+            Header("content-type", ctx.logoDarkAsset.contentType), Header("cache-control", "public, max-age=86400")
+        ]))
+        .get("/assets/mark.svg", (ctx, request, _p) => Http.assetReply(request, ctx.markAsset, [
+            Header("content-type", ctx.markAsset.contentType), Header("cache-control", "public, max-age=86400")
+        ]))
+        .get("/auth/login", (ctx, request, _p) => Auth.handleLogin(ctx.auth, request))
+        .get("/auth/callback", (ctx, request, _p) => Auth.handleCallback(ctx.auth, request))
+        .get("/auth/cli", (ctx, request, _p) => {
+            const s = sessionOf(ctx, request);
+            const code = Server.queryOf(request).get("code").trim().toUpperCase();
+            if (s.user === undefined) {
+                return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode(code !== "" ? `/auth/cli?code=${Http.encode(code)}` : "/auth/cli")}`);
+            }
+            return ssrPage(ctx, request, "Authorize CLI · VokBench", PagesView.cliAuthPage(s.user, s.admin, code, false, "").markup);
+        })
+        .get("/auth/monitor-token", (ctx, request, _p) => {
+            const s = sessionOf(ctx, request);
+            const rawOrigin = Server.queryOf(request).get("origin").trim();
+            const targetOrigin = Input.validateMonitorOrigin(rawOrigin, ctx.auth.origin);
+            const rejectedOrigin = rawOrigin !== "" && targetOrigin === "";
+            if (s.user === undefined) {
+                const nextPath = targetOrigin !== "" ? `/auth/monitor-token?origin=${Http.encode(targetOrigin)}` : "/auth/monitor-token";
+                return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode(nextPath)}`);
+            }
+            return ssrPage(ctx, request, "Connect /monitor · VokBench", PagesView.monitorTokenPage(s.user, s.admin, "", s.user!.login, targetOrigin, rejectedOrigin).markup);
+        })
+        .get("/submit", (ctx, request, _p) => {
+            const s = sessionOf(ctx, request);
+            const q = Server.queryOf(request);
+            const authMsg = Input.authNoticeMessage(q.get("auth_notice").trim());
+            const notice = authMsg !== "" ? authMsg : Input.submitNoticeMessage(q.get("notice").trim());
+            const tokens = s.user !== undefined ? Auth.listUserTokens(ctx.db, s.user!.githubId) : [];
+            return ssrPage(ctx, request, "Submit Benchmarks · VokBench", PagesView.submitPage(s.user, s.admin, ctx.auth.origin, Query.catalogMeta(getSnapshot(ctx)).allEngines, tokens, "", notice).markup);
+        })
+        .post("/submit", (_c, _r, _p) => Http.text(
+            Http.STATUS_METHOD_NOT_ALLOWED,
+            "Manual web form submission is disabled. Sign in with GitHub and submit via `vokbench run --url <server> --submit` or VokCloud /monitor."
+        ))
+        .get("/moderate", (ctx, request, _p) => {
+            const s = sessionOf(ctx, request);
+            if (!s.admin) {
+                if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/moderate"); }
+                return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required to moderate benchmarks.");
+            }
+            const snap = getSnapshot(ctx);
+            const q = Server.queryOf(request);
+            const tabRaw = q.get("state").trim().toLowerCase();
+            const tab = (tabRaw === "unverified" || tabRaw === "removed" || tabRaw === "all") ? tabRaw : "flagged";
+            let items: Vec<ModItem> = [];
+            for (const r of snap.runs) {
+                const matchTab = tab === "all" || r.status === tab || (tab === "flagged" && r.flagCount > 0 && r.status !== "removed");
+                if (matchTab) { items.push({ view: Query.hydrate(snap, r), flags: Query.flagsOf(ctx.db, r.id) }); }
+            }
+            items.sort((a, b) => a.view.run.updated > b.view.run.updated);
+            return ssrPage(ctx, request, "Moderation · VokBench", PagesView.moderatePage(s.user, s.admin, Query.catalogMeta(snap), tab, items, Input.moderationNoticeMessage(q.get("moderated").trim())).markup);
+        });
+}
+
+function protectedWebPosts(): Server.Routes<AppContext> {
+    return Server.routes<AppContext>()
+        .post("/auth/logout", (ctx, request, _p) => Auth.handleLogout(ctx.auth, request))
+        .post("/auth/cli", (ctx, request, _p) => {
+            const s = sessionOf(ctx, request);
+            if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/auth/cli"); }
+            const fCode = safeForm(request).get("code").trim().toUpperCase();
+            try {
+                void(Auth.approveCliAuth(ctx.db, fCode, s.user!, sys.time()));
+                return ssrPage(ctx, request, "CLI Authorized · VokBench", PagesView.cliAuthPage(s.user, s.admin, fCode, true, "").markup);
+            } catch (why) {
+                return ssrPage(ctx, request, "Authorize CLI · VokBench", PagesView.cliAuthPage(s.user, s.admin, fCode, false, why).markup);
+            }
+        })
+        .post("/auth/monitor-token", (ctx, request, _p) => {
+            const s = sessionOf(ctx, request);
+            const formOrigin = safeForm(request).get("origin").trim();
+            const rawOrigin = formOrigin !== "" ? formOrigin : Server.queryOf(request).get("origin").trim();
+            const targetOrigin = Input.validateMonitorOrigin(rawOrigin, ctx.auth.origin);
+            const rejectedOrigin = rawOrigin !== "" && targetOrigin === "";
+            if (s.user === undefined) {
+                const nextPath = targetOrigin !== "" ? `/auth/monitor-token?origin=${Http.encode(targetOrigin)}` : "/auth/monitor-token";
+                return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode(nextPath)}`);
+            }
+            try {
+                const issued = Auth.issueApiToken(ctx.db, s.user!, "VokCloud /monitor", sys.time());
+                const script = targetOrigin !== ""
+                    ? `<script>(function(){try{if(window.opener){window.opener.postMessage({type:"vokbench-token",token:${JSON.stringify(issued.token)},login:${JSON.stringify(s.user!.login)}},${JSON.stringify(targetOrigin)});window.close();}}catch(e){}})();</script>`
+                    : "";
+                return ssrPage(ctx, request, "Connected /monitor · VokBench", PagesView.monitorTokenPage(s.user, s.admin, issued.token, s.user!.login, targetOrigin, rejectedOrigin).markup + utf8(script));
+            } catch (why) { return Http.text(Http.STATUS_INTERNAL_ERROR, why); }
+        })
+        .post("/submit/token", (ctx, request, _p) => {
+            const s = sessionOf(ctx, request);
+            if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/submit"); }
+            try {
+                const issued = Auth.issueApiToken(ctx.db, s.user!, safeForm(request).get("label").trim(), sys.time());
+                return ssrPage(ctx, request, "Submit Benchmarks · VokBench", PagesView.submitPage(s.user, s.admin, ctx.auth.origin, Query.catalogMeta(getSnapshot(ctx)).allEngines, Auth.listUserTokens(ctx.db, s.user!.githubId), issued.token, "").markup);
+            } catch (why) {
+                sys.printError(`[vokbench] personal token creation failed: ${why}`);
+                return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?notice=token_err");
+            }
+        })
+        .post("/submit/token/revoke", (ctx, request, _p) => {
+            const s = sessionOf(ctx, request);
+            if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/submit"); }
+            void(Auth.revokeTokenById(ctx.db, s.user!.githubId, safeForm(request).get("token_id").trim()));
+            return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?notice=revoked");
+        })
+        .post("/runs/{id}/flag", (ctx, request, params) => {
+            const id = params.get("id");
+            if (!throttle(ctx, request, "flg", 30, 150)) { return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flag_err=throttled`); }
+            const form = safeForm(request);
+            try {
+                Store.flagRun(ctx.db, id, form.get("reason").trim() !== "" ? form.get("reason").trim() : "impossible-speed", form.get("detail").trim(), clientHash(request), sys.time());
+                bumpDataVersion(ctx);
+                return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flagged=1`);
+            } catch (why) {
+                sys.printError(`[vokbench] flag run ${id} failed: ${why}`);
+                return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${Http.encode(id)}?flag_err=failed`);
+            }
+        })
+        .post("/moderate", (ctx, request, _p) => {
+            const s = sessionOf(ctx, request);
+            if (!s.admin) {
+                if (s.user === undefined) { return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/moderate"); }
+                return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required to moderate benchmarks.");
+            }
+            const f = safeForm(request);
+            const safeBack = f.get("return_to").trim() !== "" && Http.localPath(f.get("return_to").trim()) ? f.get("return_to").trim() : "/moderate";
+            try {
+                Store.moderateRun(ctx.db, f.get("run_id").trim(), f.get("action").trim(), f.get("note").trim(), s.user !== undefined ? `@${s.user!.login}` : "admin", sys.time());
+                bumpDataVersion(ctx);
+                return Http.redirect(Http.STATUS_SEE_OTHER, `${safeBack}${safeBack.includes("?") ? "&" : "?"}moderated=${Http.encode(f.get("action").trim())}`);
+            } catch (why) { return Http.text(Http.STATUS_BAD_REQUEST, why); }
+        })
+        .post("/moderate/curate", (ctx, request, _p) => {
+            if (!sessionOf(ctx, request).admin) { return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required."); }
+            const f = safeForm(request);
+            const vramGb = Input.parseF64Or(f.get("vram_gb"), 0.0);
+            try {
+                const res = Store.submit(ctx.db, {
+                    modelName: f.get("model"), modelHfRepo: "", engineName: f.get("engine"), engineVersion: f.get("engine_version"),
+                    quant: f.get("quant"), kvFormat: "auto", draftMethod: "auto", os: f.get("os"), osVersion: "", backend: f.get("backend"),
+                    gpuVendor: "", gpuModel: f.get("gpu"), gpuArch: "", gpuCount: Input.parseI64Or(f.get("gpu_count"), 1),
+                    vramPerGpuMib: i64(Math.round(vramGb * 1024.0)), cpuModel: "", hostRamMib: 0, topology: "",
+                    workload: f.get("workload"), suiteVersion: "", track: f.get("track"), conditions: f.get("conditions"),
+                    promptTokens: 0, cachedTokens: 0, outputTokens: 0, contextLen: 0, slots: Input.parseI64Or(f.get("slots"), 1),
+                    decodeSolo: Input.parseF64Or(f.get("decode_solo"), 0.0), decodeAgg: Input.parseF64Or(f.get("decode_agg"), 0.0),
+                    prefillTps: Input.parseF64Or(f.get("prefill_tps"), 0.0), ttftMs: Input.parseI64Or(f.get("ttft_ms"), 0),
+                    watts: 0, tokPerW: 0.0, exactPass: 0, vramUsedMib: 0, ramUsedMib: 0, command: "", notes: f.get("notes"),
+                    submitter: f.get("submitter"), submitterId: "", submitterAvatar: "", sourceKind: "curated",
+                    sourceLabel: f.get("source_label"), sourceUrl: f.get("source_url"), attested: false, measuredDay: "", verified: true
+                }, sys.time(), true);
+                bumpDataVersion(ctx);
+                return Http.redirect(Http.STATUS_SEE_OTHER, `/runs/${res.run.id}?submitted=1`);
+            } catch (why) {
+                sys.printError(`[vokbench] admin curate failed: ${why}`);
+                return Http.redirect(Http.STATUS_SEE_OTHER, "/moderate?moderated=curate_err");
+            }
+        })
+        .protectOrigin();
+}
+
+export function webRoutes(cache: Server.RenderCache<AppContext>): Server.Routes<AppContext> {
+    return cachedWebPages(cache).merge(dynamicWebRoutes()).merge(protectedWebPosts());
+}

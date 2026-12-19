@@ -1,0 +1,309 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Pure HTTP request input parsing, filter normalization, and notice-message helpers for VokBench.
+import * as Http from "vok/http";
+import * as JsonMod from "vok/json";
+import {Json} from "vok/json";
+import * as Text from "vok/text";
+import * as Data from "@vok/model/data";
+import {defaultWorkloadForSlots} from "./schema.vok";
+import * as Store from "./store.vok";
+import * as Query from "./query.vok";
+import {User} from "./auth.vok";
+import * as Attest from "./attest.vok";
+
+export function authNoticeMessage(code: string): string {
+    if (code === "unconfigured") { return "GitHub OAuth app credentials are being configured. You can sign in from the CLI right now with `vokbench login --gh`."; }
+    if (code === "declined") { return "GitHub sign-in was cancelled."; }
+    if (code === "expired") { return "GitHub sign-in session expired. Please try again."; }
+    if (code === "mismatch") { return "GitHub sign-in state mismatch. Please try again."; }
+    if (code === "failed") { return "GitHub sign-in failed. Please try again."; }
+    return "";
+}
+
+export function submitNoticeMessage(code: string): string {
+    if (code === "revoked") { return "Token revoked."; }
+    if (code === "token_err") { return "Could not create personal token. Please try again."; }
+    return "";
+}
+
+export function flagErrorMessage(code: string): string {
+    if (code === "throttled") { return "Too many reports. Please try again later."; }
+    if (code === "failed") { return "Could not record flag report. Please check the form and try again."; }
+    return "";
+}
+
+export function moderationNoticeMessage(code: string): string {
+    if (code === "verify") { return "Run marked verified."; }
+    if (code === "unverify") { return "Run marked unverified."; }
+    if (code === "flag") { return "Run flagged for review."; }
+    if (code === "remove") { return "Run removed."; }
+    if (code === "restore") { return "Run restored."; }
+    if (code === "curate_err") { return "Could not publish curated run — check required fields and URL."; }
+    return "";
+}
+
+export function hasQueryKey(q: Http.Params, key: string): bool {
+    for (const k of q.names) { if (k === key) { return true; } }
+    return false;
+}
+
+/** Validates an explicit `postMessage` targetOrigin for VokCloud `/monitor` token handoff.
+ *  Allows ONLY loopback hosts (`127.0.0.1`, `localhost`, `[::1]` with optional numeric port),
+ *  `https://vok.sh`, or the server's own origin — rejecting wildcards, paths, userinfo,
+ *  subdomain spoofs (`127.0.0.1.evil.com`), and arbitrary third-party origins. */
+export function validateMonitorOrigin(raw: string, serverOrigin: string): string {
+    const t = raw.trim();
+    if (t === "" || t.byteLength > 128) { return ""; }
+    let scheme = "";
+    let rest = "";
+    const lo = t.toLowerCase();
+    if (lo.startsWith("http://")) { scheme = "http"; rest = lo.byteSlice(7, lo.byteLength); }
+    else if (lo.startsWith("https://")) { scheme = "https"; rest = lo.byteSlice(8, lo.byteLength); }
+    else { return ""; }
+    if (rest === "" || rest.includes("/") || rest.includes("?") || rest.includes("#") || rest.includes("@") || rest.includes("\\") || rest.includes(" ")) {
+        return "";
+    }
+    const cleanServer = serverOrigin.trim().toLowerCase();
+    const normServer = cleanServer.endsWith("/") && cleanServer.byteLength > 1 ? cleanServer.byteSlice(0, cleanServer.byteLength - 1) : cleanServer;
+    const candidate = `${scheme}://${rest}`;
+    if (candidate === "https://vok.sh" || (normServer !== "" && candidate === normServer)) {
+        return candidate;
+    }
+    let host = "";
+    let portStr = "";
+    if (rest.startsWith("[")) {
+        const closeIdx = rest.indexOf("]");
+        if (closeIdx < 0) { return ""; }
+        host = rest.byteSlice(0, closeIdx + 1);
+        const tail = rest.byteSlice(closeIdx + 1, rest.byteLength);
+        if (tail !== "") {
+            if (!tail.startsWith(":")) { return ""; }
+            portStr = tail.byteSlice(1, tail.byteLength);
+        }
+    } else {
+        const colonIdx = rest.indexOf(":");
+        if (colonIdx >= 0) {
+            host = rest.byteSlice(0, colonIdx);
+            portStr = rest.byteSlice(colonIdx + 1, rest.byteLength);
+        } else {
+            host = rest;
+        }
+    }
+    if (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]") { return ""; }
+    if (portStr !== "") {
+        if (portStr.byteLength === 0 || portStr.byteLength > 5) { return ""; }
+        for (const i of range(0, portStr.byteLength)) {
+            const c = portStr.byteAt(i);
+            if (c < 48 || c > 57) { return ""; }
+        }
+        const port = Text.parseI64(portStr).valueOr(0);
+        if (port < 1 || port > 65535) { return ""; }
+    }
+    return portStr !== "" ? `${scheme}://${host}:${portStr}` : `${scheme}://${host}`;
+}
+
+export function parseF64Or(raw: string, fallback: f64): f64 {
+    const t = raw.trim();
+    if (t === "") { return fallback; }
+    const parsed = JsonMod.parse(t).maybe();
+    return parsed !== undefined ? parsed!.numberOr(fallback) : fallback;
+}
+
+export function parseI64Or(raw: string, fallback: i64): i64 {
+    const t = raw.trim();
+    return t === "" ? fallback : Text.parseI64(t).valueOr(fallback);
+}
+
+function normalizeUserFilter(raw: string): string {
+    const t = raw.trim();
+    return t.startsWith("@") ? t.byteSlice(1, t.byteLength).trim() : t;
+}
+
+export function filterFromQuery(q: Http.Params, db: Data.Db): Query.Filter {
+    const viewRaw = q.get("view").trim().toLowerCase();
+    const verRaw = q.get("versions").trim().toLowerCase();
+    const scopeRaw = q.get("scope").trim().toLowerCase();
+    const trackRaw = q.get("track").trim().toLowerCase();
+    const bestRaw = q.get("best").trim().toLowerCase();
+    const ekRaw = q.get("engine_kind").trim().toLowerCase();
+    const rawModel = q.get("model").trim();
+    const model = rawModel === "all" ? "" : rawModel;
+    const rawEngine = q.get("engine").trim();
+    const engine = rawEngine === "" ? "" : Store.canonicalEngineSlug(rawEngine, db);
+    const track = (trackRaw === "standard" || trackRaw === "comparable" || trackRaw === "suite" || trackRaw === "serving" || trackRaw === "kernel" || trackRaw === "custom") ? trackRaw : "";
+    const bestMode = bestRaw === "all" ? "all" : "";
+    const engineKind = (ekRaw === "core" || ekRaw === "overlay" || ekRaw === "fork") ? ekRaw : "";
+    const view = viewRaw === "matrix" ? "matrix" : (viewRaw === "pareto" ? "pareto" : "table");
+    return {
+        q: q.get("q").trim(),
+        model, engine,
+        gpu: q.get("gpu").trim(),
+        gpuCountMin: parseI64Or(q.get("multi"), 0),
+        vramMinGb: parseI64Or(q.get("vram_min"), 0),
+        vramMaxGb: parseI64Or(q.get("vram_max"), 0),
+        os: q.get("os").trim(),
+        backend: q.get("backend").trim(),
+        quant: q.get("quant").trim(),
+        workload: q.get("workload").trim(),
+        source: q.get("source").trim(),
+        user: normalizeUserFilter(q.get("user")),
+        verifiedOnly: q.get("verified") === "1" || q.get("verified") === "true",
+        exactOnly: q.get("exact") === "1" || q.get("exact") === "true",
+        allVersions: verRaw === "all" || verRaw === "1" || verRaw === "true",
+        scope: scopeRaw === "solo" || scopeRaw === "batched" ? scopeRaw : "",
+        track, bestMode, engineKind,
+        sort: q.get("sort").trim().toLowerCase(),
+        view
+    };
+}
+
+export type AdvisorQuery = {
+    model: string;
+    gpu: string;
+    vram: i64;
+    os: string;
+    backend: string;
+    useCase: string;
+    track: string;
+};
+
+/** Single canonical parser for both HTML `/advisor` and REST `/api/v1/advisor` query parameters. */
+export function advisorQueryFrom(q: Http.Params, defaultModel: string): AdvisorQuery {
+    const rawModel = q.get("model").trim();
+    const explicitModel = hasQueryKey(q, "model");
+    const model = (rawModel === "all" || (explicitModel && rawModel === ""))
+        ? ""
+        : (rawModel !== "" ? rawModel : defaultModel);
+    const rawUc = q.get("use_case").trim().toLowerCase();
+    const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
+    const rawTr = q.get("track").trim().toLowerCase();
+    const track = rawTr === "all" ? "all" : (rawTr === "comparable" || rawTr === "suite" ? rawTr : "standard");
+    return {
+        model,
+        gpu: q.get("gpu").trim(),
+        vram: parseI64Or(q.get("vram"), 0),
+        os: q.get("os").trim(),
+        backend: q.get("backend").trim(),
+        useCase,
+        track
+    };
+}
+
+export function submitInputFromJson(
+    root: Json, item: Json, defaultSource: string, defaultVerified: bool,
+    user: Option<User>, attested: bool, exactOverride: i64
+): Store.SubmitInput {
+    const pickText = (k: string): string => {
+        const v = item.field(k).text().trim();
+        return v !== "" ? v : root.field(k).text().trim();
+    };
+    const pickInt = (k: string, def: i64): i64 => {
+        return item.get(k) !== undefined ? item.field(k).integerOr(def) : root.field(k).integerOr(def);
+    };
+    const pickNum = (k: string, def: f64): f64 => {
+        return item.get(k) !== undefined ? item.field(k).numberOr(def) : root.field(k).numberOr(def);
+    };
+
+    let solo = pickNum("decode_solo_tps", pickNum("c1_tps", 0.0));
+    let agg = pickNum("decode_agg_tps", pickNum("peak_tps", 0.0));
+    const prefill = pickNum("prefill_tps", 0.0);
+    let ttft = pickInt("ttft_ms", 0);
+    let slots = pickInt("slots", pickInt("peak_c", 1));
+
+    const results = item.field("results").list();
+    if (results.length > 0 && solo === 0.0 && agg === 0.0) {
+        let bestC1 = solo;
+        let bestPeak = agg;
+        let bestC = slots;
+        let bestTtft = ttft;
+        for (const r of results) {
+            const c = Math.maxI64(1, Math.minI64(1024, r.field("c").integerOr(1)));
+            const a = r.field("agg_tps").numberOr(0.0);
+            const t = r.field("ttft_ms").integerOr(0);
+            if (c === 1 && a > bestC1) { bestC1 = a; }
+            if (a > bestPeak) { bestPeak = a; bestC = c; }
+            if (t > 0 && (bestTtft === 0 || t < bestTtft)) { bestTtft = t; }
+        }
+        solo = bestC1; agg = bestPeak; slots = bestC; ttft = bestTtft;
+    }
+
+    const vramMib = pickInt("vram_per_gpu_mib", i64(Math.round(pickNum("vram_gb", 0.0) * 1024.0)));
+    const hostRamMib = pickInt("host_ram_mib", i64(Math.round(pickNum("host_ram_gb", 0.0) * 1024.0)));
+    const vramUsed = pickInt("vram_used_mib", i64(Math.round(pickNum("vram_used_gib", 0.0) * 1024.0)));
+    const ramUsed = pickInt("ram_used_mib", i64(Math.round(pickNum("ram_used_gib", 0.0) * 1024.0)));
+
+    const subHandle = user !== undefined
+        ? `@${user!.login}`
+        : (pickText("submitter") !== "" ? pickText("submitter") : pickText("handle"));
+    const subId = user !== undefined ? user!.sub : pickText("submitter_id");
+    const subAvatar = user !== undefined ? user!.avatarUrl : pickText("submitter_avatar");
+
+    const gpu = pickText("gpu_model") !== "" ? pickText("gpu_model") : pickText("gpu");
+    const notes = pickText("notes") !== "" ? pickText("notes") : pickText("note");
+    const srcKind = pickText("source_kind") !== "" ? pickText("source_kind") : defaultSource;
+    const workload = pickText("workload") !== "" ? pickText("workload") : defaultWorkloadForSlots(slots);
+    const exactPass = exactOverride >= 0 ? exactOverride : pickInt("exact_pass", 0);
+
+    return {
+        modelName: pickText("model"),
+        modelHfRepo: pickText("hf_repo"),
+        engineName: pickText("engine") !== "" ? pickText("engine") : "VokCloud",
+        engineVersion: pickText("engine_version"),
+        quant: pickText("quant") !== "" ? pickText("quant") : (defaultSource === "monitor" ? "NVFP4" : "Unknown"),
+        kvFormat: pickText("kv_format") !== "" ? pickText("kv_format") : "auto",
+        draftMethod: pickText("draft_method") !== "" ? pickText("draft_method") : (defaultSource === "monitor" ? "auto" : "none"),
+        os: pickText("os"),
+        osVersion: pickText("os_version"),
+        backend: pickText("backend"),
+        gpuVendor: pickText("gpu_vendor"),
+        gpuModel: gpu,
+        gpuArch: pickText("gpu_arch"),
+        gpuCount: pickInt("gpu_count", 1),
+        vramPerGpuMib: vramMib,
+        cpuModel: pickText("cpu_model"),
+        hostRamMib,
+        topology: pickText("topology"),
+        workload,
+        suiteVersion: pickText("suite_version"),
+        track: pickText("track"),
+        conditions: pickText("conditions"),
+        promptTokens: pickInt("prompt_tokens", 0),
+        cachedTokens: pickInt("cached_tokens", 0),
+        outputTokens: pickInt("output_tokens", 0),
+        contextLen: pickInt("context_len", 0),
+        slots, decodeSolo: solo, decodeAgg: agg, prefillTps: prefill, ttftMs: ttft,
+        watts: pickInt("watts", 0),
+        tokPerW: pickNum("tok_per_w", 0.0),
+        exactPass,
+        vramUsedMib: vramUsed, ramUsedMib: ramUsed,
+        command: pickText("command"),
+        notes,
+        submitter: subHandle, submitterId: subId, submitterAvatar: subAvatar,
+        sourceKind: srcKind, sourceLabel: pickText("source_label"), sourceUrl: pickText("source_url"),
+        attested,
+        measuredDay: pickText("measured_day"),
+        verified: item.get("verified") !== undefined ? item.field("verified").booleanOr(defaultVerified) : root.field("verified").booleanOr(defaultVerified)
+    };
+}
+
+export function telemetryFromJson(root: Json, item: Json): Attest.RunTelemetry {
+    const pickInt = (k: string, def: i64): i64 => item.get(k) !== undefined ? item.field(k).integerOr(def) : root.field(k).integerOr(def);
+    const pickNum = (k: string, def: f64): f64 => item.get(k) !== undefined ? item.field(k).numberOr(def) : root.field(k).numberOr(def);
+    const slots = Math.maxI64(1, pickInt("slots", pickInt("peak_c", 1)));
+    const wallMs = pickInt("wall_ms", 0);
+    const ttftMs = pickInt("ttft_ms", 0);
+    const decodeMs = pickInt("decode_ms", wallMs > ttftMs ? wallMs - ttftMs : wallMs);
+    return {
+        slots,
+        outputTokens: pickInt("output_tokens", 0),
+        promptTokens: pickInt("prompt_tokens", 0),
+        cachedTokens: pickInt("cached_tokens", 0),
+        ttftMs, decodeMs, wallMs,
+        chunkCount: pickInt("chunk_count", 1),
+        decodeSoloTps: pickNum("decode_solo_tps", pickNum("c1_tps", 0.0)),
+        decodeAggTps: pickNum("decode_agg_tps", pickNum("peak_tps", 0.0)),
+        prefillTps: pickNum("prefill_tps", 0.0)
+    };
+}

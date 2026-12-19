@@ -1,4 +1,4 @@
-# GitHub does not know Gizlang. Its syntax is TypeScript's, so GitHub highlights .giz files and counts them as
-# TypeScript (and .ghtml templates as HTML).
-*.giz linguist-language=TypeScript linguist-detectable
-*.ghtml linguist-language=HTML
+# GitHub does not know Vok. Its syntax is TypeScript's, so GitHub highlights .vok files and counts them as
+# TypeScript (and .vhtml templates as HTML).
+*.vok linguist-language=TypeScript linguist-detectable
+*.vhtml linguist-language=HTML

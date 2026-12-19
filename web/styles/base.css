@@ -1,8 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 Giz Inc.
  * SPDX-License-Identifier: Apache-2.0
  *
- * GizBench — GizStack-aligned open LLM inference benchmark UI.
- * Zero-jitter fixed table geometry, crisp light & dark themes driven by GizApp g.appearance,
+ * VokBench — VokCloud-aligned open LLM inference benchmark UI.
+ * Zero-jitter fixed table geometry, crisp light & dark themes driven by VokApp g.appearance,
  * tabular numerals, responsive desktop & mobile layout.
  */
 
@@ -146,7 +146,7 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Subtle top progress indicator only when a request takes >250ms (GizApp data-busy). */
+/* Subtle top progress indicator only when a request takes >250ms (VokApp data-busy). */
 html[data-busy]::before {
   content: "";
   position: fixed;
